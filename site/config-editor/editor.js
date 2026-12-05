@@ -175,7 +175,9 @@
     deny_exec_dirs: [], allow_exec_binaries: [], allow_egress_hosts: [],
     // The T5 file guards: delete + upload-write are enforced by default, secret
     // reads are off. The form cannot write them, so any other value is refused.
-    delete_guard: 'block', upload_write: 'block', secret_read: 'off'
+    delete_guard: 'block', upload_write: 'block', secret_read: 'off',
+    // Logging only (script SHA-256 / mtime / uid on Layer 4 lines); on by default.
+    script_identity: true
   };
   function behaviorIsDefault(b) {
     return Object.keys(b || {}).every(function (k) {

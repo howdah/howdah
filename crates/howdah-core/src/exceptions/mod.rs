@@ -72,7 +72,8 @@ impl Layer {
             | RuleId::TlsVerify
             | RuleId::TlsSchemeCase
             | RuleId::PharSignature
-            | RuleId::SoapRequest => Layer::Sinks,
+            | RuleId::SoapRequest
+            | RuleId::InputReachesSink => Layer::Sinks,
             RuleId::UploadExec
             | RuleId::UnexpectedBinary
             | RuleId::UnexpectedEgress

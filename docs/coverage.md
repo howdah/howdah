@@ -381,6 +381,37 @@ PHP 5.4 which cannot pin); see
 [configuration](/docs/configuration/#layer-3-sinks). A debug-build leak review
 is still pending.
 
+### Input-to-sink correlation (`input_reaches_sink`)
+
+A GET, POST or cookie value of 8 or more bytes that reaches a command, code or
+include sink **verbatim**, in a position where it acts as command or code, is
+logged (`[sinks.input_correlation] mode`, default `detect`; `block` refuses
+the call). The value is compared in memory and never logged. From
+`lab/integration/input_sink.sh`.
+
+| sink class | PHP 5.x | PHP 7.x | PHP 8.x |
+|---|---|---|---|
+| command (`system`, `exec`, `shell_exec`, `passthru`, `popen`, `proc_open`) | detect + block | detect + block | detect + block |
+| code: `eval` | detect + block | detect + block | detect + block |
+| code: string `assert`, `create_function` | detect + block | detect + block | **not covered** (not code sinks on 8.0+) |
+| `include` / `require` (whole argument only) | detect + block | detect + block | detect + block |
+
+Verified on PHP 5.6, 7.4 and 8.3, with a benign-corpus false-positive gate (the
+request corpora replayed against an application that reaches every correlated
+sink; `escapeshellarg`, `var_export`, template-name and plain-word shapes).
+Other minors build and are expected to work but are **not independently
+verified**. Limitations, stated plainly:
+
+- **Transformed input is not seen** (decoded, trimmed, escaped, concatenated
+  after a change): only a byte-for-byte copy of the value matches.
+- **Only GET, POST and cookie values**: not `php://input`, JSON bodies,
+  headers, file contents or the URL path. Only string arguments.
+- Values under 8 bytes (`min_value_bytes`) are not remembered; only the first
+  64 qualifying values of a request are, by their first 128 bytes.
+- A value inside a longer argument counts only when it carries shell or PHP
+  syntax and is not inert inside a single-quoted literal; option injection
+  without metacharacters is missed. Include matches are whole-argument only.
+
 ### Legacy-era sinks (1.5 additions)
 
 Seven cheaper sinks for functions and behaviours that mostly matter on the PHP

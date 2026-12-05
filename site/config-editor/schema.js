@@ -91,7 +91,9 @@
     // governed by their own knobs ([sinks.*] / [inspect]) and are no-ops here.
     fastcgi_smuggle: 'multipart',
     tls_scheme_case: 'sinks', soap_request: 'sinks', phar_signature: 'sinks',
-    status_injection: 'inspect'
+    status_injection: 'inspect',
+    // Input-to-sink correlation: governed by [sinks.input_correlation] mode.
+    input_reaches_sink: 'sinks'
   };
 
   // Rules shown in the [rules] section for completeness but not controllable
@@ -169,6 +171,11 @@
       note: 'The poisonable-local-target firewall (T4): refuses include/open of /proc/self/environ and other /proc/*, a file under the runtime session.save_path, or PHP’s configured error_log — the classic LFI->RCE log/session/proc poisoning sinks. ENFORCED by default (block), independent of the global mode and sinks.mode. detect logs; off disables. Only a category label is logged, never the target.' },
     { key: 'eval.mode', type: 'mode-or-inherit', values: MODE_OR_INHERIT, default: 'inherit',
       note: 'eval. Active on PHP 5.x and 7.0+ (fully covered on both). There is no allowlist: in detect every eval() logs; in block every eval() is skipped.' },
+    // Input-to-sink correlation (input_reaches_sink): its own mode, outside sinks.mode.
+    { key: 'input_correlation.mode', type: 'enum', values: MODES, default: 'detect',
+      note: 'Input-to-sink correlation (input_reaches_sink): a GET/POST/cookie value that reaches system/exec/shell_exec/passthru/popen/proc_open, eval (and string assert / create_function before PHP 8) or include verbatim, where it acts as command or code. detect (default) logs; block refuses the call; off disables. Its own mode: not inherited from sinks.mode. Values passed through escapeshellarg or var_export, plain words and template names in include paths are not events. Transformed input, php://input and headers are not seen. The value is never logged.' },
+    { key: 'input_correlation.min_value_bytes', type: 'int', min: 4, max: 128, default: 8,
+      note: 'Request values shorter than this are not remembered for input_reaches_sink. 8 by default: shorter values coincide with fixed commands and code. Lower it (to 6, say) to also see one-word commands such as whoami.' },
     // 1.3: both opt-in (off); only an explicit mode here arms them.
     { key: 'phar.mode', type: 'enum', values: MODES, default: 'off',
       note: 'phar:// stream access (1.3). Off by default; a global or [sinks] block does not arm it. detect logs phar access outside allow_paths; block refuses it.' },

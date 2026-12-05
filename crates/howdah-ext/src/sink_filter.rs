@@ -47,10 +47,16 @@ pub(crate) unsafe extern "C" fn decide(
             sp,
             sl,
         );
-        // Emit this hit's line immediately (per-hit, at the call site), then
-        // return the action so the C side chains (ALLOW/LOG) or neutralizes (BLOCK).
-        let p = core::howdah_take_sink_log_line(module::CTX);
-        if !p.is_null() {
+        // Emit this hit's line(s) immediately (per-hit, at the call site), then
+        // return the action so the C side chains (ALLOW/LOG) or neutralizes
+        // (BLOCK). One call can leave two lines: the sink's own event and the
+        // `input_reaches_sink` correlation event; the core hands out at most
+        // two, the bound here is belt and braces.
+        for _ in 0..4 {
+            let p = core::howdah_take_sink_log_line(module::CTX);
+            if p.is_null() {
+                break;
+            }
             let line = CStr::from_ptr(p).to_string_lossy().into_owned();
             core::howdah_free_str(p);
             response::write_log_line(&line);

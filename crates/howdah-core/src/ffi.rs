@@ -28,7 +28,7 @@ use crate::exceptions::{EventFacts, Exceptions, Match};
 use crate::input::InputState;
 use crate::inspect::{class_rule, scan, InspectClass, Source};
 use crate::limits::{LimitHit, RuleId, Severity};
-use crate::log::{log_line, new_request_id, EventRecord};
+use crate::log::{log_line, log_line_with_script, new_request_id, EventRecord, ScriptIdentity};
 use crate::multipart::{Event, MultipartState};
 use crate::rules::{decide, Action};
 use crate::sinks::ssrf::{
@@ -273,6 +273,21 @@ pub struct howdah_ctx {
     inspect_bytes: usize,
     /// Layer-3 per-hit sink line; dedicated slot, never shares `log`/`worst`.
     sink_log: Option<String>,
+    /// A second per-call line: the `input_reaches_sink` event for the same
+    /// call (`howdah_take_sink_log_line` hands it out after `sink_log`).
+    sink_log_extra: Option<String>,
+    /// Input-to-sink correlation: this request's remembered GET/POST/cookie
+    /// values (fixed size, no heap; see `crate::correlate`). Empty unless the
+    /// rule is armed. Zeroed at request begin and by
+    /// `howdah_request_forget_inputs`. Compared, never logged.
+    inputs: crate::correlate::InputMemory,
+    /// Effective `[sinks.input_correlation]` mode, resolved once.
+    correlate_mode: Mode,
+    /// The record behind `sink_log` while that line is a Layer-4 finding the
+    /// glue may still add script identity to (`howdah_sink_log_set_script`).
+    /// `None` for every other line, and when `[behavior] script_identity` is
+    /// off. Cleared with `sink_log`.
+    sink_script_rec: Option<EventRecord>,
     /// Compiled `[[exceptions]]` (empty when none configured).
     exceptions: Exceptions,
     /// Write matched exceptions as `excepted` events.
@@ -332,6 +347,7 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::TlsSchemeCase => "mixed-case https/ftps URL scheme that PHP would send in plaintext",
         RuleId::PharSignature => "phar archive signature downgraded to a keyless digest while an OpenSSL public key is pinned",
         RuleId::SoapRequest => "soap request with a prolog DTD or a malformed array dimension",
+        RuleId::InputReachesSink => "request value reached a command, code or include sink verbatim",
         RuleId::OutOfMemory => "worker ended on out-of-memory",
         RuleId::StartupFatal => "fatal error during request startup",
         RuleId::FatalRecycle => "worker recycled after a poisoning-class fatal",
@@ -376,6 +392,7 @@ impl howdah_ctx {
         // hand-built config with bad entries simply gets no exceptions.
         let exceptions = Exceptions::compile(&config.exceptions).unwrap_or_default();
         let exceptions_log = config.exceptions_log;
+        let correlate_mode = config.sinks.input_correlation_mode(config.mode);
         howdah_ctx {
             config,
             state: None,
@@ -394,6 +411,10 @@ impl howdah_ctx {
             inspect_values: 0,
             inspect_bytes: 0,
             sink_log: None,
+            sink_log_extra: None,
+            inputs: crate::correlate::InputMemory::new(),
+            correlate_mode,
+            sink_script_rec: None,
             exceptions,
             exceptions_log,
             session_save_path: String::new(),
@@ -802,11 +823,90 @@ impl howdah_ctx {
         }
     }
 
-    /// Layer-3 sink check. `arg` is scanned, never logged. Independent of
+    /// Remember one GET/POST/cookie value for input-to-sink correlation. A
+    /// no-op unless the rule is armed and the value is long enough. Never
+    /// allocates; the value is never logged.
+    fn remember_input(&mut self, source: Source, val: &[u8]) {
+        if self.correlate_mode == Mode::Off || source == Source::Path {
+            return;
+        }
+        let min = self.config.sinks.input_correlation.min_value_bytes;
+        self.inputs.remember(source, val, min);
+    }
+
+    /// Input-to-sink correlation (`input_reaches_sink`): did a remembered
+    /// request value reach this sink verbatim? Runs beside the sink's own
+    /// policy check, with its own mode, and writes its own line (the extra
+    /// slot). The no-match path allocates nothing. The line names the sink,
+    /// the input source and how the value sits in the argument; never the
+    /// value, the parameter name or the argument.
+    fn correlate_check(
+        &mut self,
+        sink: SinkId,
+        name: &[u8],
+        arg: &[u8],
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        use crate::correlate::SinkClass;
+        let class = match sink {
+            SinkId::CommandExec => SinkClass::Command,
+            SinkId::Eval | SinkId::Assert | SinkId::CreateFunction => SinkClass::Code,
+            SinkId::Include => SinkClass::Path,
+            _ => return Action::Allow,
+        };
+        // `inputs` is only ever filled while the rule is armed.
+        if self.inputs.is_empty() {
+            return Action::Allow;
+        }
+        let Some(hit) = self.inputs.find(arg, class) else {
+            return Action::Allow;
+        };
+        let rule = RuleId::InputReachesSink;
+        if let Some(m) = self.excepted(rule, script, sha, None) {
+            if self.exceptions_log {
+                self.sink_log_extra = Some(self.record(rule, Action::Excepted, m.log_reason()));
+            }
+            return Action::Allow;
+        }
+        let action = if self.correlate_mode == Mode::Block { Action::Block } else { Action::Log };
+        let src = match hit.source {
+            Source::Get => "get",
+            Source::Post => "post",
+            Source::Cookie => "cookie",
+            Source::Path => "path",
+        };
+        let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
+        let reason = format!("{src} value reached {n} verbatim ({})", hit.kind.label());
+        self.sink_log_extra = Some(self.record(rule, action, reason));
+        action
+    }
+
+    /// Layer-3 sink check: the sink's own policy (`sink_policy_check`), then
+    /// the input-to-sink correlation for the same call. The more severe action
+    /// wins; each writes its own line.
+    fn sink_check(
+        &mut self,
+        sink: SinkId,
+        name: &[u8],
+        arg: &[u8],
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        let a = self.sink_policy_check(sink, name, arg, script, sha);
+        let b = self.correlate_check(sink, name, arg, script, sha);
+        if rank(b) > rank(a) {
+            b
+        } else {
+            a
+        }
+    }
+
+    /// The sink's own policy. `arg` is scanned, never logged. Independent of
     /// `worst`/`log`: a hit goes only to `sink_log`. All sinks honor block;
     /// include/eval block is enforced by the C opcode handler (PHP 7.0+); PHP
     /// 5.x has no such handler and uses a compile-time swap instead.
-    fn sink_check(
+    fn sink_policy_check(
         &mut self,
         sink: SinkId,
         name: &[u8],
@@ -1075,6 +1175,7 @@ impl howdah_ctx {
         if tests::FORCE_PANIC.with(|f| f.get()) {
             panic!("injected test panic");
         }
+        self.sink_script_rec = None;
         let mode = self.config.behavior.effective_mode(self.config.mode);
         if mode == Mode::Off {
             return Action::Allow;
@@ -1106,6 +1207,11 @@ impl howdah_ctx {
             reason: if observe { format!("proposed: {detail}") } else { detail },
         };
         self.sink_log = Some(log_line(&rec));
+        // Kept so the glue can re-write the line with the acting script's
+        // identity; it asks only now, with a finding in hand.
+        if self.config.behavior.script_identity {
+            self.sink_script_rec = Some(rec);
+        }
         action
     }
 
@@ -1650,6 +1756,9 @@ pub unsafe extern "C" fn howdah_request_begin(
         c.inspect_values = 0;
         c.inspect_bytes = 0;
         c.sink_log = None;
+        c.sink_log_extra = None;
+        c.inputs.clear();
+        c.sink_script_rec = None;
         c.meta = match meta.as_ref() {
             Some(m) => Meta {
                 client_ip: copy_str(m.client_ip, m.client_ip_len),
@@ -1914,6 +2023,11 @@ pub unsafe extern "C" fn howdah_inspect_value(
         } else {
             std::slice::from_raw_parts(val as *const u8, val_len)
         };
+        // Input-to-sink correlation remembers the value first; it does not
+        // depend on `[inspect]` being enabled or on the scan budgets.
+        if let Some(s) = src {
+            (*ctx).remember_input(s, v);
+        }
         code(match src {
             Some(s) => (*ctx).inspect_value(s, n, v),
             None => (*ctx).inspect_query(v),
@@ -2402,7 +2516,9 @@ pub unsafe extern "C" fn howdah_sink_ssrf_oversize(ctx: *mut howdah_ctx) -> i32 
 }
 
 /// Take the pending sink log line, or NULL if none. Same ownership contract as
-/// `howdah_take_log_line`; free with `howdah_free_str`.
+/// `howdah_take_log_line`; free with `howdah_free_str`. One sink call can
+/// leave two lines (the sink's own event and `input_reaches_sink`): call
+/// until NULL.
 ///
 /// # Safety
 /// `ctx` NULL or live.
@@ -2411,11 +2527,14 @@ pub unsafe extern "C" fn howdah_take_sink_log_line(ctx: *mut howdah_ctx) -> *mut
     if ctx.is_null() {
         return std::ptr::null_mut();
     }
-    catch_unwind(AssertUnwindSafe(|| match (*ctx).sink_log.take() {
-        Some(s) => CString::new(s.replace('\0', ""))
-            .map(|c| c.into_raw())
-            .unwrap_or(std::ptr::null_mut()),
-        None => std::ptr::null_mut(),
+    catch_unwind(AssertUnwindSafe(|| {
+        (*ctx).sink_script_rec = None;
+        match (*ctx).sink_log.take().or_else(|| (*ctx).sink_log_extra.take()) {
+            Some(s) => CString::new(s.replace('\0', ""))
+                .map(|c| c.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            None => std::ptr::null_mut(),
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -3547,6 +3666,82 @@ pub unsafe extern "C" fn howdah_inspect_status(
         report_panic(ctx);
         HOWDAH_ALLOW
     })
+}
+
+// ---- input-to-sink correlation ---------------------------------------------
+
+/// Forget (and zero) the request values remembered for input-to-sink
+/// correlation. The glue calls it when the request is over; `howdah_request_begin`
+/// does the same, so a skipped call only delays the wipe to the next request.
+/// NULL ctx or panic is a no-op.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_request_forget_inputs(ctx: *mut howdah_ctx) {
+    if ctx.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        (*ctx).inputs.clear();
+        (*ctx).sink_log_extra = None;
+    }));
+}
+
+// ---- Layer-4 script identity on the event line -----------------------------
+// Appended (append-only file). Two steps so the glue stats and hashes the
+// acting script only when a Layer-4 line is actually pending: ask
+// `howdah_sink_log_wants_script`, and only on 1 do the file work and hand the
+// result to `howdah_sink_log_set_script`, both before
+// `howdah_take_sink_log_line`.
+
+/// 1 iff the pending sink line is a Layer-4 finding that script identity can
+/// be added to (`[behavior] script_identity`, on by default); 0 otherwise,
+/// including for NULL, no pending line, an `excepted` line and every Layer-3
+/// line. Fail-soft 0.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sink_log_wants_script(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| ((*ctx).sink_log.is_some() && (*ctx).sink_script_rec.is_some()) as i32))
+        .unwrap_or(0)
+}
+
+/// Re-write the pending Layer-4 sink line with the acting script file's
+/// identity: `script_mtime` (Unix seconds) and `script_uid` always, and
+/// `script_sha256` when `sha256` points at 32 bytes (NULL / any other length =
+/// the file could not be hashed; the key is omitted). A no-op unless
+/// `howdah_sink_log_wants_script` is 1. Nothing else about the line changes,
+/// and the verdict already returned is unaffected.
+///
+/// # Safety
+/// `ctx` NULL or live; `sha256` NULL or valid for `sha256_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sink_log_set_script(
+    ctx: *mut howdah_ctx,
+    sha256: *const u8,
+    sha256_len: usize,
+    mtime: i64,
+    uid: u32,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let c = &mut *ctx;
+        if c.sink_log.is_none() {
+            c.sink_script_rec = None;
+            return;
+        }
+        if let Some(rec) = c.sink_script_rec.take() {
+            let id = ScriptIdentity { sha256: copy_sha(sha256, sha256_len), mtime, uid };
+            c.sink_log = Some(log_line_with_script(&rec, Some(&id)));
+        }
+    }));
 }
 
 #[cfg(test)]
@@ -5058,6 +5253,76 @@ mod tests {
     }
 
     #[test]
+    fn behavior_line_takes_script_identity_only_when_asked() {
+        let p = "/u/x.php";
+        let exec = |c: *mut howdah_ctx| unsafe { howdah_behavior_check_exec_dir(c, p.as_ptr() as _, p.len()) };
+        let sha = [0x5au8; 32];
+        let cfg = "[behavior]\ndeny_exec_dirs=[\"/u\"]";
+        // Nothing pending: not wanted, and set is a no-op.
+        let c = init(cfg);
+        begin(c);
+        unsafe {
+            assert_eq!(howdah_sink_log_wants_script(c), 0);
+            howdah_sink_log_set_script(c, sha.as_ptr(), 32, 7, 33);
+            assert!(take_sink(c).is_none());
+            assert_eq!(howdah_sink_log_wants_script(std::ptr::null_mut()), 0);
+            howdah_sink_log_set_script(std::ptr::null_mut(), sha.as_ptr(), 32, 7, 33);
+        }
+        // A finding the glue adds nothing to is the line as it always was.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 1);
+        let plain: serde_json::Value = serde_json::from_str(&take_sink(c).unwrap()).unwrap();
+        assert_eq!(plain.as_object().unwrap().len(), 11, "{plain}");
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0, "taking the line ends the offer");
+        // With identity: the three keys, same line otherwise.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 32, 1_792_864_974, 33) };
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0, "set once");
+        let v: serde_json::Value = serde_json::from_str(&take_sink(c).unwrap()).unwrap();
+        assert_eq!(v["script_sha256"], "5a".repeat(32));
+        assert_eq!(v["script_mtime"], 1_792_864_974i64);
+        assert_eq!(v["script_uid"], 33);
+        assert_eq!(v["rule"], "upload_exec");
+        assert_eq!(v["layer"], 4);
+        for k in ["action", "reason", "rule", "request_id", "uri", "method", "client_ip", "schema", "version", "layer"] {
+            assert_eq!(v[k], plain[k], "{k}");
+        }
+        // No digest (unreadable / oversize): mtime and uid only.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        unsafe { howdah_sink_log_set_script(c, std::ptr::null(), 0, 5, 0) };
+        let v: serde_json::Value = serde_json::from_str(&take_sink(c).unwrap()).unwrap();
+        assert!(v.get("script_sha256").is_none(), "{v}");
+        assert_eq!(v["script_mtime"], 5);
+        assert_eq!(v["script_uid"], 0);
+        // A wrong-length digest is dropped, not truncated or padded.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 20, 5, 0) };
+        assert!(!take_sink(c).unwrap().contains("script_sha256"));
+        // A stale offer never survives a new request or leaks onto a Layer-3 line.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        begin(c);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0);
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"id"), HOWDAH_LOG);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0, "layer 3 is not offered");
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 32, 7, 33) };
+        assert!(!take_sink(c).unwrap().contains("script_"));
+        unsafe { howdah_free(c) };
+        // The knob off: never offered, the line is unchanged.
+        let c = init("[behavior]\nscript_identity=false\ndeny_exec_dirs=[\"/u\"]");
+        assert_eq!(exec(c), HOWDAH_LOG);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0);
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 32, 7, 33) };
+        assert!(!take_sink(c).unwrap().contains("script_"));
+        unsafe { howdah_free(c) };
+        // An allowed call offers nothing.
+        let c = init(cfg);
+        let o = "/safe/x.php";
+        assert_eq!(unsafe { howdah_behavior_check_exec_dir(c, o.as_ptr() as _, o.len()) }, HOWDAH_ALLOW);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
     fn behavior_observe_never_blocks_and_proposes() {
         let p = "/u/x.php";
         let c = init("[behavior]\nobserve=true\nmode=\"block\"\ndeny_exec_dirs=[\"/u\"]");
@@ -6356,5 +6621,154 @@ mod tests {
             );
             howdah_free(ctx);
         }
+    }
+
+    // ---- input-to-sink correlation (input_reaches_sink) ----
+
+    fn sink_lines(c: *mut howdah_ctx) -> Vec<String> {
+        std::iter::from_fn(|| take_sink(c)).collect()
+    }
+
+    #[test]
+    fn correlation_logs_a_request_value_reaching_system() {
+        let c = init("");
+        begin(c);
+        assert_eq!(inspect(c, HOWDAH_SRC_POST, "cmd", b"echo MARKER_12345"), HOWDAH_ALLOW);
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
+        let lines = sink_lines(c);
+        // The sink's own event first, then the correlation event.
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("\"rule\":\"command_exec\""), "{lines:?}");
+        let l = &lines[1];
+        assert!(l.contains("\"rule\":\"input_reaches_sink\"") && l.contains("\"action\":\"log\""), "{l}");
+        assert!(l.contains("post value reached system verbatim (whole argument)"), "{l}");
+        assert!(l.contains("\"layer\":3"), "{l}");
+        // Never the value, the argument or the parameter name.
+        assert!(!l.contains("MARKER") && !l.contains("cmd"), "{l}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_is_independent_of_the_sink_and_inspect_modes() {
+        // The sink's own rule off, Layer 2 disabled: correlation still sees it.
+        let c = init("[inspect]\nenabled = false\n[sinks.command_exec]\nmode = \"off\"\n[sinks.eval]\nmode = \"off\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "c", b"define('MARKER_1', 1);");
+        assert_eq!(sink(c, HOWDAH_SINK_EVAL, "eval", b"define('MARKER_1', 1);"), HOWDAH_LOG);
+        let lines = sink_lines(c);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("get value reached eval verbatim (whole argument)"), "{lines:?}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_block_mode_and_off() {
+        let c = init("[sinks.input_correlation]\nmode = \"block\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_COOKIE, "x", b"echo MARKER_12345");
+        // The sink itself is detect; the correlation verdict (block) wins.
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "exec", b"echo MARKER_12345 2>&1"), HOWDAH_BLOCK);
+        let lines = sink_lines(c);
+        assert!(lines.iter().any(|l| l.contains("input_reaches_sink")
+            && l.contains("\"action\":\"block\"")
+            && l.contains("cookie value reached exec verbatim (start of argument)")), "{lines:?}");
+        unsafe { howdah_free(c) };
+
+        for off in ["[sinks.input_correlation]\nmode = \"off\"", "[sinks]\nenabled = false", "mode = \"off\""] {
+            let c = init(off);
+            begin(c);
+            inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
+            assert!(unsafe { (*c).inputs.is_empty() }, "{off}: nothing is remembered when off");
+            sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345");
+            assert!(!sink_lines(c).iter().any(|l| l.contains("input_reaches_sink")), "{off}");
+            unsafe { howdah_free(c) };
+        }
+        // [sinks] mode = "block" does not arm blocking for the correlation.
+        let c = init("[sinks]\nmode = \"block\"\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_benign_shapes_are_silent() {
+        let c = init("[sinks.command_exec]\nallow = [\"*\"]\n[sinks.eval]\nmode = \"off\"\n[sinks.include]\nwrapper = \"off\"\npoison = \"off\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"annual report; draft");
+        inspect(c, HOWDAH_SRC_GET, "tpl", b"dashboard");
+        inspect(c, HOWDAH_SRC_GET, "lang", b"en");
+        inspect(c, HOWDAH_SRC_COOKIE, "sid", b"4f9c2d1e8a7b6c5d4e3f2a1b0c9d8e7f");
+        // escapeshellarg'd search term.
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "exec", b"grep -rl 'annual report; draft' /srv/docs"), HOWDAH_ALLOW);
+        // Template name concatenated into a path.
+        assert_eq!(sink(c, HOWDAH_SINK_INCLUDE, "include", b"/srv/app/tpl/dashboard.php"), HOWDAH_ALLOW);
+        // var_export'd value inside eval'd code.
+        assert_eq!(sink(c, HOWDAH_SINK_EVAL, "eval", b"$title = 'annual report; draft';"), HOWDAH_ALLOW);
+        // A session id used as a file name argument.
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "exec", b"rm -f /tmp/sess_4f9c2d1e8a7b6c5d4e3f2a1b0c9d8e7f"), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_is_per_request_and_wiped() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
+        assert_eq!(unsafe { (*c).inputs.len() }, 1);
+        unsafe { howdah_request_forget_inputs(c) };
+        assert!(unsafe { (*c).inputs.is_empty() });
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345");
+        assert!(!sink_lines(c).iter().any(|l| l.contains("input_reaches_sink")));
+        // A new request starts empty too.
+        inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
+        begin(c);
+        assert!(unsafe { (*c).inputs.is_empty() });
+        // Path values (REQUEST_URI) and short values are not remembered.
+        inspect(c, HOWDAH_SRC_PATH, "REQUEST_URI", b"/index.php?c=echo%20MARKER");
+        inspect(c, HOWDAH_SRC_GET, "p", b"1234567");
+        assert!(unsafe { (*c).inputs.is_empty() });
+        unsafe { howdah_request_forget_inputs(std::ptr::null_mut()) };
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_min_value_bytes_is_configurable() {
+        let c = init("[sinks.input_correlation]\nmin_value_bytes = 6");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "c", b"whoami");
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"whoami");
+        assert!(sink_lines(c).iter().any(|l| l.contains("input_reaches_sink")));
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_honours_script_exceptions() {
+        let toml = "exceptions_log = true\n[[exceptions]]\nrule = \"sinks.input_reaches_sink\"\nscript = \"/srv/app/tools/run.php\"\nreason = \"admin console\"\n[sinks.command_exec]\nallow = [\"*\"]";
+        let c = init(toml);
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
+        let at = |script: &str| unsafe {
+            howdah_sink_check_at(
+                c,
+                HOWDAH_SINK_COMMAND_EXEC,
+                "system".as_ptr() as _,
+                6,
+                "echo MARKER_12345".as_ptr() as _,
+                17,
+                script.as_ptr() as _,
+                script.len(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_eq!(at("/srv/app/tools/run.php"), HOWDAH_ALLOW);
+        let lines = sink_lines(c);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("input_reaches_sink") && lines[0].contains("\"action\":\"excepted\""), "{lines:?}");
+        assert_eq!(at("/srv/app/other.php"), HOWDAH_LOG);
+        assert!(sink_lines(c).iter().any(|l| l.contains("\"action\":\"log\"")));
+        unsafe { howdah_free(c) };
     }
 }

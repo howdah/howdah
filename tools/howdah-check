@@ -5,6 +5,11 @@
 #                           and libc, and the release tarball that matches each install
 #   howdah-check web <url>  EICAR-style self-test over HTTP (see cmd_web)
 #   howdah-check ini [php]  read-only report of risky php.ini settings (see cmd_ini)
+#   howdah-check scan <docroot>   read-only report of files worth a look after a
+#                           compromise (structure only; see cmd_scan)
+#   howdah-check quarantine ...   move files YOU name out of the docroot,
+#                           restorably; the only subcommand that changes
+#                           anything, and only with --apply (see cmd_quarantine)
 #
 # For each install, detect prints: version, PHP API number, NTS/ZTS,
 # extension_dir, ini scan dir, the exact release asset to download for it (host
@@ -24,6 +29,7 @@
 #
 # Env: HOWDAH_CHECK_ROOT      prefix prepended to the fixed discovery paths (tests).
 #      HOWDAH_CHECK_UNAME_M   stand-in for `uname -m` output (tests).
+#      HOWDAH_CHECK_SH        shell that runs scan's per-batch half (default sh; tests).
 
 PROG=howdah-check
 ROOT=${HOWDAH_CHECK_ROOT:-}
@@ -33,7 +39,9 @@ NL='
 say() { printf '%s\n' "$*"; }
 
 usage() {
-  say "usage: $PROG detect | web <url> | ini [php-binary]" >&2
+  say "usage: $PROG detect | web <url> | ini [php-binary] | scan <docroot> | quarantine ..." >&2
+  say "  scan DIR report files worth a look after a compromise (read-only, offline; indicators, not verdicts): scan --help" >&2
+  say "  quarantine  move files you name out of the docroot, restorably; a dry run unless --apply: quarantine --help" >&2
   say "  ini      report risky php.ini settings (register_argc_argv, allow_url_include, ...); changes nothing" >&2
   say "  detect   find every PHP install; report host arch + the matching release asset (read-only)" >&2
   say "  web URL  send two harmless self-test requests; confirms Howdah is live in the web SAPI" >&2
@@ -750,10 +758,849 @@ cmd_ini() {
   return 0
 }
 
+# --- scan / quarantine: on-disk triage after a compromise -----------------------
+# `howdah-check scan <docroot>` is a READ-ONLY report of files whose structure
+# is worth a look after a compromise. It is not a signature engine: no malware
+# database, no verdicts, and it never prints, runs or includes a scanned file.
+# `howdah-check quarantine` moves the files the operator names out of the
+# docroot, restorably; it never deletes and does nothing without --apply.
+# Design: docs/superpowers/specs/2026-12-05-howdah-check-scan-design.md.
+#
+# File names: ONE table each, mirroring dangerous_write_kind() in
+# crates/howdah-core/src/behavior/mod.rs (Layer 4 php_write). ext=label pairs;
+# tools/howdah-check.test.sh fails if the Rust source and these differ.
+SCAN_PHP_KINDS="php=php php3=php php4=php php5=php php7=php php8=php phtml=phtml pht=phtml phar=phar inc=include"
+SCAN_HANDLER_KINDS=".htaccess=htaccess .user.ini=user-ini web.config=web-config"
+# Upload/cache directories per application: the deny_exec_dirs suggestion of
+# each profiles/<name>.toml, relative to the docroot (the test fails on drift),
+# and the file whose presence in the docroot selects the profile.
+SCAN_PROFILE_DIRS="wordpress=wp-content/uploads wordpress=wp-content/upgrade drupal7=sites/default/files joomla=images joomla=tmp joomla=administrator/logs magento1=media magento1=var magento2=pub/media magento2=var magento2=pub/static prestashop16=img prestashop16=upload prestashop16=download prestashop16=log"
+SCAN_PROFILE_MARKS="wordpress=wp-includes/version.php drupal7=modules/system/system.module joomla=administrator/manifests/files/joomla.xml magento1=app/Mage.php magento2=app/etc/di.xml prestashop16=classes/PrestaShopAutoload.php"
+# content-shape: where a PHP open tag does not belong, and the thresholds
+SCAN_IMAGE_EXT="jpg jpeg jpe png gif bmp ico webp svg tif tiff avif"
+SCAN_TEXT_EXT="txt log csv"
+SCAN_LONG_LINE=5000   # bytes in one line of a PHP-named file
+SCAN_ENC_RUN=60       # an "encoded-looking" run: this many [A-Za-z0-9+/=] in a row
+SCAN_ENC_MIN=1000     # files with fewer non-whitespace bytes are not rated
+SCAN_ENC_PCT=40       # percent of non-whitespace bytes inside such runs
+SCAN_LIMITS="Structural indicators only, not a signature engine. Findings are worth a look, not verdicts: legitimate files are flagged (placeholder index.php and deny-all .htaccess files in upload directories, plugin caches, compiled templates, bundled encoded data, a WAF's auto_prepend_file) and well-hidden code is missed. A clean scan is not proof of a clean site. Not covered: code injected into the database, or into legitimate existing files beyond these shapes; anything outside the docroot; symlinked directories."
+TAB=$(printf '\t')
+
+# this script's own path and shell (scan re-invokes it from find -exec)
+HC_SH=${HOWDAH_CHECK_SH:-sh}
+case "$0" in
+  /*) SELF=$0 ;;
+  *) if [ -f "$PWD/$0" ]; then SELF=$PWD/$0; else SELF=$(command -v -- "$0" 2>/dev/null); fi ;;
+esac
+
+scan_usage() {
+  cat >&2 <<EOF
+usage: $PROG scan <docroot> [--upload-dir DIR]... [--profile NAME|none]... [--since WHEN]
+                  [--json] [--no-content] [--wp-checksums]
+  Read-only report of files worth a look after a compromise. Never runs,
+  includes or prints the content of a scanned file; makes no network call.
+  --upload-dir DIR   a directory that should hold only uploads/media/cache
+                     (relative to the docroot, or absolute); repeatable
+  --profile NAME     use an application's known upload directories: wordpress,
+                     drupal7, joomla, magento1, magento2, prestashop16.
+                     Default: detected from the docroot. 'none' disables it.
+  --since WHEN       also report PHP files changed since WHEN: 7d, 36h,
+                     2026-11-30 (local midnight) or @<epoch seconds>
+  --json             machine-readable output (one finding per line)
+  --no-content       skip the content-shape check (it reads every PHP and media file)
+  --wp-checksums     WordPress only, needs WP-CLI: run 'wp core verify-checksums'
+                     and relay its result. WP-CLI contacts api.wordpress.org.
+  checks: php-in-upload-dir, handler-config, recent-change, owner-mode,
+          content-shape, wp-core-checksums
+  exit:   0 nothing flagged, 1 findings, 2 usage or error
+  limits: $SCAN_LIMITS
+EOF
+}
+
+quarantine_usage() {
+  cat >&2 <<EOF
+usage: $PROG quarantine --docroot DIR --to DIR [--apply] [--from-scan FILE|-] [--] [PATH...]
+       $PROG quarantine --to DIR --restore ID|PATH [--apply]
+       $PROG quarantine --to DIR --list
+  Moves the files YOU name out of the docroot into DIR/files, strips their
+  permissions (chmod 000) and appends a line to DIR/manifest.tsv. Never deletes.
+  A dry run unless --apply is given. --to must be outside the docroot.
+  --from-scan FILE   take the path of every finding in 'scan --json' output
+                     (as written by scan; '-' reads stdin)
+  --restore ID|PATH  put a quarantined file back with its mode, owner and mtime
+  --list             show the manifest
+  Refuses symlinks, non-regular files and paths that resolve outside the docroot.
+  exit: 0 all handled, 1 a path was refused or failed, 2 usage or error
+  Not race-free against an attacker still writing to the tree: stop the web
+  server or block the attacker first.
+EOF
+}
+
+# canonical path of an existing directory -> $CANON (any name; no subshell result)
+canon_dir() {
+  CANON=$(cd -P -- "$1" 2>/dev/null && pwd -P && printf X) || return 1
+  CANON=${CANON%X}; CANON=${CANON%"$NL"}
+  [ -n "$CANON" ]
+}
+
+# scan_esc json|b <string>: one output line, whatever the string holds.
+#   json: JSON string body (\n, \t, \u00XX, \\, \")
+#   b:    printf %b form (backslash and control bytes as \0ooo)
+scan_esc() {
+  printf '%s\n' "$2" | LC_ALL=C awk -v mode="$1" '
+    BEGIN { for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i; ord[sprintf("%c", 127)] = 127 }
+    { if (NR > 1) printf "%s", (mode == "json" ? "\\n" : "\\0012")
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (c in ord) {
+          if (mode != "json") printf "\\0%03o", ord[c]
+          else if (c == "\t") printf "\\t"
+          else printf "\\u%04x", ord[c]
+        } else if (c == "\\") printf "%s", (mode == "json" ? "\\\\" : "\\0134")
+        else if (c == "\"" && mode == "json") printf "\\\""
+        else printf "%s", c
+      } }
+    END { print "" }'
+}
+
+# "-iname *.php -o -iname *.php3 ..." for a list of ext=label pairs or bare
+# extensions (expand unquoted under `set -f`); $1 = name prefix ("*." or "")
+scan_expr() {
+  _pre=$1; shift
+  _e=""
+  for _k in "$@"; do _e="$_e${_e:+ -o }-iname $_pre${_k%%=*}"; done
+  printf '%s' "$_e"
+}
+
+# Layer 4 label of a base name: php|phtml|phar|include|htaccess|user-ini|web-config, or nothing
+scan_kind() {
+  _n=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  for _k in $SCAN_HANDLER_KINDS; do
+    [ "$_n" = "${_k%%=*}" ] && { printf '%s\n' "${_k#*=}"; return 0; }
+  done
+  case "$_n" in *.*) _x=${_n##*.} ;; *) return 0 ;; esac
+  for _k in $SCAN_PHP_KINDS; do
+    [ "$_x" = "${_k%%=*}" ] && { printf '%s\n' "${_k#*=}"; return 0; }
+  done
+  return 0
+}
+
+scan_sha() {
+  case "$HC_SHA" in
+    sha256sum) _h=$({ sha256sum < "$1"; } 2>/dev/null) ;;
+    shasum) _h=$({ shasum -a 256 < "$1"; } 2>/dev/null) ;;
+    *) _h="" ;;
+  esac
+  printf '%s' "${_h%% *}"
+}
+
+scan_note() { printf 'N\t%s\n' "$(scan_esc json "$1")"; }
+
+# one finding record: check, reason, line ("" if none), path
+scan_emit() {
+  _sz=""; _mt=""; _uid=""; _mode=""; _own=""; _iso=""
+  if [ "$HC_STAT" = 1 ]; then
+    _st=$(stat -c '%s %Y %u %a %U' "$4" 2>/dev/null)
+    if [ -n "$_st" ]; then
+      _sz=${_st%% *}; _st=${_st#* }
+      _mt=${_st%% *}; _st=${_st#* }
+      _uid=${_st%% *}; _st=${_st#* }
+      _mode=${_st%% *}; _own=${_st#* }
+      _iso=$(date -u -d "@$_mt" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+    fi
+  fi
+  case "$_own" in *[!A-Za-z0-9._-]*) _own="" ;; esac
+  printf 'F\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$_sz" "$_mt" "$_iso" "$_own" "$_uid" "$_mode" \
+    "$(scan_sha "$4")" "$(scan_esc json "$4")"
+}
+
+# handler-config directives of one file -> "LINE NAME" per hit; never the value
+scan_directives() {
+  [ -r "$1" ] || return 0
+  _dk=$(scan_kind "${1##*/}")
+  # shellcheck disable=SC2094  # the loop only reads "$1" again (stat, sha256)
+  LC_ALL=C awk -v kind="$_dk" '
+    function phpish(s) { return (s ~ /php/ || s ~ /cgi-script/ || s ~ /x-httpd/ || s ~ /fcgid-script/ || s ~ /proxy:/) }
+    # 1 if the text names only PHP-named extensions (php, php3..8, phtml, pht, phar, inc)
+    # A pattern that names no extension at all (<Files *>, <FilesMatch ".*">)
+    # covers every file, so it is not PHP-only.
+    function phponly(s,   had) {
+      had = (s ~ /php|phtml|pht|phar|inc/)
+      gsub(/phtml/, "", s); gsub(/phar/, "", s); gsub(/php[0-9]*/, "", s); gsub(/pht/, "", s); gsub(/inc/, "", s)
+      return (had && s !~ /[a-z0-9]/)
+    }
+    function unq(s) { gsub(/["\047]/, "", s); return s }
+    { sub(/\r$/, "")
+      # Apache joins a line ending in a backslash with the next one; report the
+      # directive at the line it starts on.
+      if (kind == "htaccess") {
+        if (pend == "") ln = NR
+        if ($0 ~ /\\$/) { sub(/\\$/, " "); pend = pend $0; next }
+        $0 = pend $0; pend = ""
+      } else ln = NR
+      low = tolower($0); sub(/^[ \t]+/, "", low) }
+    low == "" { next }
+    kind == "htaccess" {
+      if (low ~ /^#/) next
+      if (low ~ /^<files(match)?[ \t]/) { insect = 1; sect = low; sub(/^<files(match)?[ \t]+/, "", sect); next }
+      if (low ~ /^<\/files(match)?/) { insect = 0; sect = ""; next }
+      n = split(low, w, /[ \t]+/)
+      d = w[1]
+      if (d == "sethandler" || d == "forcetype") {
+        if (phpish(low) && !(insect && phponly(sect))) print ln, (d == "sethandler" ? "SetHandler" : "ForceType")
+      } else if (d == "addhandler" || d == "addtype") {
+        if (phpish(w[2])) {
+          bad = 0
+          for (i = 3; i <= n; i++) { x = unq(w[i]); sub(/^\./, "", x); if (x != "" && !phponly(x)) bad = 1 }
+          if (bad) print ln, (d == "addhandler" ? "AddHandler" : "AddType")
+        }
+      } else if (d == "action") {
+        print ln, "Action"
+      } else if (d == "php_value" || d == "php_admin_value" || d == "php_flag" || d == "php_admin_flag") {
+        v = unq(w[3])
+        if ((w[2] == "auto_prepend_file" || w[2] == "auto_append_file") && v != "" && v != "none") print ln, w[2]
+        else if (w[2] == "engine" && (v == "on" || v == "1" || v == "true" || v == "yes")) print ln, "engine"
+      }
+      next
+    }
+    kind == "user-ini" {
+      if (low ~ /^[;#]/) next
+      if (low ~ /^auto_(prepend|append)_file[ \t]*=/) {
+        v = low; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*;.*$/, "", v); v = unq(v); sub(/[ \t]+$/, "", v)
+        d = low; sub(/[ \t]*=.*$/, "", d)
+        if (v != "" && v != "none") print NR, d
+      }
+      next
+    }
+    kind == "web-config" {
+      if (low ~ /scriptprocessor[ \t]*=/) {
+        p = ""
+        if (match(low, /path[ \t]*=[ \t]*"[^"]*"/)) { p = substr(low, RSTART, RLENGTH); sub(/^path[ \t]*=[ \t]*/, "", p); p = unq(p); sub(/^.*\./, "", p) }
+        if (p == "" || !phponly(p)) print NR, "scriptProcessor"
+      }
+    }' < "$1" 2>/dev/null |
+  while read -r _ln _dn; do scan_emit handler-config "directive:$_dn" "$_ln" "$1"; done
+}
+
+# content shape of PHP-named files: one awk for the whole batch, flags by position
+scan_content() {
+  for _f do [ -r "$_f" ] && set -- "$@" "$_f"; shift; done
+  [ $# -gt 0 ] || return 0
+  LC_ALL=C awk -v LL="$SCAN_LONG_LINE" -v RUN="$SCAN_ENC_RUN" -v MINB="$SCAN_ENC_MIN" -v PCT="$SCAN_ENC_PCT" '
+    { if (FILENAME != cur) { cur = FILENAME; idx++; while (idx < ARGC && ARGV[idx] != FILENAME) idx++ }
+      n = length($0)
+      if (n == 0) next
+      if (n > maxl[idx]) maxl[idx] = n
+      t = $0; gsub(/[ \t\r]/, "", t); nw[idx] += length(t)
+      if (n >= RUN) {
+        k = split($0, a, /[^A-Za-z0-9+\/=]+/)
+        for (j = 1; j <= k; j++) if (length(a[j]) >= RUN) enc[idx] += length(a[j])
+      } }
+    END { for (i = 1; i < ARGC; i++) {
+        f = "-"
+        if (maxl[i] >= LL) f = f "L"
+        if (nw[i] >= MINB && enc[i] * 100 >= PCT * nw[i]) f = f "E"
+        print f } }' "$@" 2>/dev/null |
+  {
+    for _f do
+      IFS= read -r _fl || break
+      case "$_fl" in *L*) scan_emit content-shape long-line "" "$_f" ;; esac
+      case "$_fl" in *E*) scan_emit content-shape encoded-text-ratio "" "$_f" ;; esac
+    done
+  }
+}
+
+scan_media_emit() {
+  _mx=$(printf '%s' "${1##*.}" | tr 'A-Z' 'a-z')
+  case " $SCAN_TEXT_EXT " in
+    *" $_mx "*) scan_emit content-shape php-tag-in-text-file "" "$1" ;;
+    *) scan_emit content-shape php-tag-in-image-file "" "$1" ;;
+  esac
+}
+
+# a PHP open tag inside image/text-named files (binary-safe; names are parsed
+# from grep output only when no name in the batch holds a newline)
+scan_media() {
+  _nl=0
+  for _f do case "$_f" in *"$NL"*) _nl=1; break ;; esac; done
+  if [ "$HC_GREP_NUL" = 1 ] && [ "$_nl" = 0 ]; then
+    LC_ALL=C grep -F -i -l -e '<?php' -- "$@" 2>/dev/null </dev/null |
+    while IFS= read -r _f; do scan_media_emit "$_f"; done
+  else
+    for _f do
+      if { LC_ALL=C tr '\000' '\n' < "$_f"; } 2>/dev/null | LC_ALL=C grep -F -i -q -e '<?php'; then scan_media_emit "$_f"; fi
+    done
+  fi
+}
+
+# `howdah-check __scan_batch <kind> file...`: the per-batch half of scan, run by find -exec
+scan_batch() {
+  _bk=${1:-}; [ $# -gt 0 ] && shift
+  case "$_bk" in
+    emit) _bc=$1; _br=$2; shift 2
+      for _f do scan_emit "$_bc" "$_br" "" "$_f"; done ;;
+    upload)
+      for _f do
+        _uk=$(scan_kind "${_f##*/}")
+        case "$_uk" in
+          '') ;;
+          htaccess|user-ini|web-config) scan_emit handler-config in-upload-dir "" "$_f" ;;
+          php) case "${_f##*/}" in
+                 [iI][nN][dD][eE][xX].[pP][hH][pP]) scan_emit php-in-upload-dir php-index "" "$_f" ;;
+                 *) scan_emit php-in-upload-dir php "" "$_f" ;;
+               esac ;;
+          *) scan_emit php-in-upload-dir "$_uk" "" "$_f" ;;
+        esac
+      done ;;
+    handler) for _f do scan_directives "$_f"; done ;;
+    content) scan_content "$@" ;;
+    media) scan_media "$@" ;;
+    recent)
+      _ld=""; _lo=""
+      for _f do
+        _d=${_f%/*}
+        if [ "$_d" != "$_ld" ]; then
+          _ld=$_d
+          set -f
+          # shellcheck disable=SC2086
+          _lo=$(find "$_d" -maxdepth 1 -type f \( $HC_EX_PHP \) -mmin "+$HC_MMIN" 2>/dev/null | head -n 1)
+          set +f
+        fi
+        if [ -n "$_lo" ]; then scan_emit recent-change newer-than-siblings "" "$_f"
+        else scan_emit recent-change whole-directory-recent "" "$_f"; fi
+      done ;;
+    *) return 2 ;;
+  esac
+  return 0
+}
+
+# --since WHEN -> SINCE (epoch) and HC_MMIN (whole minutes before now)
+scan_since() {
+  _now=$(date +%s)
+  case "$1" in
+    @*) SINCE=${1#@}; case "$SINCE" in ''|*[!0-9]*) return 1 ;; esac ;;
+    *d) _n=${1%d}; case "$_n" in ''|*[!0-9]*) return 1 ;; esac; SINCE=$((_now - _n * 86400)) ;;
+    *h) _n=${1%h}; case "$_n" in ''|*[!0-9]*) return 1 ;; esac; SINCE=$((_now - _n * 3600)) ;;
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) SINCE=$(date -d "$1" +%s 2>/dev/null) || return 1
+      case "$SINCE" in ''|*[!0-9]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+  HC_MMIN=$(( (_now - SINCE) / 60 ))
+  [ "$HC_MMIN" -ge 1 ]
+}
+
+# every check, as records on stdout: H (header), F (finding), N (note). "$@" = upload dirs
+scan_run() {
+  printf 'H\tdocroot\t%s\n' "$(scan_esc json "$DOC")"
+  [ -n "$SINCE" ] && printf 'H\tsince\t%s\n' "$SINCE"
+  for _p in $SC_PROFILES; do printf 'H\tprofile\t%s\n' "$_p"; done
+  for _u do printf 'H\tupload_dir\t%s\n' "$(scan_esc json "$_u")"; done
+
+  [ "$HC_STAT" = 1 ] || scan_note "stat -c is not available: size, mtime, owner and mode are not reported and the owner comparison did not run"
+  [ -n "$HC_SHA" ] || scan_note "no sha256sum or shasum: SHA-256 is not reported"
+  # A directory this user cannot read is skipped by every check below: say so,
+  # so an unprivileged run is not mistaken for a clean result.
+  _unr=$(find "$DOC" -type d 2>&1 >/dev/null | wc -l)
+  _unr=$((_unr + 0))
+  [ "$_unr" -eq 0 ] || scan_note "$_unr director(y/ies) could not be read and were not scanned (run as a user that can read the whole docroot)"
+  set -f
+  # 1 + 2a: PHP-named and handler-config files under upload directories
+  if [ $# -eq 0 ]; then
+    scan_note "no upload directory is known (no application profile matched and no --upload-dir given): php-in-upload-dir and the in-upload-dir half of handler-config did not run"
+  fi
+  for _u do
+    # shellcheck disable=SC2086
+    find "$_u" -type f \( $HC_EX_PHP -o $HC_EX_HANDLER \) -exec "$HC_SH" "$SELF" __scan_batch upload {} +
+  done
+  # 2b: handler-config directives anywhere
+  # shellcheck disable=SC2086
+  find "$DOC" -type f \( $HC_EX_HANDLER \) -exec "$HC_SH" "$SELF" __scan_batch handler {} +
+  # 3: recent change, world-writable, owner outliers
+  if [ -n "$SINCE" ]; then
+    if find "$DOC" -maxdepth 0 -mmin +0 >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      find "$DOC" -type f \( $HC_EX_PHP \) -mmin "-$HC_MMIN" -exec "$HC_SH" "$SELF" __scan_batch recent {} +
+    else
+      scan_note "this find has no -mmin: recent-change (--since) did not run"
+    fi
+  fi
+  # shellcheck disable=SC2086
+  find "$DOC" -type f \( $HC_EX_PHP \) -perm -0002 -exec "$HC_SH" "$SELF" __scan_batch emit owner-mode world-writable {} +
+  if [ "$HC_STAT" = 1 ]; then
+    # shellcheck disable=SC2086
+    _cen=$(find "$DOC" -type f \( $HC_EX_PHP \) -exec stat -c %u {} + 2>/dev/null | sort | uniq -c | sort -rn |
+      awk 'NR == 1 { top = $2; n = $1 } { t += $1 } END { if (t) print top, n, t }')
+    if [ -n "$_cen" ]; then
+      _top=${_cen%% *}; _cen=${_cen#* }; _topn=${_cen%% *}; _tot=${_cen#* }
+      if [ "$_topn" -lt "$_tot" ]; then
+        if [ $((_topn * 10)) -ge $((_tot * 9)) ]; then
+          # shellcheck disable=SC2086
+          find "$DOC" -type f \( $HC_EX_PHP \) ! -user "$_top" -exec "$HC_SH" "$SELF" __scan_batch emit owner-mode owner-differs-from-tree {} +
+        else
+          scan_note "owner-mode: no single owner has 90% of the PHP files, so the owner comparison did not run"
+        fi
+      fi
+    fi
+  fi
+  # 4: content shape
+  if [ "$SC_CONTENT" = 1 ]; then
+    # shellcheck disable=SC2086
+    find "$DOC" -type f \( $HC_EX_PHP \) -exec "$HC_SH" "$SELF" __scan_batch content {} +
+    # shellcheck disable=SC2086
+    find "$DOC" -type f \( $HC_EX_MEDIA \) -exec "$HC_SH" "$SELF" __scan_batch media {} +
+  else
+    scan_note "content-shape did not run (--no-content)"
+  fi
+  set +f
+  # 5: WordPress core checksums, delegated to WP-CLI (opt-in: it uses the network)
+  if [ -f "$DOC/wp-includes/version.php" ]; then
+    if [ "$SC_WP" != 1 ]; then
+      if command -v wp >/dev/null 2>&1; then
+        scan_note "WordPress and WP-CLI found: add --wp-checksums to have 'wp core verify-checksums' compare core files (WP-CLI contacts api.wordpress.org)"
+      fi
+    elif ! command -v wp >/dev/null 2>&1; then
+      scan_note "wp-core-checksums: wp (WP-CLI) is not installed; did not run"
+    else
+      # from / so a wp-cli.yml inside the docroot is not loaded as project config
+      _wo=$(cd / && { if [ "$HAVE_TMO" = 1 ]; then timeout 120 wp core verify-checksums --path="$DOC" --no-color; else wp core verify-checksums --path="$DOC" --no-color; fi; } 2>&1 </dev/null)
+      _wrc=$?
+      printf '%s\n' "$_wo" | while IFS= read -r _wl; do
+        case "$_wl" in
+          *"File doesn't verify against checksum: "*) scan_emit wp-core-checksums checksum-mismatch "" "$DOC/${_wl##*checksum: }" ;;
+          *"File should not exist: "*) scan_emit wp-core-checksums should-not-exist "" "$DOC/${_wl##*not exist: }" ;;
+          *"File doesn't exist: "*) scan_emit wp-core-checksums core-file-missing "" "$DOC/${_wl##*exist: }" ;;
+        esac
+      done
+      _ws=$(printf '%s\n' "$_wo" | grep -E '^(Success|Error):' | sed -n '$p')
+      scan_note "wp-core-checksums: WP-CLI exit $_wrc${_ws:+: $_ws}"
+    fi
+  elif [ "$SC_WP" = 1 ]; then
+    scan_note "wp-core-checksums: the docroot is not WordPress (no wp-includes/version.php); did not run"
+  fi
+}
+
+# records -> human or JSON report; exit 1 if any finding
+scan_format() {
+  HC_LIMITS=$SCAN_LIMITS LC_ALL=C awk -F '\t' -v json="$1" '
+    function jv(s) { return (s == "" ? "null" : s) }
+    function js(s) { return (s == "" ? "null" : "\"" s "\"") }
+    function head() {
+      if (headed) return
+      headed = 1
+      if (json) {
+        printf "{\"howdah_check_scan\":1,\n\"docroot\":\"%s\",\n\"since\":%s,\n\"profiles\":[%s],\n\"upload_dirs\":[%s],\n\"findings\":[", doc, jv(since), profs, ups
+      } else {
+        print "howdah-check scan (read-only): " doc
+        print "profiles: " (profh == "" ? "(none)" : profh)
+        if (nu == 0) print "upload dirs: (none)"
+        for (i = 1; i <= nu; i++) print "upload dir: " up[i]
+        if (since != "") print "since: @" since
+        print ""
+      }
+    }
+    $1 == "H" {
+      if ($2 == "docroot") doc = $3
+      else if ($2 == "since") since = $3
+      else if ($2 == "profile") { profs = profs "" (profs == "" ? "" : ",") "\"" $3 "\""; profh = profh "" (profh == "" ? "" : ", ") $3 }
+      else if ($2 == "upload_dir") { ups = ups "" (ups == "" ? "" : ",") "\"" $3 "\""; up[++nu] = $3 }
+      next
+    }
+    { head() }
+    $1 == "N" { notes[++nn] = $2; next }
+    $1 == "F" {
+      nf++
+      if (!($12 in seen)) { seen[$12] = 1; files++ }
+      key = $2 "/" $3
+      if (!(key in cnt)) korder[++nk] = key
+      cnt[key]++
+      if (json) {
+        printf "%s\n{\"path\":\"%s\",\"check\":\"%s\",\"reason\":\"%s\",\"line\":%s,\"size\":%s,\"mtime\":%s,\"mtime_iso\":%s,\"owner\":%s,\"uid\":%s,\"mode\":%s,\"sha256\":%s}", (nf > 1 ? "," : ""), $12, $2, $3, jv($4), jv($5), jv($6), js($7), js($8), jv($9), js($10), js($11)
+      } else {
+        print $12
+        print "  check: " $2 "  reason: " $3 ($4 == "" ? "" : " (line " $4 ")")
+        print "  size: " ($5 == "" ? "unknown" : $5) "  mtime: " ($7 == "" ? "unknown" : $7) "  owner: " ($8 == "" ? "?" : $8) " (" ($9 == "" ? "unknown" : $9) ")  mode: " ($10 == "" ? "unknown" : $10)
+        print "  sha256: " ($11 == "" ? "unavailable" : $11)
+      }
+    }
+    END {
+      head()
+      if (json) {
+        printf "\n],\n\"notes\":["
+        for (i = 1; i <= nn; i++) printf "%s\"%s\"", (i > 1 ? "," : ""), notes[i]
+        lim = ENVIRON["HC_LIMITS"]; gsub(/\\/, "\\\\", lim); gsub(/"/, "\\\"", lim)
+        printf "],\n\"summary\":{\"findings\":%d,\"files\":%d},\n\"limits\":\"%s\"}\n", nf, files, lim
+      } else {
+        if (nf > 0) print ""
+        printf "%d finding(s) in %d file(s)\n", nf, files
+        for (i = 1; i <= nk; i++) print "  " korder[i] ": " cnt[korder[i]]
+        for (i = 1; i <= nn; i++) print "note: " notes[i]
+        print "limits: " ENVIRON["HC_LIMITS"]
+      }
+      exit (nf > 0 ? 1 : 0)
+    }'
+}
+
+cmd_scan() {
+  DOC=""; SINCE=""; HC_MMIN=""; SC_JSON=0; SC_CONTENT=1; SC_WP=0; SC_PROF_ARGS=""; SC_PROF_NONE=0
+  _nd=0
+  # options are consumed from the front of "$@"; --upload-dir values are re-appended at the end
+  _left=$#
+  while [ "$_left" -gt 0 ]; do
+    _a=$1; shift; _left=$((_left - 1))
+    case "$_a" in
+      -h|--help) scan_usage; exit 0 ;;
+      --json) SC_JSON=1 ;;
+      --no-content) SC_CONTENT=0 ;;
+      --wp-checksums) SC_WP=1 ;;
+      --upload-dir|--profile|--since)
+        [ "$_left" -gt 0 ] || { say "$PROG: scan: $_a needs a value" >&2; exit 2; }
+        _v=$1; shift; _left=$((_left - 1))
+        case "$_a" in
+          --upload-dir) set -- "$@" "$_v" ;;
+          --since) scan_since "$_v" || { say "$PROG: scan: --since takes Nd, Nh, YYYY-MM-DD or @epoch, in the past (got '$_v')" >&2; exit 2; } ;;
+          --profile)
+            if [ "$_v" = none ]; then SC_PROF_NONE=1
+            else
+              case " $SCAN_PROFILE_MARKS" in
+                *" $_v="*) SC_PROF_ARGS="$SC_PROF_ARGS $_v" ;;
+                *) say "$PROG: scan: unknown profile '$_v'" >&2; exit 2 ;;
+              esac
+            fi ;;
+        esac ;;
+      --upload-dir=*) set -- "$@" "${_a#*=}" ;;
+      --since=*) scan_since "${_a#*=}" || { say "$PROG: scan: --since takes Nd, Nh, YYYY-MM-DD or @epoch, in the past" >&2; exit 2; } ;;
+      -*) say "$PROG: scan: unknown option '$_a'" >&2; scan_usage; exit 2 ;;
+      *) if [ "$_nd" = 0 ]; then _nd=1; _docarg=$_a
+         else say "$PROG: scan: one docroot at a time" >&2; exit 2; fi ;;
+    esac
+  done
+  [ "$_nd" = 1 ] || { scan_usage; exit 2; }
+  [ -d "$_docarg" ] || { say "$PROG: scan: not a directory: $_docarg" >&2; exit 2; }
+  canon_dir "$_docarg" || { say "$PROG: scan: cannot enter $_docarg" >&2; exit 2; }
+  DOC=$CANON
+  [ "$DOC" != / ] || { say "$PROG: scan: refusing to scan / (give the site's document root)" >&2; exit 2; }
+  if [ -z "$SELF" ] || [ ! -f "$SELF" ]; then say "$PROG: scan: cannot locate this script (run it by path)" >&2; exit 2; fi
+
+  # profiles: named ones, else those whose marker file is in the docroot
+  SC_PROFILES=""
+  if [ -n "$SC_PROF_ARGS" ]; then
+    for _p in $SC_PROF_ARGS; do case " $SC_PROFILES " in *" $_p "*) ;; *) SC_PROFILES="$SC_PROFILES${SC_PROFILES:+ }$_p" ;; esac; done
+  elif [ "$SC_PROF_NONE" = 0 ]; then
+    for _k in $SCAN_PROFILE_MARKS; do
+      [ -e "$DOC/${_k#*=}" ] && SC_PROFILES="$SC_PROFILES${SC_PROFILES:+ }${_k%%=*}"
+    done
+  fi
+  # "$@" holds the --upload-dir values; resolve them, add the profile dirs, drop nested ones
+  _left=$#
+  while [ "$_left" -gt 0 ]; do
+    _a=$1; shift; _left=$((_left - 1))
+    case "$_a" in /*) ;; *) _a=$DOC/$_a ;; esac
+    canon_dir "$_a" || { say "$PROG: scan: --upload-dir is not a directory: $_a" >&2; exit 2; }
+    set -- "$@" "$CANON"
+  done
+  for _p in $SC_PROFILES; do
+    for _k in $SCAN_PROFILE_DIRS; do
+      [ "${_k%%=*}" = "$_p" ] || continue
+      if [ -d "$DOC/${_k#*=}" ] && canon_dir "$DOC/${_k#*=}"; then set -- "$@" "$CANON"; fi
+    done
+  done
+  _left=$#
+  while [ "$_left" -gt 0 ]; do
+    _a=$1; shift; _left=$((_left - 1))
+    _dup=0
+    for _o do case "$_a/" in "$_o"/*) _dup=1 ;; esac; done
+    [ "$_dup" = 1 ] || set -- "$@" "$_a"
+  done
+
+  HC_STAT=0; stat -c %u / >/dev/null 2>&1 && HC_STAT=1
+  HC_SHA=""
+  if command -v sha256sum >/dev/null 2>&1; then HC_SHA=sha256sum
+  elif command -v shasum >/dev/null 2>&1; then HC_SHA=shasum; fi
+  HC_GREP_NUL=0
+  [ "$(printf 'a\000<?php\n' | LC_ALL=C grep -c -F '<?php' 2>/dev/null)" = 1 ] && HC_GREP_NUL=1
+  # shellcheck disable=SC2086
+  HC_EX_PHP=$(scan_expr '*.' $SCAN_PHP_KINDS)
+  # shellcheck disable=SC2086
+  HC_EX_HANDLER=$(scan_expr '' $SCAN_HANDLER_KINDS)
+  # shellcheck disable=SC2086
+  HC_EX_MEDIA=$(scan_expr '*.' $SCAN_IMAGE_EXT $SCAN_TEXT_EXT)
+  export HC_STAT HC_SHA HC_GREP_NUL HC_EX_PHP HC_MMIN
+
+  scan_run "$@" | scan_format "$SC_JSON"
+}
+
+# --- quarantine -------------------------------------------------------------
+q_die() { say "$PROG: quarantine: $*" >&2; exit 2; }
+q_ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# --to -> TO (canonical; may not exist yet: TO_NEW=1)
+q_prepare_to() {
+  [ -n "$Q_TO" ] || { quarantine_usage; exit 2; }
+  stat -c %u / >/dev/null 2>&1 || q_die "needs a stat that supports -c (GNU coreutils or busybox)"
+  case "$Q_TO" in /*) ;; *) Q_TO=$PWD/$Q_TO ;; esac
+  while [ "$Q_TO" != / ] && [ "${Q_TO%/}" != "$Q_TO" ]; do Q_TO=${Q_TO%/}; done
+  if [ -d "$Q_TO" ]; then
+    canon_dir "$Q_TO" || q_die "cannot enter --to $Q_TO"
+    TO=$CANON; TO_NEW=0
+    # The manifest says where --restore puts a file and with which owner and
+    # mode, so a directory someone else can write to is never trusted, for
+    # quarantine, --restore or --list.
+    [ "$(stat -c %u "$TO")" = "$(id -u)" ] || q_die "--to must be owned by you: $TO"
+    _m=$(stat -c %a "$TO"); _mo=${_m#"${_m%?}"}; _m=${_m%?}; _mg=${_m#"${_m%?}"}
+    case "$_mg$_mo" in *[2367]*) q_die "--to must not be group- or world-writable (chmod 700 $TO)" ;; esac
+  elif [ -e "$Q_TO" ] || [ -L "$Q_TO" ]; then
+    q_die "--to exists and is not a directory"
+  else
+    _par=${Q_TO%/*}; [ -n "$_par" ] || _par=/
+    canon_dir "$_par" || q_die "the parent directory of --to does not exist: $_par"
+    TO=${CANON%/}/${Q_TO##*/}; TO_NEW=1
+  fi
+  [ "$TO" != / ] || q_die "--to cannot be /"
+}
+
+# the manifest's path encoding -> the path, in $QPATH
+q_decode() { QPATH=$(printf '%bX' "$1"); QPATH=${QPATH%X}; }
+
+# 'scan --json' on stdin -> the path of each finding, %b-encoded, one per line
+q_extract() {
+  LC_ALL=C awk '
+    BEGIN { hex = "0123456789abcdef" }
+    { p = index($0, "{\"path\":\"")
+      if (p == 0) next
+      if (substr($0, 1, p - 1) !~ /^[ \t,]*$/) next
+      s = substr($0, p + 9); n = length(s); out = ""; ok = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\"") { ok = 1; break }
+        if (c != "\\") { out = out c; continue }
+        i++; e = substr(s, i, 1)
+        if (e == "n") out = out "\\0012"
+        else if (e == "t") out = out "\\0011"
+        else if (e == "r") out = out "\\0015"
+        else if (e == "\\") out = out "\\0134"
+        else if (e == "\"" || e == "/") out = out e
+        else if (e == "u") {
+          h = tolower(substr(s, i + 1, 4)); i += 4
+          v = (index(hex, substr(h, 3, 1)) - 1) * 16 + index(hex, substr(h, 4, 1)) - 1
+          if (substr(h, 1, 2) != "00" || v < 1 || v > 127) { ok = -1; break }
+          out = out sprintf("\\0%03o", v)
+        } else { ok = -1; break }
+      }
+      if (ok == 1 && out != "") print out }'
+}
+
+q_refuse() { say "refused: $1: $2"; return 1; }
+
+# one path (encoded form $1): validate, then report (dry run) or move
+q_one() {
+  q_decode "$1"
+  _qp=$QPATH
+  case "$_qp" in /*) ;; *) _qp=$Q_CWD/$_qp ;; esac
+  case "$_qp" in */) q_refuse "$1" "not a file path"; return 1 ;; esac
+  _qb=${_qp##*/}; _qd=${_qp%/*}; [ -n "$_qd" ] || _qd=/
+  case "$_qb" in .|..) q_refuse "$1" "not a file path"; return 1 ;; esac
+  if [ -L "$_qp" ]; then q_refuse "$1" "is a symlink"; return 1; fi
+  if [ ! -e "$_qp" ]; then q_refuse "$1" "not found"; return 1; fi
+  if [ ! -f "$_qp" ]; then q_refuse "$1" "not a regular file"; return 1; fi
+  canon_dir "$_qd" || { q_refuse "$1" "cannot resolve its directory"; return 1; }
+  _qcd=$CANON
+  case "$_qcd/" in
+    "$DOC"/*) ;;
+    *) q_refuse "$1" "escapes the docroot (its directory resolves outside $DOC)"; return 1 ;;
+  esac
+  # work from inside the resolved directory, on ./name: a parent swapped for a
+  # symlink after this point cannot redirect the move
+  cd -P -- "$_qcd" 2>/dev/null || { q_refuse "$1" "cannot enter its directory"; return 1; }
+  _here=$(pwd -P; printf X); _here=${_here%X}; _here=${_here%"$NL"}
+  [ "$_here" = "$_qcd" ] || { q_refuse "$1" "its directory changed during the run"; return 1; }
+  if [ -L "./$_qb" ] || [ ! -f "./$_qb" ]; then q_refuse "$1" "is not a regular file"; return 1; fi
+  _st=$(stat -c '%a %u %g %Y %s' "./$_qb" 2>/dev/null) || { q_refuse "$1" "cannot stat"; return 1; }
+  _qmode=${_st%% *}; _st=${_st#* }; _quid=${_st%% *}; _st=${_st#* }
+  _qgid=${_st%% *}; _st=${_st#* }; _qmt=${_st%% *}; _qsz=${_st#* }
+  _qenc=$(scan_esc b "$_qcd/$_qb")
+  Q_SEQ=$((Q_SEQ + 1))
+  _id="q$Q_RUN-$Q_SEQ"
+  _dest=$TO/files/$_id
+  if [ "$Q_APPLY" != 1 ]; then
+    _sha=$(scan_sha "./$_qb")
+    say "would move: $_qenc -> $_dest (sha256 ${_sha:--}, mode $_qmode, owner $_quid:$_qgid, $_qsz bytes)"
+    return 0
+  fi
+  if [ -e "$_dest" ] || [ -L "$_dest" ]; then q_refuse "$1" "quarantine id $_id already exists"; return 1; fi
+  mv "./$_qb" "$_dest" || { q_refuse "$1" "mv failed"; return 1; }
+  if [ -L "$_dest" ] || [ ! -f "$_dest" ]; then
+    mv "$_dest" "./$_qb"
+    q_refuse "$1" "changed type during the move; put back"; return 1
+  fi
+  _sha=$(scan_sha "$_dest")
+  if ! chmod 000 "$_dest"; then
+    mv "$_dest" "./$_qb"
+    q_refuse "$1" "cannot chmod the moved file; put back"; return 1
+  fi
+  if ! printf 'Q\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_id" "$(q_ts)" "${_sha:--}" "$_qmode" "$_quid" "$_qgid" "$_qmt" "$_qsz" "$_qenc" >> "$TO/manifest.tsv"; then
+    chmod "$_qmode" "$_dest"; mv "$_dest" "./$_qb"
+    q_refuse "$1" "cannot write the manifest; put back"; return 1
+  fi
+  say "quarantined: $_qenc -> $_dest (id $_id, sha256 ${_sha:--})"
+  return 0
+}
+
+q_list() {
+  [ -f "$TO/manifest.tsv" ] || q_die "no manifest in $TO"
+  awk -F '\t' '
+    $1 == "Q" { st[$2] = "quarantined"; ln[$2] = $3 "\t" $4 "\t" $10; ord[++n] = $2 }
+    $1 == "R" { st[$2] = "restored" }
+    END { for (i = 1; i <= n; i++) { k = ord[i]; split(ln[k], f, "\t"); printf "%s  %s  %s  sha256 %s  %s\n", k, st[k], f[1], f[2], f[3] } }' "$TO/manifest.tsv"
+}
+
+q_restore() {
+  [ -f "$TO/manifest.tsv" ] || q_die "no manifest in $TO"
+  case "$Q_RESTORE" in
+    */*) _rp=$Q_RESTORE; case "$_rp" in /*) ;; *) _rp=$PWD/$_rp ;; esac
+         HC_KEY_ID=""; HC_KEY_PATH=$(scan_esc b "$_rp") ;;
+    *) HC_KEY_ID=$Q_RESTORE; HC_KEY_PATH="" ;;
+  esac
+  _rec=$(HC_KEY_ID=$HC_KEY_ID HC_KEY_PATH=$HC_KEY_PATH awk -F '\t' '
+    $1 == "Q" { st[$2] = "q"; ln[$2] = $0; ord[++n] = $2 }
+    $1 == "R" { st[$2] = "r" }
+    END {
+      id = ENVIRON["HC_KEY_ID"]; p = ENVIRON["HC_KEY_PATH"]
+      if (id != "") { if (id in st) print st[id] "\t" ln[id]; exit }
+      for (i = n; i >= 1; i--) { k = ord[i]; split(ln[k], f, "\t"); if (f[10] == p && st[k] == "q") { print "q\t" ln[k]; exit } }
+      for (i = n; i >= 1; i--) { k = ord[i]; split(ln[k], f, "\t"); if (f[10] == p) { print "r\t" ln[k]; exit } }
+    }' "$TO/manifest.tsv")
+  [ -n "$_rec" ] || { say "refused: no manifest entry for '$Q_RESTORE' in $TO"; return 1; }
+  _oifs=$IFS; IFS=$TAB; set -f
+  # shellcheck disable=SC2086
+  set -- $_rec
+  set +f; IFS=$_oifs
+  # $1 state, $2 Q, $3 id, $4 ts, $5 sha, $6 mode, $7 uid, $8 gid, $9 mtime, $10 size, $11 path
+  _id=$3; _rsha=$5; _rmode=$6; _ruid=$7; _rgid=$8; _rmt=$9; _renc=${11}
+  if [ "$1" = r ]; then say "refused: $_id was already restored"; return 1; fi
+  case "$_id" in ''|*[!A-Za-z0-9-]*) say "refused: bad id in the manifest"; return 1 ;; esac
+  case "$_rmode$_ruid$_rgid$_rmt" in ''|*[!0-9]*) say "refused: bad manifest entry for $_id"; return 1 ;; esac
+  _src=$TO/files/$_id
+  if [ -L "$_src" ] || [ ! -f "$_src" ]; then say "refused: $_src is missing"; return 1; fi
+  q_decode "$_renc"
+  _rb=${QPATH##*/}; _rd=${QPATH%/*}; [ -n "$_rd" ] || _rd=/
+  if ! canon_dir "$_rd"; then say "refused: the original directory is gone (recreate it first): $(scan_esc b "$_rd")"; return 1; fi
+  if [ "$CANON" != "$_rd" ]; then say "refused: the original directory now resolves elsewhere"; return 1; fi
+  if [ -e "$QPATH" ] || [ -L "$QPATH" ]; then say "refused: something already exists at $_renc"; return 1; fi
+  if [ "$Q_APPLY" != 1 ]; then
+    say "would restore: $_id -> $_renc (mode $_rmode, owner $_ruid:$_rgid, mtime @$_rmt)"
+    return 0
+  fi
+  cd -P -- "$_rd" 2>/dev/null || { say "refused: cannot enter the original directory"; return 1; }
+  # the stored copy must still be the file that was quarantined
+  # (owner-readable from here on: hashing, and mv to another filesystem, read it)
+  chmod 400 "$_src" 2>/dev/null
+  if [ "$_rsha" != - ]; then
+    _now=$(scan_sha "$_src")
+    if [ -n "$_now" ] && [ "$_now" != "$_rsha" ]; then
+      chmod 000 "$_src" 2>/dev/null
+      say "refused: $_src no longer matches its manifest sha256"; return 1
+    fi
+  fi
+  if ! mv "$_src" "./$_rb"; then
+    chmod 000 "$_src" 2>/dev/null
+    say "refused: mv failed"; return 1
+  fi
+  _warn=""
+  if [ "$(stat -c '%u:%g' "./$_rb" 2>/dev/null)" != "$_ruid:$_rgid" ]; then
+    chown "$_ruid:$_rgid" "./$_rb" 2>/dev/null || _warn="$_warn owner"
+  fi
+  chmod "$_rmode" "./$_rb" || _warn="$_warn mode"
+  if [ "$(stat -c %Y "./$_rb" 2>/dev/null)" != "$_rmt" ]; then
+    touch -d "@$_rmt" "./$_rb" 2>/dev/null || _warn="$_warn mtime"
+  fi
+  printf 'R\t%s\t%s\n' "$_id" "$(q_ts)" >> "$TO/manifest.tsv"
+  say "restored: $_id -> $_renc"
+  if [ -n "$_warn" ]; then say "warning: could not reapply:$_warn (recorded: mode $_rmode, owner $_ruid:$_rgid, mtime @$_rmt)"; return 1; fi
+  return 0
+}
+
+cmd_quarantine() {
+  Q_DOC=""; Q_TO=""; Q_APPLY=0; Q_FROM=""; Q_RESTORE=""; Q_LIST=0; Q_CWD=$PWD
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help) quarantine_usage; exit 0 ;;
+      --apply) Q_APPLY=1; shift ;;
+      --dry-run) Q_APPLY=0; shift ;;
+      --list) Q_LIST=1; shift ;;
+      --docroot|--to|--from-scan|--restore)
+        [ $# -ge 2 ] || q_die "$1 needs a value"
+        case "$1" in
+          --docroot) Q_DOC=$2 ;;
+          --to) Q_TO=$2 ;;
+          --from-scan) Q_FROM=$2 ;;
+          --restore) Q_RESTORE=$2 ;;
+        esac
+        shift 2 ;;
+      --docroot=*) Q_DOC=${1#*=}; shift ;;
+      --to=*) Q_TO=${1#*=}; shift ;;
+      --from-scan=*) Q_FROM=${1#*=}; shift ;;
+      --restore=*) Q_RESTORE=${1#*=}; shift ;;
+      --) shift; break ;;
+      -*) say "$PROG: quarantine: unknown option '$1'" >&2; quarantine_usage; exit 2 ;;
+      *) break ;;
+    esac
+  done
+  q_prepare_to
+  if [ "$Q_LIST" = 1 ]; then q_list; return 0; fi
+  HC_SHA=""
+  if command -v sha256sum >/dev/null 2>&1; then HC_SHA=sha256sum
+  elif command -v shasum >/dev/null 2>&1; then HC_SHA=shasum; fi
+  if [ -n "$Q_RESTORE" ]; then
+    [ $# -eq 0 ] || q_die "--restore takes one id or path and no other paths"
+    [ "$Q_APPLY" = 1 ] || say "dry run: nothing is changed (add --apply)"
+    q_restore; return $?
+  fi
+
+  [ -n "$Q_DOC" ] || { quarantine_usage; exit 2; }
+  if [ ! -d "$Q_DOC" ] || ! canon_dir "$Q_DOC"; then q_die "--docroot is not a directory: $Q_DOC"; fi
+  DOC=$CANON
+  [ "$DOC" != / ] || q_die "--docroot cannot be /"
+  case "$TO/" in "$DOC"/*) q_die "--to must be outside the docroot ($TO is inside $DOC, where the web server can reach it)" ;; esac
+  [ $# -gt 0 ] || [ -n "$Q_FROM" ] || q_die "no paths: name the files, or give --from-scan"
+  if [ -n "$Q_FROM" ] && [ "$Q_FROM" != - ] && [ ! -r "$Q_FROM" ]; then q_die "cannot read --from-scan $Q_FROM"; fi
+  if [ "$Q_APPLY" = 1 ]; then
+    if [ "$TO_NEW" = 1 ]; then mkdir -m 700 "$TO" || q_die "cannot create $TO"; fi
+    if [ ! -d "$TO/files" ]; then mkdir -m 700 "$TO/files" || q_die "cannot create $TO/files"; fi
+    if [ ! -f "$TO/manifest.tsv" ]; then
+      printf '# howdah-check quarantine manifest v1: Q id time sha256 mode uid gid mtime size path | R id time (tab-separated; in path, backslash, tab, newline and control bytes are \\0ooo octal)\n' > "$TO/manifest.tsv" || q_die "cannot write $TO/manifest.tsv"
+    fi
+  else
+    say "dry run: nothing is changed (add --apply)"
+  fi
+  Q_RUN="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  Q_SEQ=0
+  {
+    for _a do scan_esc b "$_a"; done
+    case "$Q_FROM" in
+      '') ;;
+      -) q_extract ;;
+      *) q_extract < "$Q_FROM" ;;
+    esac
+  } | awk '!seen[$0]++' | {
+    _rc=0; _nok=0; _nbad=0
+    while IFS= read -r _enc; do
+      if q_one "$_enc"; then _nok=$((_nok + 1)); else _nbad=$((_nbad + 1)); _rc=1; fi
+    done
+    if [ "$Q_APPLY" = 1 ]; then say "$_nok quarantined, $_nbad refused; manifest: $TO/manifest.tsv"
+    else say "$_nok would be quarantined, $_nbad refused"; fi
+    if [ $((_nok + _nbad)) -eq 0 ]; then say "no paths were given"; _rc=1; fi
+    exit "$_rc"
+  }
+}
+
 case "${1:-}" in
   ini) shift; cmd_ini "${1:-}"; exit $? ;;
   detect) cmd_detect ;;
   web) shift; cmd_web "${1:-}"; exit $? ;;
+  scan) shift; cmd_scan "$@"; exit $? ;;
+  quarantine) shift; cmd_quarantine "$@"; exit $? ;;
+  __scan_batch) shift; scan_batch "$@"; exit $? ;;
   "") usage; exit 2 ;;
   -h|--help|help) usage ;;
   *) say "$PROG: unknown command '$1'" >&2; usage; exit 2 ;;

@@ -4,8 +4,9 @@
 # POSIX sh; exits non-zero if any check fails.
 D=$(cd "$(dirname "$0")" && pwd)
 HC=$D/howdah-check
-T=$(mktemp -d) || exit 2
-trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d) || exit 2   # under TMPDIR when set
+# only this run's own mktemp dir; quarantined fixtures are mode 000 in a 0700 dir
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
 fail=0
 ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fail=1; }
@@ -405,6 +406,396 @@ while IFS=$TAB read -r lay fmt arches pkg rel moddir ext inis reqs repo label; d
   esac
 done < "$TSV"
 [ "$rows" -ge 6 ]; check "layouts.tsv has the panel and stock-EL rows ($rows)" $?
+
+# --- scan / quarantine ---------------------------------------------------------
+# Fixture trees are built here from HARMLESS shapes only: a PHP file is
+# `<?php echo "MARKER";`, a prepend directive points at a path that does not
+# exist, long lines are filler text. No real malicious code, no samples.
+# HOWDAH_CHECK_SH=bash runs these (and scan's own find -exec batches) under bash.
+RUN=${HOWDAH_CHECK_SH:-sh}
+hc() { $RUN "$HC" "$@"; }
+skip() { printf 'skip %s\n' "$1"; }
+NL='
+'
+S=$T/scan
+mk() { mkdir -p "$(dirname "$1")" && cat > "$1"; }   # file content on stdin
+php() { for _p in "$@"; do echo '<?php echo "MARKER";' | mk "$_p"; done; }
+snap() { ( cd "$1" && find . -exec stat -c '%a %Y %s' {} + 2>/dev/null; find . | sort; find . -type f -exec cksum {} + 2>/dev/null ) | cksum; }
+# a finding line of `scan --json`: out, path (JSON-escaped), check, reason
+jf() { printf '%s\n' "$1" | grep -qF -- "{\"path\":\"$2\",\"check\":\"$3\",\"reason\":\"$4\","; }
+nf() { printf '%s\n' "$1" | grep -c "\"check\":\"$2\""; }
+
+hc scan >/dev/null 2>&1; eq "scan without a docroot exits 2" "$?" 2
+hc scan "$T/nonexistent" >/dev/null 2>&1; eq "scan of a missing docroot exits 2" "$?" 2
+hc scan --help >/dev/null 2>&1; eq "scan --help exits 0" "$?" 0
+hc scan --help 2>&1 | grep -q 'A clean scan is not proof of a clean site'; check "scan --help states the limits" $?
+hc scan --help 2>&1 | grep -q 'database'; check "scan --help says the database is not covered" $?
+hc quarantine --help 2>&1 | grep -q 'Never deletes'; check "quarantine --help says it never deletes" $?
+hc -h 2>&1 | grep -q 'scan DIR'; check "top-level help lists scan" $?
+
+# a WordPress-shaped tree with one fixture per check
+B=$S/bad
+echo "<?php \$wp_version = '6.8';" | mk "$B/wp-includes/version.php"
+php "$B/index.php" "$B/wp-content/uploads/2026/11/x.php" "$B/wp-content/uploads/2026/11/index.php" \
+    "$B/wp-content/uploads/2026/11/photo.PHTML" "$B/wp-content/uploads/a.phar" "$B/wp-content/uploads/lib.inc" \
+    "$B/wp-content/uploads/odd name${NL}x.php" "$B/wp-content/upgrade/y.php5" \
+    "$B/wp-content/plugins/demo/a.php" "$B/wp-content/plugins/demo/b.php" "$B/wp-content/plugins/demo/new.php" \
+    "$B/wp-content/plugins/fresh/only.php" "$B/wp-content/plugins/demo/ww.php"
+echo 'not php' | mk "$B/wp-content/uploads/x.php.bak"
+echo 'auto_prepend_file = "/nonexistent/howdah-marker.php"' | mk "$B/wp-content/uploads/.user.ini"
+printf 'Order deny,allow\nDeny from all\n' | mk "$B/wp-content/uploads/2026/.htaccess"
+mk "$B/.htaccess" <<'EOF'
+# BEGIN WordPress
+RewriteEngine On
+RewriteRule . /index.php [L]
+# AddHandler application/x-httpd-php .gif
+AddType application/x-httpd-php .jpg
+<FilesMatch "\.png$">
+  SetHandler application/x-httpd-php
+</FilesMatch>
+php_value auto_append_file /nonexistent/howdah-marker.php
+EOF
+mk "$B/web.config" <<'EOF'
+<configuration><system.webServer><handlers>
+  <add name="x" path="*.jpg" verb="*" modules="FastCgiModule" scriptProcessor="C:\php\php-cgi.exe" />
+</handlers></system.webServer></configuration>
+EOF
+awk 'BEGIN { printf "<?php $x = \""; for (i = 0; i < 500; i++) printf "filler text %d ", i; print "\";" }' | mk "$B/wp-content/plugins/demo/long.php"
+awk 'BEGIN { print "<?php $d = \""; for (i = 0; i < 40; i++) { s = ""; for (j = 0; j < 19; j++) s = s "QUJD"; print s } print "\";" }' | mk "$B/wp-content/plugins/demo/blob.php"
+printf 'GIF89a\000\000<?php echo "MARKER";' | mk "$B/wp-content/uploads/pic.gif"
+printf 'GIF89a\000\000<?php echo "MARKER";' | mk "$B/wp-content/uploads/pic${NL}2.JPG"
+printf 'GIF89a\000\001filler' | mk "$B/wp-content/uploads/clean.gif"
+echo 'notes <?PHP echo "MARKER";' | mk "$B/wp-content/plugins/demo/notes.txt"
+touch -t 202001010000 "$B/wp-content/plugins/demo/a.php" "$B/wp-content/plugins/demo/b.php" "$B/index.php" "$B/wp-includes/version.php"
+chmod 666 "$B/wp-content/plugins/demo/ww.php"
+BR=$(cd "$B" && pwd -P)
+
+before=$(snap "$B")
+J=$(hc scan "$B" --since 30d --json 2>"$S/err"); rc=$?
+eq "scan with findings exits 1" "$rc" 1
+[ ! -s "$S/err" ]; check "scan writes nothing to stderr on a readable tree" $?
+eq "scan is read-only (tree unchanged)" "$(snap "$B")" "$before"
+H=$(hc scan "$B" --since 30d 2>/dev/null)
+# 1. PHP-named files in upload directories, labelled like Layer 4
+jf "$J" "$BR/wp-content/uploads/2026/11/x.php" php-in-upload-dir php; check "scan: .php in uploads" $?
+jf "$J" "$BR/wp-content/uploads/2026/11/index.php" php-in-upload-dir php-index; check "scan: index.php in uploads gets its own label" $?
+jf "$J" "$BR/wp-content/uploads/2026/11/photo.PHTML" php-in-upload-dir phtml; check "scan: .PHTML in uploads (case-insensitive)" $?
+jf "$J" "$BR/wp-content/uploads/a.phar" php-in-upload-dir phar; check "scan: .phar in uploads" $?
+jf "$J" "$BR/wp-content/uploads/lib.inc" php-in-upload-dir include; check "scan: .inc in uploads" $?
+jf "$J" "$BR/wp-content/upgrade/y.php5" php-in-upload-dir php; check "scan: second profile dir (wp-content/upgrade)" $?
+jf "$J" "$BR/wp-content/uploads/odd name\\nx.php" php-in-upload-dir php; check "scan: a name with a space and a newline is one escaped finding" $?
+printf '%s\n' "$J" | grep -q 'x\.php\.bak'; [ $? -ne 0 ]; check "scan: only the last extension counts (x.php.bak)" $?
+printf '%s\n' "$J" | grep -q "\"path\":\"$BR/wp-content/plugins/demo/a.php\",\"check\":\"php-in-upload-dir\""; [ $? -ne 0 ]
+check "scan: PHP outside upload dirs is not php-in-upload-dir" $?
+# 2. handler-config
+jf "$J" "$BR/wp-content/uploads/.user.ini" handler-config in-upload-dir; check "scan: .user.ini in uploads" $?
+jf "$J" "$BR/wp-content/uploads/2026/.htaccess" handler-config in-upload-dir; check "scan: .htaccess in uploads" $?
+printf '%s\n' "$J" | grep -qF "\"path\":\"$BR/wp-content/uploads/.user.ini\",\"check\":\"handler-config\",\"reason\":\"directive:auto_prepend_file\",\"line\":1,"
+check "scan: .user.ini auto_prepend_file with its line number" $?
+printf '%s\n' "$J" | grep -qF "\"path\":\"$BR/.htaccess\",\"check\":\"handler-config\",\"reason\":\"directive:AddType\",\"line\":5,"
+check "scan: .htaccess AddType mapping .jpg to PHP, line 5" $?
+printf '%s\n' "$J" | grep -qF "\"path\":\"$BR/.htaccess\",\"check\":\"handler-config\",\"reason\":\"directive:SetHandler\",\"line\":7,"
+check "scan: .htaccess SetHandler inside a non-PHP FilesMatch, line 7" $?
+printf '%s\n' "$J" | grep -qF "\"reason\":\"directive:auto_append_file\",\"line\":9,"; check "scan: .htaccess php_value auto_append_file, line 9" $?
+printf '%s\n' "$J" | grep -q 'directive:AddHandler'; [ $? -ne 0 ]; check "scan: a commented-out directive is not reported" $?
+printf '%s\n' "$J" | grep -qF "\"path\":\"$BR/web.config\",\"check\":\"handler-config\",\"reason\":\"directive:scriptProcessor\",\"line\":2,"
+check "scan: web.config handler for a non-PHP path" $?
+printf '%s\n' "$H" | grep -q 'reason: directive:AddType (line 5)'; check "scan: human output names the directive and line" $?
+# 3. recent change and owner/mode
+jf "$J" "$BR/wp-content/plugins/demo/new.php" recent-change newer-than-siblings; check "scan --since: newer than its siblings" $?
+jf "$J" "$BR/wp-content/plugins/fresh/only.php" recent-change whole-directory-recent; check "scan --since: a wholly recent directory is labelled so" $?
+printf '%s\n' "$J" | grep -q "plugins/demo/a.php\",\"check\":\"recent-change\""; [ $? -ne 0 ]; check "scan --since: an old file is not reported" $?
+J0=$(hc scan "$B" --json 2>/dev/null)
+eq "scan without --since reports no recent-change" "$(nf "$J0" recent-change)" 0
+jf "$J" "$BR/wp-content/plugins/demo/ww.php" owner-mode world-writable; check "scan: world-writable PHP file" $?
+eq "scan: only the 666 file is world-writable" "$(printf '%s\n' "$J" | grep -c '"reason":"world-writable"')" 1
+# 4. content shape
+jf "$J" "$BR/wp-content/plugins/demo/long.php" content-shape long-line; check "scan: one very long line" $?
+jf "$J" "$BR/wp-content/plugins/demo/blob.php" content-shape encoded-text-ratio; check "scan: mostly encoded-looking text" $?
+jf "$J" "$BR/wp-content/plugins/demo/blob.php" content-shape long-line; [ $? -ne 0 ]; check "scan: wrapped encoded text is not a long line" $?
+jf "$J" "$BR/wp-content/uploads/pic.gif" content-shape php-tag-in-image-file; check "scan: PHP tag after NUL bytes in an image-named file" $?
+jf "$J" "$BR/wp-content/uploads/pic\\n2.JPG" content-shape php-tag-in-image-file; check "scan: same for a newline in the name (per-file path)" $?
+jf "$J" "$BR/wp-content/plugins/demo/notes.txt" content-shape php-tag-in-text-file; check "scan: PHP tag in a text-named file" $?
+printf '%s\n' "$J" | grep -q 'clean\.gif'; [ $? -ne 0 ]; check "scan: an image without a PHP tag is not reported" $?
+eq "scan: an ordinary PHP file has no content-shape finding" "$(printf '%s\n' "$J" | grep -c 'demo/a.php","check":"content-shape"')" 0
+eq "scan --no-content skips content-shape" "$(nf "$(hc scan "$B" --json --no-content 2>/dev/null)" content-shape)" 0
+# output: every field, no file content, valid JSON
+printf '%s\n' "$J" | grep -F "$BR/wp-content/uploads/2026/11/x.php\",\"check\":\"php-in-upload-dir\"" | \
+  grep -Eq '"line":null,"size":21,"mtime":[0-9]+,"mtime_iso":"[0-9T:Z-]+","owner":("[^"]+"|null),"uid":[0-9]+,"mode":"[0-7]+","sha256":("[0-9a-f]{64}"|null)}'
+check "scan --json: size, mtime, owner, uid, mode and sha256 per finding" $?
+if command -v sha256sum >/dev/null 2>&1; then
+  want=$(sha256sum < "$B/wp-content/uploads/2026/11/x.php" | cut -d' ' -f1)
+  printf '%s\n' "$J" | grep -qF "\"sha256\":\"$want\""; check "scan: sha256 is the file's real sha256" $?
+  printf '%s\n' "$H" | grep -qF "sha256: $want"; check "scan: human output carries the sha256" $?
+else skip "sha256 value (no sha256sum here)"; fi
+printf '%s\n%s\n' "$J" "$H" | grep -q 'MARKER\|howdah-marker\|php-cgi'; [ $? -ne 0 ]; check "scan never prints file content or directive values" $?
+printf '%s\n' "$H" | grep -q 'A clean scan is not proof of a clean site'; check "scan: human report ends with the limits" $?
+printf '%s\n' "$H" | grep -q '^profiles: wordpress$'; check "scan: WordPress profile detected from the docroot" $?
+cnt=$(printf '%s\n' "$J" | grep -c '^{"path":')
+if command -v jq >/dev/null 2>&1; then
+  eq "scan --json parses (jq) and summary.findings matches" "$(printf '%s\n' "$J" | jq 'if .summary.findings == (.findings | length) and .howdah_check_scan == 1 then (.findings | length) else "mismatch" end' 2>&1)" "$cnt"
+elif command -v node >/dev/null 2>&1; then
+  eq "scan --json parses (node) and summary.findings matches" "$(printf '%s\n' "$J" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.summary.findings===j.findings.length?j.findings.length:"mismatch")})' 2>&1)" "$cnt"
+elif command -v python >/dev/null 2>&1; then
+  eq "scan --json parses (python) and summary.findings matches" "$(printf '%s\n' "$J" | python -c 'import json,sys; j=json.load(sys.stdin); print(len(j["findings"]) if j["summary"]["findings"]==len(j["findings"]) else "mismatch")' 2>&1)" "$cnt"
+else skip "scan --json parses (no jq, node or python here)"; fi
+
+# profile handling and --upload-dir
+eq "scan --profile none: no upload-dir findings" "$(nf "$(hc scan "$B" --profile none --json 2>/dev/null)" php-in-upload-dir)" 0
+hc scan "$B" --profile none 2>/dev/null | grep -q '^note: no upload directory is known'; check "scan says when no upload directory is known" $?
+hc scan "$B" --profile nosuch >/dev/null 2>&1; eq "scan with an unknown profile exits 2" "$?" 2
+hc scan "$B" --since yesterday >/dev/null 2>&1; eq "scan with a bad --since exits 2" "$?" 2
+hc scan "$B" --bogus >/dev/null 2>&1; eq "scan with an unknown option exits 2" "$?" 2
+C=$S/custom
+php "$C/app/index.php" "$C/files/up/x.php"
+CR=$(cd "$C" && pwd -P)
+Jc=$(hc scan "$C" --upload-dir files/up --json 2>/dev/null)
+jf "$Jc" "$CR/files/up/x.php" php-in-upload-dir php; check "scan --upload-dir (relative to the docroot)" $?
+Jc=$(hc scan "$C" --upload-dir "$C/files" --upload-dir files/up --json 2>/dev/null)
+eq "scan: nested upload dirs do not double-report" "$(nf "$Jc" php-in-upload-dir)" 1
+hc scan "$C" --upload-dir nosuch >/dev/null 2>&1; eq "scan with a missing --upload-dir exits 2" "$?" 2
+
+# a benign tree: media, a normal plugin layout, a legitimate root .htaccess -> nothing
+G=$S/good
+echo "<?php \$wp_version = '6.8';" | mk "$G/wp-includes/version.php"
+php "$G/index.php" "$G/wp-content/plugins/demo/demo.php" "$G/wp-content/plugins/demo/includes/class-demo.php"
+echo 'console.log(1);' | mk "$G/wp-content/plugins/demo/assets/app.js"
+echo '=== Demo === A plugin.' | mk "$G/wp-content/plugins/demo/readme.txt"
+printf 'GIF89a\000\001filler' | mk "$G/wp-content/uploads/2026/11/photo.gif"
+printf '\377\330\377\340filler' | mk "$G/wp-content/uploads/2026/11/photo.jpg"
+echo '%PDF-1.4 filler' | mk "$G/wp-content/uploads/2026/11/doc.pdf"
+echo '<html></html>' | mk "$G/wp-content/cache/page.html"
+mk "$G/.htaccess" <<'EOF'
+# BEGIN WordPress
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteBase /
+RewriteRule ^index\.php$ - [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /index.php [L]
+</IfModule>
+# END WordPress
+AddType image/webp .webp
+php_value upload_max_filesize 64M
+# php -- BEGIN cPanel-generated handler, do not edit
+<IfModule mime_module>
+  AddHandler application/x-httpd-ea-php81 .php .php8 .phtml
+</IfModule>
+<FilesMatch "\.(php4|php5|php3|php2|php|phtml)$">
+  SetHandler application/x-lsphp74
+</FilesMatch>
+EOF
+printf 'upload_max_filesize = 64M\nauto_prepend_file =\n; auto_append_file = /x.php\n' | mk "$G/.user.ini"
+mk "$G/web.config" <<'EOF'
+<configuration><system.webServer><handlers>
+  <add name="php" path="*.php" verb="*" modules="FastCgiModule" scriptProcessor="C:\php\php-cgi.exe" />
+</handlers><rewrite><rules><rule name="wp"><match url=".*" /></rule></rules></rewrite></system.webServer></configuration>
+EOF
+Jg=$(hc scan "$G" --json 2>/dev/null); rc=$?
+eq "benign tree: no php-in-upload-dir finding" "$(nf "$Jg" php-in-upload-dir)" 0
+eq "benign tree: no handler-config finding (rewrite rules, cPanel handler, empty prepend)" "$(nf "$Jg" handler-config)" 0
+eq "benign tree: no finding at all" "$(printf '%s\n' "$Jg" | grep -c '^{"path":')" 0
+eq "benign tree: scan exits 0" "$rc" 0
+hc scan "$G" 2>/dev/null | grep -q '^0 finding(s) in 0 file(s)$'; check "benign tree: human report says 0 findings" $?
+
+# owner outlier: needs root to chown a fixture
+if [ "$(id -u)" = 0 ]; then
+  O=$S/own
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do php "$O/f$i.php"; done
+  chown 12345 "$O/f7.php"
+  OR=$(cd "$O" && pwd -P)
+  Jo=$(hc scan "$O" --json 2>/dev/null)
+  jf "$Jo" "$OR/f7.php" owner-mode owner-differs-from-tree; check "scan: a PHP file owned by another uid than the tree" $?
+  eq "scan: exactly one owner outlier" "$(printf '%s\n' "$Jo" | grep -c owner-differs-from-tree)" 1
+  chown 12345 "$O/f1.php" "$O/f2.php" "$O/f3.php" "$O/f4.php"
+  hc scan "$O" 2>/dev/null | grep -q '^note: owner-mode: no single owner has 90%'; check "scan: split ownership is a note, not findings" $?
+else
+  skip "owner-differs-from-tree (needs root to chown a fixture)"
+fi
+
+# WordPress core checksums are delegated to WP-CLI: a stub `wp` stands in
+mkdir -p "$S/bin"
+cat > "$S/bin/wp" <<P
+#!/bin/sh
+{ pwd; printf '%s\n' "\$*"; } > "$S/wp.log"
+echo "Warning: File doesn't verify against checksum: wp-includes/version.php" >&2
+echo "Warning: File should not exist: wp-includes/extra.php" >&2
+echo "Error: WordPress installation doesn't verify against checksums." >&2
+exit 1
+P
+chmod +x "$S/bin/wp"
+Hw=$(PATH="$S/bin:$PATH" hc scan "$G" 2>/dev/null)
+printf '%s\n' "$Hw" | grep -q '^note: WordPress and WP-CLI found: add --wp-checksums'; check "scan: offers --wp-checksums when wp is installed" $?
+[ ! -e "$S/wp.log" ]; check "scan: WP-CLI is never run without --wp-checksums" $?
+GR=$(cd "$G" && pwd -P)
+Jw=$(PATH="$S/bin:$PATH" hc scan "$G" --wp-checksums --json 2>/dev/null)
+jf "$Jw" "$GR/wp-includes/version.php" wp-core-checksums checksum-mismatch; check "scan --wp-checksums relays a checksum mismatch" $?
+jf "$Jw" "$GR/wp-includes/extra.php" wp-core-checksums should-not-exist; check "scan --wp-checksums relays a file that should not exist" $?
+printf '%s\n' "$Jw" | grep -q "wp-core-checksums: WP-CLI exit 1: Error: WordPress installation doesn't verify"; check "scan --wp-checksums relays WP-CLI's status" $?
+eq "scan --wp-checksums runs wp from / (not inside the docroot)" "$(sed -n 1p "$S/wp.log" 2>/dev/null)" /
+eq "scan --wp-checksums passes the docroot as --path" "$(sed -n 2p "$S/wp.log" 2>/dev/null)" "core verify-checksums --path=$GR --no-color"
+hc scan "$C" --wp-checksums 2>/dev/null | grep -q 'the docroot is not WordPress'; check "scan --wp-checksums on a non-WordPress docroot is a note" $?
+
+# The scanner's name tables agree with Layer 4 (dangerous_write_kind) and the profiles
+RS=$D/../crates/howdah-core/src/behavior/mod.rs
+tbl() { sed -n "s/^$1=\"\(.*\)\"\$/\1/p" "$HC" | tr ' ' '\n' | sort; }
+if [ -f "$RS" ]; then
+  want=$(awk '/^pub fn dangerous_write_kind/ { on = 1 } on && /^}/ { on = 0 } on' "$RS" | awk '
+    /ci_eq\(name, "/ { s = $0; sub(/.*ci_eq\(name, "/, "", s); sub(/".*/, "", s); pend = s; next }
+    /is\(&\[/ { s = $0; sub(/.*is\(&\[/, "", s); sub(/\]\).*/, "", s); gsub(/[" ]/, "", s); pend = s; next }
+    /Some\("/ { l = $0; sub(/.*Some\("/, "", l); sub(/".*/, "", l); n = split(pend, a, ","); for (i = 1; i <= n; i++) print a[i] "=" l; pend = "" }' | sort)
+  eq "file-name tables match dangerous_write_kind (Layer 4)" "$( { tbl SCAN_PHP_KINDS; tbl SCAN_HANDLER_KINDS; } | sort | tr '\n' ' ')" "$(printf '%s\n' "$want" | tr '\n' ' ')"
+  [ "$(printf '%s\n' "$want" | wc -l)" -ge 13 ]; check "dangerous_write_kind was parsed (13 names or more)" $?
+  miss=0
+  for e in $(awk '/^pub fn has_php_ext/ { on = 1 } on && /^}/ { on = 0 } on' "$RS" | sed -n 's/.*\[\("php".*\)\].*/\1/p' | tr -d '" ' | tr ',' ' '); do
+    tbl SCAN_PHP_KINDS | grep -q "^$e=" || miss=1
+  done
+  eq "has_php_ext's extensions are all in the scanner's table" "$miss" 0
+  want=$(for f in "$D"/../profiles/*.toml; do
+    n=$(basename "$f" .toml)
+    sed -n 's/^# deny_exec_dirs = \[\(.*\)\]/\1/p' "$f" | tr ',' '\n' | sed -e 's/[" ]//g' -e "s|^/var/www/html/|$n=|"
+  done | sort | tr '\n' ' ')
+  eq "profile upload dirs match profiles/*.toml deny_exec_dirs" "$(tbl SCAN_PROFILE_DIRS | tr '\n' ' ')" "$want"
+  eq "every profile has a detection marker" "$(tbl SCAN_PROFILE_MARKS | sed 's/=.*//' | tr '\n' ' ')" "$(tbl SCAN_PROFILE_DIRS | sed 's/=.*//' | uniq | tr '\n' ' ')"
+else
+  skip "drift tests (not in a repo checkout)"
+fi
+
+# --- quarantine: dry run, apply + restore round trip, refusals ---
+Q=$S/qsite
+php "$Q/up/x.php" "$Q/up/sp ace.php" "$Q/up/new${NL}line.php" "$Q/up/-dash.php" "$Q/keep.php"
+echo outside | mk "$S/outside/o.php"
+chmod 640 "$Q/up/x.php"; touch -t 202103040506.07 "$Q/up/x.php"
+ln -s x.php "$Q/up/link.php"
+ln -s "$S/outside" "$Q/outlink"
+mkdir -p "$Q/up/adir"
+QR=$(cd "$Q" && pwd -P)
+QT=$S/quarantine
+nfiles() { find "$Q" "$S/outside" "$QT" -type f ! -name manifest.tsv 2>/dev/null | wc -l | tr -d ' '; }
+total=$(nfiles)
+
+hc quarantine >/dev/null 2>&1; eq "quarantine without arguments exits 2" "$?" 2
+hc quarantine --docroot "$Q" --to "$QT" >/dev/null 2>&1; eq "quarantine without paths exits 2" "$?" 2
+hc quarantine --docroot "$Q" --to "$Q/up/q" "$Q/up/x.php" >/dev/null 2>&1; eq "refuses --to inside the docroot (exit 2)" "$?" 2
+hc quarantine --docroot "$Q" --to "$Q/up/q" --apply "$Q/up/x.php" 2>&1 | grep -q 'must be outside the docroot'; check "refusal names the reason (--to inside the docroot)" $?
+ln -s "$Q/up" "$S/qlink"
+hc quarantine --docroot "$Q" --to "$S/qlink/q" --apply "$Q/up/x.php" >/dev/null 2>&1; eq "refuses --to that resolves into the docroot through a symlink" "$?" 2
+mkdir "$S/openq"; chmod 777 "$S/openq"
+hc quarantine --docroot "$Q" --to "$S/openq" --apply "$Q/up/x.php" >/dev/null 2>&1; eq "refuses a world-writable --to" "$?" 2
+[ -f "$Q/up/x.php" ] && [ ! -e "$Q/up/q" ]; check "refused runs moved and created nothing" $?
+
+# dry run is the default and changes nothing
+before=$(snap "$Q")
+out=$(hc quarantine --docroot "$Q" --to "$QT" "$Q/up/x.php" "$Q/up/sp ace.php" 2>&1); rc=$?
+eq "quarantine dry run exits 0" "$rc" 0
+printf '%s\n' "$out" | grep -q '^dry run: nothing is changed'; check "quarantine says it is a dry run" $?
+eq "dry run lists what it would move" "$(printf '%s\n' "$out" | grep -c '^would move: ')" 2
+eq "dry run changes nothing in the docroot" "$(snap "$Q")" "$before"
+[ ! -e "$QT" ]; check "dry run does not create the quarantine directory" $?
+
+# refusals (with --apply): symlink, path escape, symlinked directory, directory, missing
+out=$(hc quarantine --docroot "$Q" --to "$QT" --apply "$Q/up/link.php" "$Q/../outside/o.php" "$Q/outlink/o.php" "$Q/up/adir" "$Q/up/nosuch.php" 2>&1); rc=$?
+eq "quarantine exits 1 when paths are refused" "$rc" 1
+printf '%s\n' "$out" | grep -q 'link.php: is a symlink'; check "refuses a symlink" $?
+eq "refuses paths that escape the docroot (.. and a symlinked directory)" "$(printf '%s\n' "$out" | grep -c 'escapes the docroot')" 2
+printf '%s\n' "$out" | grep -q 'adir: not a regular file'; check "refuses a directory" $?
+printf '%s\n' "$out" | grep -q 'nosuch.php: not found'; check "refuses a missing path" $?
+[ -L "$Q/up/link.php" ] && [ -f "$S/outside/o.php" ] && [ -f "$Q/up/x.php" ]; check "refused paths are left in place" $?
+eq "nothing was quarantined by the refused run" "$(find "$QT/files" -type f 2>/dev/null | wc -l | tr -d ' ')" 0
+
+# apply, then restore: content, mode and mtime come back byte-identical
+sum=$(cksum < "$Q/up/x.php"); meta=$(stat -c '%a %u:%g %y %s' "$Q/up/x.php")
+out=$(hc quarantine --docroot "$Q" --to "$QT" --apply -- "$Q/up/x.php" "$Q/up/-dash.php" 2>&1); rc=$?
+eq "quarantine --apply exits 0" "$rc" 0
+[ ! -e "$Q/up/x.php" ] && [ ! -e "$Q/up/-dash.php" ]; check "applied: the files left the docroot" $?
+[ -f "$Q/keep.php" ] && [ -f "$Q/up/sp ace.php" ]; check "applied: files that were not named are untouched" $?
+id1=$(awk -F '\t' -v p="$QR/up/x.php" '$1 == "Q" && $10 == p { print $2 }' "$QT/manifest.tsv")
+[ -n "$id1" ] && [ -f "$QT/files/$id1" ]; check "applied: the file is stored under its manifest id" $?
+eq "applied: the stored copy has no permissions" "$(stat -c %a "$QT/files/$id1")" 0
+eq "applied: the quarantine directory is private" "$(stat -c %a "$QT")" 700
+eq "applied: stored names are ids, never the original name" "$(find "$QT/files" -name '*.php' | wc -l | tr -d ' ')" 0
+awk -F '\t' -v id="$id1" '$2 == id' "$QT/manifest.tsv" | grep -Eq "^Q	$id1	[0-9TZ:-]+	([0-9a-f]{64}|-)	640	[0-9]+	[0-9]+	[0-9]+	21	"
+check "manifest line: id, time, sha256, mode, uid, gid, mtime, size, path" $?
+eq "nothing was deleted (file count is unchanged)" "$(nfiles)" "$total"
+hc quarantine --to "$QT" --list 2>&1 | grep -q "^$id1  quarantined  "; check "quarantine --list shows the entry" $?
+before=$(snap "$Q")
+hc quarantine --to "$QT" --restore "$id1" 2>&1 | grep -q '^would restore: '; check "restore is a dry run by default" $?
+[ ! -e "$Q/up/x.php" ] && [ "$(snap "$Q")" = "$before" ]; check "restore dry run changes nothing" $?
+php "$Q/up/x.php"
+hc quarantine --to "$QT" --restore "$id1" --apply 2>&1 | grep -q 'something already exists'; check "restore refuses to overwrite a file at the original path" $?
+rm -f "$Q/up/x.php"   # test cleanup of the stand-in created two lines above
+out=$(hc quarantine --to "$QT" --restore "$id1" --apply 2>&1); rc=$?
+eq "restore --apply exits 0" "$rc" 0
+eq "restore: content is byte-identical" "$(cksum < "$Q/up/x.php")" "$sum"
+eq "restore: mode, owner, mtime (to the nanosecond) and size are identical" "$(stat -c '%a %u:%g %y %s' "$Q/up/x.php")" "$meta"
+[ ! -e "$QT/files/$id1" ]; check "restore: the stored copy is gone from the quarantine" $?
+hc quarantine --to "$QT" --list 2>&1 | grep -q "^$id1  restored  "; check "quarantine --list shows it restored" $?
+hc quarantine --to "$QT" --restore "$id1" --apply >/dev/null 2>&1; eq "restoring twice is refused (exit 1)" "$?" 1
+hc quarantine --to "$QT" --restore "$QR/up/-dash.php" --apply >/dev/null 2>&1; eq "restore by original path" "$?" 0
+[ -f "$Q/up/-dash.php" ]; check "restore by path put the file back" $?
+hc quarantine --to "$QT" --restore nosuchid --apply >/dev/null 2>&1; eq "restore of an unknown id exits 1" "$?" 1
+
+# a stored copy that changed in the quarantine is not restored
+hc quarantine --docroot "$Q" --to "$QT" --apply "$Q/keep.php" >/dev/null 2>&1
+id2=$(awk -F '\t' -v p="$QR/keep.php" '$1 == "Q" && $10 == p { print $2 }' "$QT/manifest.tsv")
+if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; then
+  chmod 600 "$QT/files/$id2"; echo changed >> "$QT/files/$id2"; chmod 000 "$QT/files/$id2"
+  hc quarantine --to "$QT" --restore "$id2" --apply 2>&1 | grep -q 'no longer matches its manifest sha256'; check "restore refuses a stored copy that changed" $?
+  [ ! -e "$Q/keep.php" ] && [ -f "$QT/files/$id2" ]; check "the changed copy stays in the quarantine" $?
+else skip "tamper check (no sha256 tool here)"; fi
+
+# scan --json piped into quarantine: only what scan listed, odd names intact
+out=$(hc scan "$Q" --upload-dir up --json 2>/dev/null | hc quarantine --docroot "$Q" --to "$QT" --apply --from-scan - 2>&1); rc=$?
+eq "scan --json | quarantine --from-scan - exits 0" "$rc" 0
+[ ! -e "$Q/up/new${NL}line.php" ] && [ ! -e "$Q/up/sp ace.php" ]; check "piped: names with a newline and a space were quarantined" $?
+eq "piped: one manifest line per file, even for a newline in the name" "$(grep -c "^Q	.*	$QR/up/new\\\\0012line.php\$" "$QT/manifest.tsv")" 1
+id3=$(awk -F '\t' '$1 == "Q" && $10 ~ /0012line\.php$/ { print $2 }' "$QT/manifest.tsv")
+hc quarantine --to "$QT" --restore "$id3" --apply >/dev/null 2>&1; eq "restore of the newline-named file exits 0" "$?" 0
+[ -f "$Q/up/new${NL}line.php" ]; check "the newline-named file is back under its exact name" $?
+[ -L "$Q/up/link.php" ]; check "piped: a symlink scan did not list was never touched" $?
+eq "nothing was deleted across the whole quarantine test" "$(nfiles)" "$total"
+
+# --- review follow-ups ---------------------------------------------------------
+# A <Files>/<FilesMatch> pattern that names no extension covers every file, so
+# a PHP handler inside it is a finding; a directive split over a continuation
+# line is read as one line and reported where it starts.
+W=$S/wild
+php "$W/index.php"
+mk "$W/.htaccess" <<'HTEOF'
+<Files *>
+  SetHandler application/x-httpd-php
+</Files>
+<FilesMatch ".*">
+  ForceType application/x-httpd-php
+</FilesMatch>
+AddType \
+  application/x-httpd-php .gif
+<FilesMatch "\.php$">
+  SetHandler application/x-httpd-php
+</FilesMatch>
+HTEOF
+WR=$(cd -P "$W" && pwd -P)
+JW=$(hc scan "$W" --profile none --json 2>/dev/null)
+printf '%s\n' "$JW" | grep -qF "\"path\":\"$WR/.htaccess\",\"check\":\"handler-config\",\"reason\":\"directive:SetHandler\",\"line\":2,"
+check "scan: SetHandler inside <Files *> is reported, line 2" $?
+printf '%s\n' "$JW" | grep -qF "\"reason\":\"directive:ForceType\",\"line\":5,"; check "scan: ForceType inside <FilesMatch \".*\"> is reported, line 5" $?
+printf '%s\n' "$JW" | grep -qF "\"reason\":\"directive:AddType\",\"line\":7,"; check "scan: a directive on a continuation line is reported where it starts, line 7" $?
+eq "scan: SetHandler inside a PHP-only FilesMatch is still not reported" "$(printf '%s\n' "$JW" | grep -c 'directive:SetHandler')" 1
+
+# a directory the scan cannot read is named in a note, not passed over in silence
+if [ "$(id -u)" = 0 ]; then
+  skip "scan: unreadable-directory note (root reads everything)"
+else
+  mkdir "$W/locked"; chmod 000 "$W/locked"
+  hc scan "$W" --profile none --json 2>/dev/null | grep -q 'could not be read and were not scanned'; check "scan: an unreadable directory is reported in a note" $?
+  chmod 700 "$W/locked"; rmdir "$W/locked"
+fi
+hc scan "$W" --profile none --json 2>/dev/null | grep -q 'could not be read'; [ $? -ne 0 ]; check "scan: no unreadable-directory note on a readable tree" $?
+
+# --restore and --list trust the manifest, so they refuse a --to others can write to
+hc quarantine --to "$S/openq" --restore q0-1 --apply >/dev/null 2>&1; eq "restore refuses a world-writable --to" "$?" 2
+hc quarantine --to "$S/openq" --list >/dev/null 2>&1; eq "list refuses a world-writable --to" "$?" 2
 
 [ $fail -eq 0 ] && echo "all passed"
 exit $fail

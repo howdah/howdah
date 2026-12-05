@@ -37,6 +37,39 @@ All notable changes to Howdah are documented here. The format follows
   `php://input`, headers, non-string arguments. No new php.ini directive. Rule
   catalog grows from 51 to 52. See `docs/config.md` and
   `lab/integration/input_sink.sh`.
+- **`howdah-check scan <docroot>`: a read-only report of files worth a look
+  after a compromise.** Structural indicators, not a signature engine, and no
+  verdicts. It never runs, includes or prints the content of a scanned file and
+  makes no network call. Checks: PHP-named files in upload/media/cache
+  directories (`php-in-upload-dir`; directories from the application profiles
+  plus `--upload-dir`); `.htaccess` / `.user.ini` / `web.config` in those
+  directories, and anywhere with a directive that remaps file types to PHP or
+  prepends/appends a script, reported by directive name and line number
+  (`handler-config`); PHP files changed since `--since` (`recent-change`);
+  world-writable PHP files and ones whose owner differs from the tree
+  (`owner-mode`); a very long line, mostly encoded-looking text, or `<?php` in
+  an image- or text-named file (`content-shape`). Each finding carries path,
+  check, reason, size, mtime, owner, mode and SHA-256; `--json` for machines.
+  Exit code 0 nothing flagged, 1 findings, 2 usage or error. The file-name list
+  is the one Layer 4 `php_write` uses, and a test fails if they drift. Limits:
+  legitimate files are flagged, well-hidden code is missed, a clean scan is not
+  proof of a clean site, and the database is not covered. See `docs/scan.md`.
+- `scan --wp-checksums` (opt-in, WordPress with WP-CLI installed) runs
+  `wp core verify-checksums` and relays its result. WP-CLI contacts
+  api.wordpress.org; `howdah-check` itself stays offline.
+- **`howdah-check quarantine`: restorable isolation of files the operator
+  names.** It never deletes: each file is moved to a directory outside the
+  docroot, set to mode 000 and recorded in an append-only manifest (original
+  path, SHA-256, mode, owner, mtime, time). A dry run unless `--apply` is given.
+  Takes paths as arguments or from `scan --json` (`--from-scan`). Refuses a
+  quarantine directory inside the docroot, symlinks, non-regular files and
+  paths that resolve outside the docroot. `--restore <id|path>` puts a file back
+  with its mode, owner and mtime; `--list` shows the manifest.
+
+### Changed
+
+- `howdah-check` is no longer read-only in every subcommand: `quarantine
+  --apply` moves files. `detect`, `web`, `ini` and `scan` change nothing.
 
 ### Fixed
 

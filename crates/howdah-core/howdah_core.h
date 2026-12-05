@@ -20,6 +20,39 @@
 #define MAX_EXEC_RATE_LIMIT 100
 
 /**
+ * Values remembered per request. A request with more qualifying values keeps
+ * the first ones in arrival order (PHP parses GET, then POST, then cookies).
+ */
+#define CORR_MAX_VALUES 64
+
+/**
+ * Bytes kept of each value. A longer value is remembered by this prefix.
+ */
+#define CORR_MAX_VALUE_BYTES 128
+
+/**
+ * Default for `[sinks.input_correlation] min_value_bytes`.
+ */
+#define CORR_DEFAULT_MIN_VALUE_BYTES 8
+
+/**
+ * Smallest accepted `min_value_bytes`: the gram filter needs [`GRAM`] bytes.
+ */
+#define CORR_MIN_VALUE_BYTES_FLOOR 4
+
+/**
+ * Bytes of a sink argument that are searched. An occurrence that starts or
+ * ends past this is not seen.
+ */
+#define CORR_MAX_SCAN_BYTES (64 * 1024)
+
+/**
+ * Bytes of a value read to classify it (which syntax characters it holds).
+ * A longer value is treated as holding quote characters (never exempted).
+ */
+#define CORR_MAX_CLASSIFY_BYTES 4096
+
+/**
  * Longest path the matcher looks at (PATH_MAX). A longer path never matches:
  * no exception, the rule stays armed.
  */
@@ -696,7 +729,9 @@ int32_t howdah_sink_ssrf_oversize(struct howdah_ctx *ctx);
 
 /**
  * Take the pending sink log line, or NULL if none. Same ownership contract as
- * `howdah_take_log_line`; free with `howdah_free_str`.
+ * `howdah_take_log_line`; free with `howdah_free_str`. One sink call can
+ * leave two lines (the sink's own event and `input_reaches_sink`): call
+ * until NULL.
  *
  * # Safety
  * `ctx` NULL or live.
@@ -1228,6 +1263,17 @@ int32_t howdah_inspect_status(struct howdah_ctx *ctx,
                               size_t method_len,
                               const char *script,
                               size_t script_len);
+
+/**
+ * Forget (and zero) the request values remembered for input-to-sink
+ * correlation. The glue calls it when the request is over; `howdah_request_begin`
+ * does the same, so a skipped call only delays the wipe to the next request.
+ * NULL ctx or panic is a no-op.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+void howdah_request_forget_inputs(struct howdah_ctx *ctx);
 
 /**
  * 1 iff the pending sink line is a Layer-4 finding that script identity can

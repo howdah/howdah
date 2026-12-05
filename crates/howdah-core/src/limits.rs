@@ -516,6 +516,12 @@ pub enum RuleId {
     /// refused before `ext/soap` parses it, enforced by default
     /// (`[sinks.soap] mode`). See `crate::sinks::soap`.
     SoapRequest,
+    /// A GET/POST/cookie value of this request reached a command, code or
+    /// include sink verbatim (input-to-sink correlation). Standard, Layer 3;
+    /// log-only by default (`[sinks.input_correlation] mode`). The value and
+    /// the sink argument are compared in memory and never logged. See
+    /// `crate::correlate`.
+    InputReachesSink,
     /// PHP ran out of memory while the engine was parsing/handling the request
     /// (the PHP2Shell out-of-memory backstop; see `crate::oom`). Critical,
     /// Layer 1. Not produced by any limit check: the glue's `zend_error_cb`
@@ -586,7 +592,8 @@ impl RuleId {
             | RuleId::TlsVerify
             | RuleId::TlsSchemeCase
             | RuleId::PharSignature
-            | RuleId::SoapRequest => Severity::Standard,
+            | RuleId::SoapRequest
+            | RuleId::InputReachesSink => Severity::Standard,
             _ => Severity::Critical,
         }
     }
@@ -598,7 +605,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 51] = [
+    const ALL: [RuleId; 52] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -644,6 +651,7 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::TlsSchemeCase,
         RuleId::PharSignature,
         RuleId::SoapRequest,
+        RuleId::InputReachesSink,
         RuleId::OutOfMemory,
         RuleId::StartupFatal,
         RuleId::PostTooLarge,
@@ -916,6 +924,7 @@ mod tests {
                 | RuleId::TlsSchemeCase
                 | RuleId::PharSignature
                 | RuleId::SoapRequest
+                | RuleId::InputReachesSink
                 | RuleId::OutOfMemory
                 | RuleId::StartupFatal
                 | RuleId::PostTooLarge
@@ -924,7 +933,7 @@ mod tests {
                 | RuleId::FatalRecycle => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 51);
+        assert_eq!(rule_catalog().len(), 52);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -969,6 +978,7 @@ mod tests {
             RuleId::TlsSchemeCase,
             RuleId::PharSignature,
             RuleId::SoapRequest,
+            RuleId::InputReachesSink,
         ] {
             assert_eq!(r.severity(), Severity::Standard, "{r:?}");
         }

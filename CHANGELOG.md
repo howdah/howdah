@@ -21,6 +21,22 @@ All notable changes to Howdah are documented here. The format follows
   so the line is still `"schema":2` and the fail2ban, CrowdSec, Wazuh and
   Promtail configs need no change. On by default; `[behavior] script_identity =
   false` turns it off. See `docs/log-schema.md`.
+- Input-to-sink correlation: a new rule, `input_reaches_sink` (Layer 3,
+  Standard), logs when a GET, POST or cookie value that arrived in the request
+  reaches a command sink (`system`, `exec`, `shell_exec`, `passthru`,
+  `popen`, `proc_open`), a code sink (`eval`; string `assert` and
+  `create_function` before PHP 8) or `include`/`require` verbatim, in a
+  position where it acts as command or code. Log-only by default
+  (`[sinks.input_correlation] mode = "detect"`; `block` refuses the call; the
+  mode is the rule's own and is not inherited from `sinks.mode`). Values passed
+  through `escapeshellarg()` or `var_export()`, plain words, and template
+  names inside an include path are not events. At most 64 values of 8 or more
+  bytes (`min_value_bytes`) are remembered per request in a fixed 8 KiB table
+  that is zeroed when the request ends; the value and the sink argument are
+  never logged. Not seen: transformed input (for example base64-decoded),
+  `php://input`, headers, non-string arguments. No new php.ini directive. Rule
+  catalog grows from 51 to 52. See `docs/config.md` and
+  `lab/integration/input_sink.sh`.
 
 ### Fixed
 

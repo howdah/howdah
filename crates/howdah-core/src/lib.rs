@@ -2,6 +2,7 @@
 pub mod behavior;
 pub mod boundary;
 pub mod config;
+pub mod correlate;
 pub mod exceptions;
 pub mod fcgi_smuggle;
 pub mod ffi;

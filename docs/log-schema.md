@@ -34,10 +34,57 @@ written for the old line keeps working.
 Keys are written in alphabetical order, but consumers must not depend on key
 order.
 
+### Optional fields
+
+Every line has the eleven fields above. A line may also carry these, which
+are never required: test for the key before you read it.
+
+| Field | JSON type | Since | Content |
+|---|---|---|---|
+| `script_sha256` | string | after 1.7.1 | SHA-256 of the script file a Layer 4 finding is attributed to: 64 lowercase hex characters. |
+| `script_mtime` | integer | after 1.7.1 | That file's modification time, Unix epoch **seconds** (a JSON integer; `ts` is milliseconds in a string). |
+| `script_uid` | integer | after 1.7.1 | Numeric user id that owns that file. |
+
+They are written on Layer 4 lines only (`upload_exec`, `unexpected_binary`,
+`unexpected_egress`, `php_write`, `file_delete`, `secret_read`), with
+`action` `"log"` or `"block"`, proposals included; an `"excepted"` line does
+not have them. The script is the one the finding is attributed to: for
+`upload_exec` the file that was about to run from a denied directory, for the
+other rules the PHP file that made the call. They answer "which file was this,
+and was it changed": compare the digest with your deployment's, or look it up.
+
+Which of the three appear:
+
+- All three, when the file is a regular file Howdah could read.
+- `script_mtime` and `script_uid` without `script_sha256`, when the file is
+  larger than 4 MiB or the PHP user cannot read it.
+- None, when there is no file to describe: no script path (PHP reports
+  `[no active file]`), code inside `eval()` (PHP names it
+  `<file>(<line>) : eval()'d code`, which is not a path), or a file removed
+  before the line was written. Also none with
+  `[behavior] script_identity = false` ([config.md](config.md#behavior--layer-4-after-breach-behaviour-log-only-by-default-plus-two-enforced-file-guards)).
+
+The values describe the file on disk at the moment the line is written, read
+after the finding. That is normally the code that ran, but it need not be:
+opcache may be serving an older compile, and a file can be replaced between
+running and being logged. The file is read only when a Layer 4 line is being
+written, never for a call that produced no finding; the digest is cached per
+PHP process and recomputed when the file's size, mtime, ctime or inode changes.
+
+A line from a lab run (`lab/integration/behavior.sh`, PHP 8.3, the built-in
+server, so `client_ip` is empty; the script ran as root in the lab container,
+hence `script_uid` 0): a `system('true')` from a script under a denied
+directory.
+
+```json
+{"action":"log","client_ip":"","layer":4,"method":"GET","reason":"true","request_id":"2289244b952139584","rule":"unexpected_binary","schema":2,"script_mtime":1796495634,"script_sha256":"d21c504e6866f33aa7d13c84645edc9bb260ba7b208465cc738c0bd943832b8a","script_uid":0,"ts":"1796495634500","uri":"/uploads/idshell.php","version":"1.7.1"}
+```
+
 ### Compatibility rules
 
 - Adding a field does not change `schema`. Parse leniently: ignore keys you
-  do not know.
+  do not know. The optional `script_*` fields were added this way: the lines
+  are still `"schema":2`.
 - Removing a field, renaming it, or changing its JSON type increments
   `schema`.
 - A new rule is not a schema change. A new layer number is added to the
@@ -135,7 +182,9 @@ Request bodies, cookies, `Authorization` headers, query strings, the value a
 Layer 2 rule matched, and the argument a Layer 3 sink was called with
 (command line, path, payload, URL). `crates/howdah-core/src/log.rs`
 (`privacy_cookie_body_auth_never_logged`) checks this. `schema`, `version` and
-`layer` come from the build and the rule id, never from the request.
+`layer` come from the build and the rule id, never from the request. The
+optional `script_*` fields are a digest, a timestamp and a user id of a script
+file: never any of its contents, and not its path.
 
 The `uri` path is logged. If your application puts personal data in paths
 (`/patient/12345`), the log contains it.

@@ -10,7 +10,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use howdah_core::limits::rule_catalog;
-use howdah_core::log::{log_line, new_request_id, rule_layer, EventRecord, EVENT_FIELDS, SCHEMA_VERSION};
+use howdah_core::log::{
+    log_line, log_line_with_script, new_request_id, rule_layer, EventRecord, ScriptIdentity, EVENT_FIELDS,
+    OPTIONAL_EVENT_FIELDS, SCHEMA_VERSION,
+};
 use howdah_core::rules::Action;
 use serde_json::Value;
 
@@ -151,8 +154,54 @@ fn schema_lists_exactly_the_emitted_fields() {
     let required: HashSet<&str> = s["required"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     let props: HashSet<&str> = s["properties"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
     assert_eq!(required, want);
-    assert_eq!(props, want);
+    // The schema describes the required fields plus the optional ones, and
+    // nothing else; an optional field is never required.
+    let all: HashSet<&str> = EVENT_FIELDS.iter().chain(OPTIONAL_EVENT_FIELDS.iter()).copied().collect();
+    assert_eq!(props, all);
+    assert_eq!(all.len(), EVENT_FIELDS.len() + OPTIONAL_EVENT_FIELDS.len());
     assert_eq!(s["properties"]["schema"]["const"], SCHEMA_VERSION);
+}
+
+/// A Layer 4 line with script identity validates, with and without the
+/// digest, and the schema rejects a malformed identity field.
+#[test]
+fn script_identity_fields_validate() {
+    let s = schema();
+    let rec = EventRecord {
+        ts: "1761318132123".into(),
+        request_id: new_request_id(),
+        rule: howdah_core::RuleId::UploadExec,
+        action: Action::Log,
+        client_ip: "203.0.113.7".into(),
+        method: "GET".into(),
+        uri: "/uploads/x.php".into(),
+        reason: "file executed from denied directory /var/www/uploads".into(),
+    };
+    for sha256 in [Some([0x0fu8; 32]), None] {
+        let id = ScriptIdentity { sha256, mtime: 1_761_318_000, uid: 33 };
+        let v: Value = serde_json::from_str(&log_line_with_script(&rec, Some(&id))).unwrap();
+        validate(&s, &v, "$").unwrap_or_else(|e| panic!("{e}\n{v}"));
+        assert_eq!(v.get("script_sha256").is_some(), sha256.is_some());
+    }
+    let good: Value = serde_json::from_str(&log_line_with_script(
+        &rec,
+        Some(&ScriptIdentity { sha256: Some([1; 32]), mtime: 1, uid: 0 }),
+    ))
+    .unwrap();
+    type Mutation = Box<dyn Fn(&mut Value)>;
+    let broken: Vec<(&str, Mutation)> = vec![
+        ("short digest", Box::new(|v| v["script_sha256"] = Value::from("abc123"))),
+        ("upper digest", Box::new(|v| v["script_sha256"] = Value::from("AB".repeat(32)))),
+        ("digest as number", Box::new(|v| v["script_sha256"] = Value::from(1))),
+        ("mtime as string", Box::new(|v| v["script_mtime"] = Value::from("1761318000"))),
+        ("uid as string", Box::new(|v| v["script_uid"] = Value::from("33"))),
+        ("negative uid", Box::new(|v| v["script_uid"] = Value::from(-1))),
+    ];
+    for (name, f) in broken {
+        let mut v = good.clone();
+        f(&mut v);
+        assert!(validate(&s, &v, "$").is_err(), "{name} was accepted");
+    }
 }
 
 #[test]

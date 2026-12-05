@@ -4,6 +4,11 @@
 //! trampolines use, so an exception's `script` matches exactly what a Layer-4
 //! finding attributes a call to. The hash is computed by `script_hash` only
 //! when the core says a hash facet could apply (`howdah_exceptions_want_hash`).
+//!
+//! The same cache also supplies the script identity (SHA-256, mtime, owner
+//! uid) a Layer-4 event line carries: `attach_identity`, called by the Layer-4
+//! glue between the core check and the log flush. It touches the file only
+//! when the core holds a Layer-4 line to add it to.
 
 use std::ffi::{c_char, CStr};
 use std::path::Path;
@@ -64,6 +69,34 @@ pub(crate) unsafe fn sha_for(script: &[u8]) -> Option<[u8; 32]> {
     let path = Path::new(std::str::from_utf8(script).ok()?);
     let cache = (*ptr::addr_of_mut!(CACHE)).get_or_insert_with(|| HashCache::new(256));
     cache.sha256_of(path)
+}
+
+/// Add the acting script's identity to the pending Layer-4 event line, if there
+/// is one (`howdah_sink_log_wants_script`): otherwise this is one cheap core
+/// call and no file is touched, so a call that produced no finding costs what
+/// it did before. Not gated on `ACTIVE`: this is logging, not exceptions.
+/// `script` is the path the finding is attributed to (the executing file).
+/// Fail-soft: a path that is not a regular file leaves the line as it was; an
+/// unreadable or oversize one gets mtime and uid without the digest.
+///
+/// # Safety
+/// `module::CTX` live or NULL. Call after the core check, before the flush.
+pub(crate) unsafe fn attach_identity(script: &[u8]) {
+    if module::CTX.is_null()
+        || script.first() != Some(&b'/')
+        || core::howdah_sink_log_wants_script(module::CTX) == 0
+    {
+        return;
+    }
+    let Ok(path) = std::str::from_utf8(script) else {
+        return;
+    };
+    let cache = (*ptr::addr_of_mut!(CACHE)).get_or_insert_with(|| HashCache::new(256));
+    let Some(id) = cache.identity_of(Path::new(path)) else {
+        return;
+    };
+    let (sp, sl) = sha_args(&id.sha256);
+    core::howdah_sink_log_set_script(module::CTX, sp, sl, id.mtime, id.uid);
 }
 
 /// `(ptr, len)` for an optional digest, as the `_at` entry points take it.

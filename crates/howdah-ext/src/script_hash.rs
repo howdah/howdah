@@ -10,6 +10,10 @@
 //! rename-in replacement changes the inode. The cache holds at most `cap`
 //! paths and is emptied when full (a bounded, simple policy; the facet is
 //! meant for a handful of pinned scripts, not hundreds).
+//!
+//! The same cache answers `identity_of`, the script identity (digest, mtime,
+//! owner uid) a Layer-4 event line carries: one `stat`, and the digest from
+//! the cache or one bounded read.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +63,18 @@ impl Stamp {
     }
 }
 
+/// What a Layer-4 event line says about the acting script file. All of it is
+/// from one `stat` of the path, plus the digest when the file could be hashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    /// `None` when the file is over [`MAX_FILE_BYTES`] or cannot be read.
+    pub sha256: Option<[u8; 32]>,
+    /// Modification time, Unix epoch seconds.
+    pub mtime: i64,
+    /// Owner user id.
+    pub uid: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     stamp: Stamp,
@@ -83,10 +99,36 @@ impl HashCache {
     /// unreadable file never matches a hash facet: fail toward protection).
     pub fn sha256_of(&mut self, path: &Path) -> Option<[u8; 32]> {
         let md = std::fs::metadata(path).ok()?;
+        self.sha256_with(path, &md)
+    }
+
+    /// Identity of the regular file at `path` for a Layer-4 event line, or
+    /// `None` when it cannot be stat-ed or is not a regular file (a missing
+    /// file, a directory, a FIFO, PHP's `eval()'d code` pseudo-path). The
+    /// digest is absent, and the rest still reported, for a file that is too
+    /// large or unreadable. Never blocks on a non-file and never panics.
+    #[cfg(unix)]
+    pub fn identity_of(&mut self, path: &Path) -> Option<FileIdentity> {
+        use std::os::unix::fs::MetadataExt;
+        let md = std::fs::metadata(path).ok()?;
+        if !md.is_file() {
+            return None;
+        }
+        Some(FileIdentity { sha256: self.sha256_with(path, &md), mtime: md.mtime(), uid: md.uid() })
+    }
+
+    /// No owner uid off Unix: no identity.
+    #[cfg(not(unix))]
+    pub fn identity_of(&mut self, _path: &Path) -> Option<FileIdentity> {
+        None
+    }
+
+    /// `sha256_of` for a path whose metadata the caller already has.
+    fn sha256_with(&mut self, path: &Path, md: &std::fs::Metadata) -> Option<[u8; 32]> {
         if !md.is_file() || md.len() > MAX_FILE_BYTES {
             return None;
         }
-        let stamp = Stamp::of(&md);
+        let stamp = Stamp::of(md);
         if let Some(e) = self.map.get(path) {
             if e.stamp == stamp {
                 return Some(e.sha);
@@ -185,6 +227,50 @@ mod tests {
         assert!(c.sha256_of(Path::new("/nonexistent/howdah/x.php")).is_none());
         assert!(c.sha256_of(&std::env::temp_dir()).is_none());
         assert!(c.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_is_the_digest_mtime_and_owner() {
+        use std::os::unix::fs::MetadataExt;
+        let p = tmp("id.php", b"<?php /* identity */");
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_123);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+        let mut c = HashCache::new(8);
+        let id = c.identity_of(&p).unwrap();
+        assert_eq!(id.sha256, Some(sha256::digest(b"<?php /* identity */")));
+        assert_eq!(id.mtime, 1_700_000_123);
+        assert_eq!(id.uid, std::fs::metadata(&p).unwrap().uid());
+        // Shares the cache with the exceptions facet: no second read.
+        assert_eq!(c.sha256_of(&p), id.sha256);
+        assert_eq!(c.identity_of(&p), Some(id));
+        assert_eq!(c.reads, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_fails_soft() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = HashCache::new(8);
+        // Not a regular file, or not there: nothing at all.
+        assert!(c.identity_of(Path::new("/nonexistent/howdah/x.php")).is_none());
+        assert!(c.identity_of(&std::env::temp_dir()).is_none());
+        assert!(c.identity_of(Path::new("/var/www/x.php(3) : eval()'d code")).is_none());
+        // Over the cap: mtime and owner, no digest, and the file is not read.
+        let big = tmp("idbig.php", &vec![b'/'; (MAX_FILE_BYTES + 1) as usize]);
+        let id = c.identity_of(&big).unwrap();
+        assert!(id.sha256.is_none());
+        assert!(id.mtime > 0);
+        assert_eq!(c.reads, 0);
+        // Unreadable (skipped as root, who can read anything): same shape.
+        let p = tmp("idnoread.php", b"<?php");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&p).is_err() {
+            let id = c.identity_of(&p).unwrap();
+            assert!(id.sha256.is_none());
+            assert!(id.mtime > 0);
+        }
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[test]

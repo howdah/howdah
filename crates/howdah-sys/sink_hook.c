@@ -315,6 +315,14 @@ static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
                 truncated = 1; /* cannot happen after pass 2; never read it */
                 break;
             }
+            if (len + 1 >= HOWDAH_ARGV_MAX_BYTES) {
+                /* The buffer is full (an earlier element fitted exactly):
+                 * there is no room for even a terminator. Without this test
+                 * `room` below would wrap around and the copy would run past
+                 * the buffer. */
+                truncated = 1;
+                break;
+            }
             l = strnlen(Z_STRVAL_P(v), Z_STRLEN_P(v));
             room = HOWDAH_ARGV_MAX_BYTES - len - 1;
             if (l > room) {

@@ -77,6 +77,10 @@ switch (getenv('CASE')) {
         po(array('/bin/echo', str_repeat('z', 20000) . 'ARGV_LONG_TAIL'));
         try { @po(array('/bin/echo', "nul\0byte")); } catch (Exception $e) {} catch (Error $e) {}
         @po(array(str_repeat('/', 9000)));
+        // The second element fills the 8192-byte packing buffer exactly
+        // (1 flag + 9 + NUL + 8180 + NUL); the ones after it must not be
+        // copied past its end.
+        po(array('/bin/echo', str_repeat('y', 8180), str_repeat('w', 6000), 'ARGV_FIT_TAIL'));
         $x = 'ARGV_REF'; $b = array('/bin/echo', &$x); po($b); echo "REF[$x]\n";
         ret(null); break;
     // ---- include / eval ----
@@ -366,12 +370,13 @@ if [ "$PHPID" -ge 70400 ]; then
   run "$ALLOW_ECHO" argv_edge
   out_has 'ARGV_BIG_TAIL' || fail "2e: 200-element command did not run"
   out_has 'ARGV_LONG_TAIL' || fail "2e: 20000-byte element command did not run"
+  out_has 'ARGV_FIT_TAIL' || fail "2e: the exact-fit command did not run"
   out_has '^ARGV_REF$' || fail "2e: reference element command did not run"
   out_has '^REF\[ARGV_REF\]$' || fail "2e: the referenced variable was modified"
   ok "2e empty array, nested array, 200 elements, a 20000-byte element, a NUL byte, a 9000-byte argv[0], a reference: no crash, bounds hold"
   run "$CMD_BLOCK" argv_edge
   if grep -qE '^ARGV_REF$|_TAIL|^Array$|^nul' "$WORK/out.txt"; then fail "2e: an edge-case array command ran despite block"; fi
-  [ "$(blocks command_exec)" = 6 ] || fail "2e: expected 6 block events (every shape but the empty array), got $(blocks command_exec)"
+  [ "$(blocks command_exec)" = 7 ] || fail "2e: expected 7 block events (every shape but the empty array), got $(blocks command_exec)"
   ok "2e the same shapes under block with no allowlist: none runs"
 
   # Layer 4 expected-binaries facet: the program is argv[0], whole.

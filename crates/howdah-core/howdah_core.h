@@ -1275,4 +1275,32 @@ int32_t howdah_inspect_status(struct howdah_ctx *ctx,
  */
 void howdah_request_forget_inputs(struct howdah_ctx *ctx);
 
+/**
+ * 1 iff the pending sink line is a Layer-4 finding that script identity can
+ * be added to (`[behavior] script_identity`, on by default); 0 otherwise,
+ * including for NULL, no pending line, an `excepted` line and every Layer-3
+ * line. Fail-soft 0.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_sink_log_wants_script(struct howdah_ctx *ctx);
+
+/**
+ * Re-write the pending Layer-4 sink line with the acting script file's
+ * identity: `script_mtime` (Unix seconds) and `script_uid` always, and
+ * `script_sha256` when `sha256` points at 32 bytes (NULL / any other length =
+ * the file could not be hashed; the key is omitted). A no-op unless
+ * `howdah_sink_log_wants_script` is 1. Nothing else about the line changes,
+ * and the verdict already returned is unaffected.
+ *
+ * # Safety
+ * `ctx` NULL or live; `sha256` NULL or valid for `sha256_len` bytes.
+ */
+void howdah_sink_log_set_script(struct howdah_ctx *ctx,
+                                const uint8_t *sha256,
+                                size_t sha256_len,
+                                int64_t mtime,
+                                uint32_t uid);
+
 #endif  /* HOWDAH_CORE_H */

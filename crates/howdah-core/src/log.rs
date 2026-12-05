@@ -21,6 +21,27 @@ pub const EVENT_FIELDS: [&str; 11] = [
     "reason",
 ];
 
+/// Keys that only some lines carry, in documentation order. Today these are the
+/// script-identity fields of a Layer 4 finding (see [`ScriptIdentity`]); every
+/// one is optional, so a line without them is still a complete schema-2 line.
+pub const OPTIONAL_EVENT_FIELDS: [&str; 3] = ["script_sha256", "script_mtime", "script_uid"];
+
+/// Identity of the script file a Layer 4 finding is attributed to, taken from
+/// one `stat` (and, for the digest, one bounded read) of that file at the
+/// moment the event is written. It describes the file on disk at that moment,
+/// which is not necessarily the bytes PHP compiled (opcache, or a file replaced
+/// mid-request). Never file contents, only these three facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptIdentity {
+    /// SHA-256 of the file's bytes; `None` when it could not be read or is
+    /// larger than the glue's hashing cap.
+    pub sha256: Option<[u8; 32]>,
+    /// Modification time, Unix epoch seconds.
+    pub mtime: i64,
+    /// Owner user id.
+    pub uid: u32,
+}
+
 /// The protection layer a rule belongs to: 1 = request-shape limits
 /// (multipart, input shape, request headers, and the self-test marker),
 /// 2 = input inspection, 3 = sink hardening, 4 = after-breach behaviour.
@@ -165,7 +186,15 @@ fn action_name(a: Action) -> &'static str {
 /// raw newline. Keys come out in alphabetical order (serde_json's default
 /// map); consumers must not depend on key order.
 pub fn log_line(rec: &EventRecord) -> String {
-    let v = serde_json::json!({
+    log_line_with_script(rec, None)
+}
+
+/// [`log_line`] plus the optional script-identity fields
+/// ([`OPTIONAL_EVENT_FIELDS`]). With `None` the output is exactly `log_line`'s.
+/// `script_sha256` is 64 lowercase hex characters; `script_mtime` and
+/// `script_uid` are JSON integers.
+pub fn log_line_with_script(rec: &EventRecord, script: Option<&ScriptIdentity>) -> String {
+    let mut v = serde_json::json!({
         "schema": SCHEMA_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
         "layer": rule_layer(rec.rule),
@@ -178,6 +207,18 @@ pub fn log_line(rec: &EventRecord) -> String {
         "uri": rec.uri,
         "reason": rec.reason,
     });
+    if let (Some(id), Some(map)) = (script, v.as_object_mut()) {
+        if let Some(sha) = &id.sha256 {
+            let mut hex = String::with_capacity(64);
+            for b in sha {
+                hex.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0'));
+                hex.push(char::from_digit((b & 0xf) as u32, 16).unwrap_or('0'));
+            }
+            map.insert("script_sha256".to_string(), hex.into());
+        }
+        map.insert("script_mtime".to_string(), id.mtime.into());
+        map.insert("script_uid".to_string(), id.uid.into());
+    }
     // Serializing a Value with string keys cannot fail; fall back to `{}`.
     serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string())
 }
@@ -353,6 +394,57 @@ mod tests {
         // Overflow: a buffer too small writes nothing (0), never a partial line.
         let mut small = [0u8; 8];
         assert_eq!(write_event_line(&mut small, RuleId::OutOfMemory, Action::Block, "1", "i", "r"), 0);
+    }
+
+    fn l4_rec() -> EventRecord {
+        let mut r = rec();
+        r.rule = RuleId::UnexpectedBinary;
+        r.action = Action::Log;
+        r
+    }
+
+    #[test]
+    fn script_identity_adds_exactly_the_optional_fields() {
+        let r = l4_rec();
+        let id = ScriptIdentity { sha256: Some([0xab; 32]), mtime: 1_792_864_974, uid: 33 };
+        let line = log_line_with_script(&r, Some(&id));
+        assert!(!line.contains('\n'));
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let keys: HashSet<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        let want: HashSet<&str> = EVENT_FIELDS.iter().chain(OPTIONAL_EVENT_FIELDS.iter()).copied().collect();
+        assert_eq!(keys, want);
+        assert_eq!(v["script_sha256"], "ab".repeat(32));
+        assert_eq!(v["script_mtime"], 1_792_864_974i64);
+        assert!(v["script_mtime"].is_i64());
+        assert_eq!(v["script_uid"], 33);
+        assert!(v["script_uid"].is_u64());
+        // Everything else is untouched: dropping the optional keys gives the
+        // plain line back.
+        let mut plain = v.clone();
+        for k in OPTIONAL_EVENT_FIELDS {
+            plain.as_object_mut().unwrap().remove(k);
+        }
+        assert_eq!(plain, serde_json::from_str::<serde_json::Value>(&log_line(&r)).unwrap());
+    }
+
+    #[test]
+    fn script_identity_without_a_digest_omits_only_the_digest() {
+        // Oversize or unreadable file: stat worked, the read did not.
+        let id = ScriptIdentity { sha256: None, mtime: -1, uid: 0 };
+        let v: serde_json::Value = serde_json::from_str(&log_line_with_script(&l4_rec(), Some(&id))).unwrap();
+        assert!(v.get("script_sha256").is_none());
+        assert_eq!(v["script_mtime"], -1);
+        assert_eq!(v["script_uid"], 0);
+    }
+
+    #[test]
+    fn no_script_identity_is_byte_identical_to_log_line() {
+        let r = l4_rec();
+        assert_eq!(log_line_with_script(&r, None), log_line(&r));
+        for k in OPTIONAL_EVENT_FIELDS {
+            assert!(!log_line(&r).contains(k), "{k} in a plain line");
+            assert!(!EVENT_FIELDS.contains(&k), "{k} is not a required field");
+        }
     }
 
     #[test]

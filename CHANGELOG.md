@@ -7,6 +7,20 @@ All notable changes to Howdah are documented here. The format follows
 
 ### Added
 
+- Layer 4 event lines now identify the script they are about. Lines for
+  `upload_exec`, `unexpected_binary`, `unexpected_egress`, `php_write`,
+  `file_delete` and `secret_read` carry three new optional fields:
+  `script_sha256` (SHA-256 of the script file, lowercase hex), `script_mtime`
+  (its modification time, Unix seconds) and `script_uid` (its owner's user id).
+  The script is the file the finding is attributed to: the file run from a
+  denied directory for `upload_exec`, the calling PHP file for the rest. The
+  file is read only when a Layer 4 line is being written; a file over 4 MiB or
+  one the PHP user cannot read gets mtime and uid without the digest, and a
+  finding with no file behind it (code inside `eval()`, for one) gets none of
+  the three. No file contents and no path are logged. The fields are additive,
+  so the line is still `"schema":2` and the fail2ban, CrowdSec, Wazuh and
+  Promtail configs need no change. On by default; `[behavior] script_identity =
+  false` turns it off. See `docs/log-schema.md`.
 - Input-to-sink correlation: a new rule, `input_reaches_sink` (Layer 3,
   Standard), logs when a GET, POST or cookie value that arrived in the request
   reaches a command sink (`system`, `exec`, `shell_exec`, `passthru`,

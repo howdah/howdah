@@ -19,6 +19,9 @@ const logRs = read('crates/howdah-core/src/log.rs');
 const jsonBody = logRs.match(/serde_json::json!\(\{([\s\S]*?)\}\)/)?.[1] ?? '';
 const FIELDS = [...jsonBody.matchAll(/"(\w+)":/g)].map((m) => m[1]).sort();
 const schema = JSON.parse(read('docs/howdah-event.schema.json'));
+// Fields only some lines carry (script identity on Layer 4 lines): in the
+// schema's properties, never in its required list.
+const OPTIONAL = [...(logRs.match(/OPTIONAL_EVENT_FIELDS: \[&str; \d+\] = \[([^\]]*)\]/)?.[1] ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1]).sort();
 
 function validate(s, v, path = '$') {
   const errs = [];
@@ -47,7 +50,9 @@ function checkLine(line, where) {
 test('the schema file lists exactly the fields log.rs writes', () => {
   assert.equal(FIELDS.length, 11);
   assert.deepEqual([...schema.required].sort(), FIELDS);
-  assert.deepEqual(Object.keys(schema.properties).sort(), FIELDS);
+  assert.deepEqual(OPTIONAL, ['script_mtime', 'script_sha256', 'script_uid']);
+  assert.deepEqual(Object.keys(schema.properties).sort(), [...FIELDS, ...OPTIONAL].sort());
+  for (const k of OPTIONAL) assert.ok(!schema.required.includes(k), `${k} must stay optional`);
   assert.equal(schema.properties.schema.const, 2);
 });
 

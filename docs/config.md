@@ -1158,7 +1158,25 @@ deny_php_writes = false     # true -> flag writing a PHP-executable or handler-c
 delete_guard = "block"      # enforced by default: wp-config.php, .env, key files, '..' into /etc...
 upload_write = "block"      # enforced by default: move_uploaded_file to .php/.phtml/.phar/.htaccess/...
 secret_read  = "off"        # opt-in: "detect" observes reads of .env / wp-config.php / keys
+
+script_identity = true      # add the acting script's SHA-256, mtime and owner uid to each
+                            # Layer 4 event line; false -> lines as in 1.7
 ```
+
+**Script identity.** With `script_identity = true` (the default) a Layer 4
+event line also says which file it is about: `script_sha256`, `script_mtime`
+and `script_uid` of the script the finding is attributed to (the file run from
+a denied directory for `upload_exec`, the calling PHP file for the others).
+The fields are optional and additive, so `schema` stays `2` and existing log
+consumers are unaffected; [log-schema.md](log-schema.md#optional-fields) has
+the exact shape and when a field is absent. The file is stat-ed, and read to
+hash it, only when a Layer 4 line is being written, never on a call that
+produced no finding. The read is capped at 4 MiB (a larger file gets mtime and
+uid, no digest) and the digest is cached per PHP process until the file
+changes. It reads only the script PHP is already running, as the PHP user; no
+file contents and no path are added to the line. Set it to `false` to write
+the lines exactly as before, with no extra `stat` or read. It changes logging
+only: no verdict depends on it.
 
 **Observe mode.** `observe = true` logs the binary that was run, the host
 contacted, or the directory PHP ran from, as a `proposed` line. Use it to

@@ -578,6 +578,8 @@ unsafe fn exec_dir_decision() -> Option<(c_int, String)> {
     let sha = crate::origin::sha_for(std::slice::from_raw_parts(pt as *const u8, plen));
     let (sp, sl) = crate::origin::sha_args(&sha);
     let action = core::howdah_behavior_check_exec_dir_at(CTX, pt as *const c_char, plen, sp, sl);
+    // A finding's line says which file this was (SHA-256, mtime, owner uid).
+    crate::origin::attach_identity(std::slice::from_raw_parts(pt as *const u8, plen));
     // Take + write the stashed log line (behavior reuses the core's sink_log).
     let line = {
         let p = core::howdah_take_sink_log_line(CTX);

@@ -866,6 +866,11 @@ pub struct BehaviorConfig {
     pub upload_write: Mode,
     /// `secret_read`: `off` (default) | `detect` | `block`.
     pub secret_read: Mode,
+    /// `script_identity` (default `true`): add the acting script file's
+    /// SHA-256, mtime and owner uid to each Layer 4 event line. Only ever
+    /// computed when a line is being written; `false` writes the lines as
+    /// before, with no extra `stat` or read.
+    pub script_identity: bool,
 }
 
 impl Default for BehaviorConfig {
@@ -881,6 +886,7 @@ impl Default for BehaviorConfig {
             delete_guard: Mode::Block,
             upload_write: Mode::Block,
             secret_read: Mode::Off,
+            script_identity: true,
         }
     }
 }
@@ -1232,6 +1238,9 @@ self_test = "off"
         assert_eq!(c.behavior.delete_guard, Mode::Block);
         assert_eq!(c.behavior.upload_write, Mode::Block);
         assert_eq!(c.behavior.secret_read, Mode::Off);
+        assert!(c.behavior.script_identity, "script identity is on by default");
+        assert!(!Config::from_toml("[behavior]\nscript_identity = false").unwrap().behavior.script_identity);
+        assert!(Config::from_toml("[behavior]\nscript_identity = \"off\"").is_err());
     }
 
     #[test]

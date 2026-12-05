@@ -28,7 +28,7 @@ use crate::exceptions::{EventFacts, Exceptions, Match};
 use crate::input::InputState;
 use crate::inspect::{class_rule, scan, InspectClass, Source};
 use crate::limits::{LimitHit, RuleId, Severity};
-use crate::log::{log_line, new_request_id, EventRecord};
+use crate::log::{log_line, log_line_with_script, new_request_id, EventRecord, ScriptIdentity};
 use crate::multipart::{Event, MultipartState};
 use crate::rules::{decide, Action};
 use crate::sinks::ssrf::{
@@ -283,6 +283,11 @@ pub struct howdah_ctx {
     inputs: crate::correlate::InputMemory,
     /// Effective `[sinks.input_correlation]` mode, resolved once.
     correlate_mode: Mode,
+    /// The record behind `sink_log` while that line is a Layer-4 finding the
+    /// glue may still add script identity to (`howdah_sink_log_set_script`).
+    /// `None` for every other line, and when `[behavior] script_identity` is
+    /// off. Cleared with `sink_log`.
+    sink_script_rec: Option<EventRecord>,
     /// Compiled `[[exceptions]]` (empty when none configured).
     exceptions: Exceptions,
     /// Write matched exceptions as `excepted` events.
@@ -409,6 +414,7 @@ impl howdah_ctx {
             sink_log_extra: None,
             inputs: crate::correlate::InputMemory::new(),
             correlate_mode,
+            sink_script_rec: None,
             exceptions,
             exceptions_log,
             session_save_path: String::new(),
@@ -1169,6 +1175,7 @@ impl howdah_ctx {
         if tests::FORCE_PANIC.with(|f| f.get()) {
             panic!("injected test panic");
         }
+        self.sink_script_rec = None;
         let mode = self.config.behavior.effective_mode(self.config.mode);
         if mode == Mode::Off {
             return Action::Allow;
@@ -1200,6 +1207,11 @@ impl howdah_ctx {
             reason: if observe { format!("proposed: {detail}") } else { detail },
         };
         self.sink_log = Some(log_line(&rec));
+        // Kept so the glue can re-write the line with the acting script's
+        // identity; it asks only now, with a finding in hand.
+        if self.config.behavior.script_identity {
+            self.sink_script_rec = Some(rec);
+        }
         action
     }
 
@@ -1746,6 +1758,7 @@ pub unsafe extern "C" fn howdah_request_begin(
         c.sink_log = None;
         c.sink_log_extra = None;
         c.inputs.clear();
+        c.sink_script_rec = None;
         c.meta = match meta.as_ref() {
             Some(m) => Meta {
                 client_ip: copy_str(m.client_ip, m.client_ip_len),
@@ -2514,11 +2527,14 @@ pub unsafe extern "C" fn howdah_take_sink_log_line(ctx: *mut howdah_ctx) -> *mut
     if ctx.is_null() {
         return std::ptr::null_mut();
     }
-    catch_unwind(AssertUnwindSafe(|| match (*ctx).sink_log.take().or_else(|| (*ctx).sink_log_extra.take()) {
-        Some(s) => CString::new(s.replace('\0', ""))
-            .map(|c| c.into_raw())
-            .unwrap_or(std::ptr::null_mut()),
-        None => std::ptr::null_mut(),
+    catch_unwind(AssertUnwindSafe(|| {
+        (*ctx).sink_script_rec = None;
+        match (*ctx).sink_log.take().or_else(|| (*ctx).sink_log_extra.take()) {
+            Some(s) => CString::new(s.replace('\0', ""))
+                .map(|c| c.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            None => std::ptr::null_mut(),
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -3669,6 +3685,62 @@ pub unsafe extern "C" fn howdah_request_forget_inputs(ctx: *mut howdah_ctx) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         (*ctx).inputs.clear();
         (*ctx).sink_log_extra = None;
+    }));
+}
+
+// ---- Layer-4 script identity on the event line -----------------------------
+// Appended (append-only file). Two steps so the glue stats and hashes the
+// acting script only when a Layer-4 line is actually pending: ask
+// `howdah_sink_log_wants_script`, and only on 1 do the file work and hand the
+// result to `howdah_sink_log_set_script`, both before
+// `howdah_take_sink_log_line`.
+
+/// 1 iff the pending sink line is a Layer-4 finding that script identity can
+/// be added to (`[behavior] script_identity`, on by default); 0 otherwise,
+/// including for NULL, no pending line, an `excepted` line and every Layer-3
+/// line. Fail-soft 0.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sink_log_wants_script(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| ((*ctx).sink_log.is_some() && (*ctx).sink_script_rec.is_some()) as i32))
+        .unwrap_or(0)
+}
+
+/// Re-write the pending Layer-4 sink line with the acting script file's
+/// identity: `script_mtime` (Unix seconds) and `script_uid` always, and
+/// `script_sha256` when `sha256` points at 32 bytes (NULL / any other length =
+/// the file could not be hashed; the key is omitted). A no-op unless
+/// `howdah_sink_log_wants_script` is 1. Nothing else about the line changes,
+/// and the verdict already returned is unaffected.
+///
+/// # Safety
+/// `ctx` NULL or live; `sha256` NULL or valid for `sha256_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sink_log_set_script(
+    ctx: *mut howdah_ctx,
+    sha256: *const u8,
+    sha256_len: usize,
+    mtime: i64,
+    uid: u32,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let c = &mut *ctx;
+        if c.sink_log.is_none() {
+            c.sink_script_rec = None;
+            return;
+        }
+        if let Some(rec) = c.sink_script_rec.take() {
+            let id = ScriptIdentity { sha256: copy_sha(sha256, sha256_len), mtime, uid };
+            c.sink_log = Some(log_line_with_script(&rec, Some(&id)));
+        }
     }));
 }
 
@@ -5178,6 +5250,76 @@ mod tests {
         assert!(take_sink(c).is_none());
         unsafe { howdah_free(c) };
         assert_eq!(unsafe { howdah_behavior_check_exec_dir(std::ptr::null_mut(), p.as_ptr() as _, p.len()) }, 0);
+    }
+
+    #[test]
+    fn behavior_line_takes_script_identity_only_when_asked() {
+        let p = "/u/x.php";
+        let exec = |c: *mut howdah_ctx| unsafe { howdah_behavior_check_exec_dir(c, p.as_ptr() as _, p.len()) };
+        let sha = [0x5au8; 32];
+        let cfg = "[behavior]\ndeny_exec_dirs=[\"/u\"]";
+        // Nothing pending: not wanted, and set is a no-op.
+        let c = init(cfg);
+        begin(c);
+        unsafe {
+            assert_eq!(howdah_sink_log_wants_script(c), 0);
+            howdah_sink_log_set_script(c, sha.as_ptr(), 32, 7, 33);
+            assert!(take_sink(c).is_none());
+            assert_eq!(howdah_sink_log_wants_script(std::ptr::null_mut()), 0);
+            howdah_sink_log_set_script(std::ptr::null_mut(), sha.as_ptr(), 32, 7, 33);
+        }
+        // A finding the glue adds nothing to is the line as it always was.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 1);
+        let plain: serde_json::Value = serde_json::from_str(&take_sink(c).unwrap()).unwrap();
+        assert_eq!(plain.as_object().unwrap().len(), 11, "{plain}");
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0, "taking the line ends the offer");
+        // With identity: the three keys, same line otherwise.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 32, 1_792_864_974, 33) };
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0, "set once");
+        let v: serde_json::Value = serde_json::from_str(&take_sink(c).unwrap()).unwrap();
+        assert_eq!(v["script_sha256"], "5a".repeat(32));
+        assert_eq!(v["script_mtime"], 1_792_864_974i64);
+        assert_eq!(v["script_uid"], 33);
+        assert_eq!(v["rule"], "upload_exec");
+        assert_eq!(v["layer"], 4);
+        for k in ["action", "reason", "rule", "request_id", "uri", "method", "client_ip", "schema", "version", "layer"] {
+            assert_eq!(v[k], plain[k], "{k}");
+        }
+        // No digest (unreadable / oversize): mtime and uid only.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        unsafe { howdah_sink_log_set_script(c, std::ptr::null(), 0, 5, 0) };
+        let v: serde_json::Value = serde_json::from_str(&take_sink(c).unwrap()).unwrap();
+        assert!(v.get("script_sha256").is_none(), "{v}");
+        assert_eq!(v["script_mtime"], 5);
+        assert_eq!(v["script_uid"], 0);
+        // A wrong-length digest is dropped, not truncated or padded.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 20, 5, 0) };
+        assert!(!take_sink(c).unwrap().contains("script_sha256"));
+        // A stale offer never survives a new request or leaks onto a Layer-3 line.
+        assert_eq!(exec(c), HOWDAH_LOG);
+        begin(c);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0);
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"id"), HOWDAH_LOG);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0, "layer 3 is not offered");
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 32, 7, 33) };
+        assert!(!take_sink(c).unwrap().contains("script_"));
+        unsafe { howdah_free(c) };
+        // The knob off: never offered, the line is unchanged.
+        let c = init("[behavior]\nscript_identity=false\ndeny_exec_dirs=[\"/u\"]");
+        assert_eq!(exec(c), HOWDAH_LOG);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0);
+        unsafe { howdah_sink_log_set_script(c, sha.as_ptr(), 32, 7, 33) };
+        assert!(!take_sink(c).unwrap().contains("script_"));
+        unsafe { howdah_free(c) };
+        // An allowed call offers nothing.
+        let c = init(cfg);
+        let o = "/safe/x.php";
+        assert_eq!(unsafe { howdah_behavior_check_exec_dir(c, o.as_ptr() as _, o.len()) }, HOWDAH_ALLOW);
+        assert_eq!(unsafe { howdah_sink_log_wants_script(c) }, 0);
+        unsafe { howdah_free(c) };
     }
 
     #[test]

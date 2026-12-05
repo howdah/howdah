@@ -385,6 +385,131 @@ done
 ok "observe=true (mode=block): require->upload_exec, exec->unexpected_binary, egress->unexpected_egress, .php write->php_write each PROPOSED; every action proceeded; zero blocks"
 unset PROG TARGET HOW WTARGET
 
+# ================================================ 7. script identity fields
+# Layer-4 lines carry the acting script file's SHA-256, mtime and owner uid
+# (optional, additive fields). Expected values come from sha256sum/stat on the
+# fixture, so this proves the line names the right FILE. Fixtures stay
+# harmless shapes; ID_MARK is a comment in them that must never reach a log.
+ID_MARK=howdah-l4-identity-src-marker
+ALL="$WORK/identity-all.log"; : > "$ALL"
+keep() { cat "$LOG" >> "$ALL"; }
+# line_of <rule>: the first event line for that rule.
+line_of() { grep "\"rule\":\"$1\"" "$LOG" | head -1; }
+str_field() { printf '%s\n' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
+int_field() { printf '%s\n' "$1" | sed -n "s/.*\"$2\":\(-\{0,1\}[0-9][0-9]*\).*/\1/p"; }
+# want_identity <label> <rule> <file>: that rule's line identifies <file>.
+want_identity() {
+  _l=$(line_of "$2"); [ -n "$_l" ] || fail "$1: no $2 line"
+  _sha=$(sha256sum "$3" | cut -d" " -f1)
+  [ "$(str_field "$_l" script_sha256)" = "$_sha" ] || fail "$1: script_sha256 is not the SHA-256 of $3"
+  [ "$(int_field "$_l" script_mtime)" = "$(stat -c %Y "$3")" ] || fail "$1: script_mtime is not the mtime of $3"
+  [ "$(int_field "$_l" script_uid)" = "$(stat -c %u "$3")" ] || fail "$1: script_uid is not the owner of $3"
+  printf '%s\n' "$_l" | grep -q '"schema":2' || fail "$1: schema is no longer 2"
+  printf '%s\n' "$_l" | grep -q '"layer":4' || fail "$1: not a layer-4 line"
+}
+no_identity() { ! grep -q '"script_' "$LOG"; }
+
+cat > "$UP/idshell.php" <<PHPEOF
+<?php /* $ID_MARK */
+system('true');
+echo "SHELL_RAN\n";
+PHPEOF
+cat > "$APP/idbinary.php" <<PHPEOF
+<?php /* $ID_MARK */
+exec('true', \$o, \$rc);
+echo "BIN_DONE\n";
+PHPEOF
+mkdir -p "$WORK/secrets"
+printf 'K=%s-env\n' "$ID_MARK" > "$WORK/secrets/.env"
+cat > "$APP/idread.php" <<PHPEOF
+<?php /* $ID_MARK */
+\$d = @file_get_contents(getenv('SECRET'));
+echo "READ[" . (\$d === false ? 'false' : 'data') . "]\n";
+PHPEOF
+export SECRET="$WORK/secrets/.env"
+
+# 7a. upload_exec (direct request): the line identifies the file that ran from
+# the denied directory, and the exec it makes is attributed to the same file.
+start_server 'mode="detect"\n[behavior]\nmode="detect"\n'"$DENY"
+req /uploads/idshell.php
+[ "$CODE" = 200 ] || fail "7a: detect should serve, got $CODE"
+want_identity 7a upload_exec "$UP/idshell.php"
+want_identity 7a unexpected_binary "$UP/idshell.php"
+keep
+stop_server
+ok "script identity: upload_exec and unexpected_binary lines carry script_sha256/script_mtime/script_uid of uploads/idshell.php (checked against sha256sum + stat), still schema 2"
+
+# 7b. block: a blocked finding is identified too (the file never ran).
+start_server 'mode="detect"\n[behavior]\nmode="block"\n'"$DENY"
+req /uploads/idshell.php
+[ "$CODE" = 403 ] || fail "7b: expected 403, got $CODE"
+line_of upload_exec | grep -q '"action":"block"' || fail "7b: no block line"
+want_identity 7b upload_exec "$UP/idshell.php"
+keep
+stop_server
+ok "script identity: a BLOCKED upload_exec (HTTP 403) line is identified as well"
+
+# 7c. the calling script for a binary finding, and for a file-guard finding
+# (a different glue path: the file-op hub).
+run_file 'mode="detect"\n[behavior]\nmode="detect"\nallow_exec_binaries=["ls"]\n' "$APP/idbinary.php"
+out_has BIN_DONE || fail "7c: script did not continue"
+want_identity 7c unexpected_binary "$APP/idbinary.php"
+keep
+run_file 'mode="detect"\n[behavior]\nsecret_read="detect"\n' "$APP/idread.php"
+out_has 'READ\[data\]' || fail "7c: detect must not refuse the read"
+want_identity 7c secret_read "$APP/idread.php"
+keep
+ok "script identity: unexpected_binary names its calling script (idbinary.php), secret_read (file-op hub) names idread.php"
+
+# 7d. the digest follows the file: rewrite the script, the next line has the
+# new SHA-256 (a CLI run is a new process; the server case is the cache).
+start_server 'mode="detect"\n[behavior]\nmode="detect"\n'"$DENY"
+req /uploads/idshell.php
+_before=$(str_field "$(line_of upload_exec)" script_sha256)
+sleep 1
+printf '\n/* changed */\n' >> "$UP/idshell.php"
+: > "$LOG"
+req /uploads/idshell.php
+want_identity 7d upload_exec "$UP/idshell.php"
+[ "$(str_field "$(line_of upload_exec)" script_sha256)" != "$_before" ] || fail "7d: digest did not change with the file (stale cache)"
+keep
+stop_server
+ok "script identity: after the script is edited, the same worker logs the NEW digest (stat-revalidated cache)"
+
+# 7e. fail-soft: a script over the 4 MiB hashing cap still runs and is still
+# logged, with mtime + uid and NO digest.
+{ printf '<?php\nsystem("true");\n/*'; head -c 4300000 /dev/zero | tr '\0' x; printf '*/\necho "BIG_RAN\\n";\n'; } > "$UP/idbig.php"
+run_file 'mode="detect"\n[behavior]\nmode="detect"\n'"$DENY" "$UP/idbig.php"
+out_has BIG_RAN || fail "7e: oversize script did not run"
+_l=$(line_of upload_exec); [ -n "$_l" ] || fail "7e: oversize script not flagged"
+if printf '%s\n' "$_l" | grep -q script_sha256; then fail "7e: a file over the cap was hashed"; fi
+[ "$(int_field "$_l" script_mtime)" = "$(stat -c %Y "$UP/idbig.php")" ] || fail "7e: script_mtime missing for the oversize script"
+[ "$(int_field "$_l" script_uid)" = "$(stat -c %u "$UP/idbig.php")" ] || fail "7e: script_uid missing for the oversize script"
+rm -f "$UP/idbig.php"
+ok "script identity fail-soft: a >4 MiB script runs and is logged with script_mtime + script_uid and no script_sha256"
+
+# 7f. the knob: script_identity=false writes the lines without the fields.
+run_file 'mode="detect"\n[behavior]\nmode="detect"\nscript_identity=false\nallow_exec_binaries=["ls"]\n' "$APP/idbinary.php"
+has_rule unexpected_binary || fail "7f: finding lost with script_identity=false"
+no_identity || fail "7f: script_identity=false still wrote script_* fields"
+ok "script identity: [behavior] script_identity=false -> finding still logged, no script_* fields"
+
+# 7g. only Layer 4 gets it: a Layer-3 command_exec line from the same script
+# has no script_* fields.
+run_file 'mode="detect"\n' "$APP/idbinary.php"
+has_rule command_exec || fail "7g: no layer-3 command_exec line to compare"
+no_identity || fail "7g: a non-Layer-4 line carries script_* fields"
+ok "script identity: a Layer-3 line (command_exec) from the same script carries no script_* fields"
+
+# 7h. no contents: nothing from inside the scripts or the secret file is in any
+# of the lines above; a digest is exactly 64 lowercase hex characters.
+if grep -q "$ID_MARK" "$ALL"; then fail "7h: file contents leaked into the log"; fi
+if grep -o '"script_sha256":"[^"]*"' "$ALL" | grep -qv '^"script_sha256":"[0-9a-f]\{64\}"$'; then fail "7h: malformed script_sha256"; fi
+# Exactly the three documented keys, nothing else script_-prefixed.
+if grep -o '"script_[a-z0-9_]*"' "$ALL" | grep -qvE '^"script_(sha256|mtime|uid)"$'; then fail "7h: an undocumented script_* key was written"; fi
+ok "script identity: no script or secret-file contents in any identified line; digests are 64 lowercase hex; only script_sha256/script_mtime/script_uid were added"
+unset SECRET
+
 # ---- leak guard: no written payload marker in the log -----------------------
 if grep -q 'howdah-l4-test' "$LOG"; then fail "log leaked the written payload marker"; fi
 

@@ -435,6 +435,27 @@ trailing `*`** (any suffix). They are not regular expressions.
 - `"/usr/bin/convert *"` matches any command starting with `/usr/bin/convert `.
 - A bare `"*"` allows every command (useful to keep the sink silent).
 
+**`proc_open` with an array command (PHP 7.4+).** PHP runs the first element
+directly, with the rest as its arguments and no shell. Howdah matches the same
+`allow` patterns against the array written as a command line: the elements
+joined by single spaces, with any element that is empty or contains a byte
+outside `A-Z a-z 0-9 _ @ % + = : , . / -` wrapped in single quotes (a `'`
+inside it written `'\''`).
+
+- `"true"` allows `['true']` and nothing else.
+- `"/usr/bin/convert *"` allows `['/usr/bin/convert', 'a b.png', 'out.png']`
+  (matched as `/usr/bin/convert 'a b.png' out.png`).
+- Patterns are anchored at the start, so the program (`argv[0]`) is always
+  what is matched first: `['/bin/echo', 'true']` is not allowed by `"true"`,
+  and a program whose *name* is `convert x` is written `'convert x'` and is
+  not allowed by `"convert *"`.
+- Howdah looks at the first 64 elements and the first 8192 bytes. A longer
+  command can only be allowed by a `*` pattern whose prefix lies in that
+  part; an exact pattern never allows it.
+- Elements that are not strings (numbers, objects with `__toString`) are
+  converted the way PHP converts them, once, and the caller's array is not
+  modified.
+
 ### `unserialize`
 
 Off by default. Opt in with `[sinks.unserialize] mode = "detect"` to log
@@ -450,6 +471,10 @@ running and the script continues. As always, the argument is never logged.
 
 - **PHP 7.0+:** a runtime opcode handler by default, which is not affected by
   opcache; or, with `[sinks] hook = "compile"`, the compile-time check below.
+  An operand that is not a string (`include $obj` with a `__toString`,
+  `eval($n)`) is converted by PHP first and judged at compile time even under
+  the opcode handler, so for that operand alone the warm-opcache limit below
+  applies to `include` (`eval` is never cached and is always judged).
 - **PHP 5.x (new in 1.3):** a compile-time check (`zend_compile_file` /
   `zend_compile_string`). `eval` is never cached, so it is fully covered. An
   `include` served from a **warm opcache** is not compiled again and is **not
@@ -630,7 +655,10 @@ is checked, and a hit on a reserved or internal range is a match.
   answers `[an allowed address, 169.254.169.254]` is **not** allowed (PHP could
   connect to the internal one). A hostname entry trusts the name itself — pair
   it with the `rebind` knob for resolve-time safety.
-- **Not tracked:** a URL passed as a `Stringable` object instead of a string, a
+- **Not tracked:** a URL handed to curl (`curl_init`, `curl_setopt`,
+  `curl_setopt_array`) as a `Stringable` object instead of a string (the
+  stream functions `fopen`, `file_get_contents`, `get_headers`, `fsockopen`,
+  `pfsockopen` and `stream_socket_client` do see a `Stringable`), a
   `curl_setopt` using the numeric option id (`10002`) instead of the
   `CURLOPT_URL` constant, and more than 256 live curl handles at once (the
   per-request handle map is bounded and fails open when full).
@@ -782,6 +810,7 @@ min_value_bytes = 8    # 4..128
 | Sink class | Functions | Matches that count |
 |---|---|---|
 | command | `system`, `exec`, `shell_exec`, `passthru`, `popen`, `proc_open` | whole, start, inside |
+| program | `proc_open` with an array command (PHP 7.4+): its first element | whole only |
 | code | `eval`; string `assert` and `create_function` (PHP before 8.0) | whole, start, inside |
 | path | `include` / `require` | whole only |
 
@@ -800,6 +829,16 @@ for example `post value reached system verbatim (whole argument)`:
   `$`, a backtick, `"` or `\` inside double quotes. In PHP code it means
   anything other than letters, digits, `_ . + -` and whitespace outside a
   string, `$`, `"` or `\` inside a double-quoted string.
+
+**`proc_open` with an array command** runs a program with no shell, so the
+rule asks a different question there: did the request choose the *program*? It
+is an event when a value **is** the first element (`proc_open([$_GET['tool'],
+'-v'], ...)`, reported as *whole argument*). A value passed as any later
+element is not an event: nothing parses it, and that is the safe way to hand
+input to a program. The one exception is a shell run with `-c`: when the first
+element is `sh`, `bash`, `dash`, `ash`, `ksh` or `zsh` (in any directory)
+and the second is exactly `-c`, the third element is a shell command line and
+is judged like `system()`'s argument.
 
 So these are **not** events: a value passed through `escapeshellarg()` (it sits
 inside single quotes and has no quote of its own), a value written into eval'd
@@ -847,7 +886,11 @@ deploy tool that runs what it is sent.
 - **GET, POST (urlencoded and multipart fields) and cookie values only.** Not
   `php://input`, JSON bodies, request headers, uploaded file contents, the URL
   path, or parameter names.
-- **String arguments only** (an array command to `proc_open` is not inspected).
+- **An argument PHP converts to a string is seen as that string** (an int, a
+  float, an object with `__toString`). In a `proc_open` array command only the
+  program and a plain `sh -c` command line are compared, as described above:
+  not other arguments, not `bash -lc`, `env sh -c` or `busybox sh -c`, and not
+  elements past the 64th or bytes past 8192.
 - Values shorter than `min_value_bytes` are not remembered, and only the first
   64 qualifying values of a request are; a request can pad itself past that.
 - Long values are compared by their first 128 bytes.
@@ -1042,11 +1085,27 @@ sinks` row naming which ones installed on your PHP.
 
 ### Known limitations
 
-- **Only a string first argument is inspected.** A guarded call whose first
-  argument is not a plain string — an array (e.g. `proc_open` with an array
-  command on PHP 7.4+), or any non-string value — fails open and is chained
-  unguarded. In practice real injection targets (request values, concatenated
-  strings) are always strings and are guarded.
+- **A sink is judged on the string PHP will use.** When a guarded argument is
+  an int, a float, a bool or an object with `__toString`, Howdah has PHP
+  convert it first, once, in the call's own argument slot, and judges the
+  result; PHP then uses that same string, so `__toString` runs exactly as
+  often as it does without Howdah. `proc_open` with an array command is judged
+  as described under `command_exec`. What is still not inspected:
+  - `NULL`, an array or a resource where PHP expects a string, and any
+    non-string passed from a file that declares `strict_types=1`. PHP reads
+    `NULL` as an empty string and rejects the rest with an error, so no sink
+    runs on such a value.
+  - `include $obj` (an object with `__toString`, not a string) of a file
+    served from a **warm opcache**. `eval` of such an object is always judged.
+  - A `Stringable` URL or option handed to curl, a non-string element inside
+    a `preg_replace` pattern *array* on PHP 5.x, and `assert()` or a callback
+    given something other than a string (PHP does not evaluate those as code
+    or as a function name).
+  - Elements of a `proc_open` array command past the 64th, and bytes past
+    8192.
+  - One side effect to know about: if PHP goes on to reject the call for an
+    unrelated reason (wrong number of arguments, a bad later argument),
+    `__toString` has still been called once.
 - As with `[inspect]`, this is best-effort hardening, not a substitute for
   fixing the application. The `phar`, `ssrf` and legacy-sink limits are listed
   in their sections above.
@@ -1216,8 +1275,11 @@ the app's own config) producing zero blocks.
   write facets fire on every call.
 - **Allowlists are best-effort and can be bypassed.** Binary matching is by
   program path or basename; a shell builtin, a path variant or an interpreter
-  can evade it. Egress matching shares the Layer 3 `ssrf` limits (DNS rebinding,
-  redirects, `curl_multi_*`, a non-string URL).
+  can evade it. For a `proc_open` array command (PHP 7.4+) the program is the
+  first element, taken whole: `['/opt/my tools/convert', ...]` is matched by a
+  `convert` entry, and nothing after the first element is looked at or logged.
+  Egress matching shares the Layer 3 `ssrf` limits (DNS rebinding, redirects,
+  `curl_multi_*`, a non-string URL given to curl).
 - **`deny_php_writes` is origin-scoped and can still flag legitimate writes.**
   An application that compiles templates or caches PHP into a denied directory
   will be flagged, and one that rewrites `.htaccess` there (WooCommerce
@@ -1232,8 +1294,8 @@ the app's own config) producing zero blocks.
   also sees `copy()` targets.
 - **The file guards classify the path argument as written, lexically.** They
   never touch the filesystem: a symlink named innocently that points at
-  `wp-config.php` is not seen, nor is a deletion through an open handle, a
-  Stringable passed to `unlink`, `SplFileObject`, `ZipArchive::extractTo`,
+  `wp-config.php` is not seen, nor is a deletion through an open handle,
+  `SplFileObject`, `ZipArchive::extractTo`,
   `fwrite` on an already-open handle, or a `rename` whose destination is the
   sensitive name. `highlight_file`, `show_source`, `parse_ini_file` and
   `SplFileObject` are not hooked by the secret-read guard (`readfile`,

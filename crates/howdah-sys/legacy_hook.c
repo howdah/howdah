@@ -48,6 +48,7 @@
 #include <dlfcn.h>
 
 #include "howdah_sink.h"
+#include "howdah_arg.h"
 
 typedef int (*howdah_sink_decide_t)(int sink, const char *name, size_t name_len,
                                     const char *arg, size_t arg_len);
@@ -91,6 +92,27 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
 
 #define HOWDAH_IS_STR(z) ((z) && Z_TYPE_P(z) == IS_STRING)
 
+/* HOWDAH_ARG_S(n, var): HOWDAH_ARG for an argument the PHP function parses as
+ * a string. A non-string there (an int, a Stringable object) is first coerced
+ * by PHP itself, once, in the call frame (howdah_arg.h), so the guard reads the
+ * string PHP will use. RETURNS from the (void) trampoline when that conversion
+ * failed in user code: PHP would not run the function either. What the coercion
+ * leaves alone (NULL, an array, a strict_types caller) stays a non-string and
+ * is skipped by HOWDAH_IS_STR as before. */
+#define HOWDAH_ARG_S(n, var)                                                   \
+    do {                                                                       \
+        HOWDAH_ARG((n), (var));                                                \
+        if ((var) && Z_TYPE_P(var) != IS_STRING) {                             \
+            int _co = HOWDAH_COERCE(n);                                        \
+            if (_co == HOWDAH_COERCE_ABORT) {                                  \
+                return;                                                        \
+            }                                                                  \
+            if (_co == HOWDAH_COERCE_STR) {                                    \
+                HOWDAH_ARG((n), (var));                                        \
+            }                                                                  \
+        }                                                                      \
+    } while (0)
+
 /* The longest dangerous callback name plus a leading backslash (mirrors
  * MAX_DANGEROUS_CALLBACK_LEN in howdah-core): longer strings skip the call
  * into the core entirely, so hot `array_map('trim', ...)`-style callers pay
@@ -98,11 +120,23 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
 #define HOWDAH_CALLBACK_MAX 16
 
 /* One string-argument sink: argument `argn`, sink id, the value a blocked
- * call returns, and an optional length prefilter (0 = none). */
-#define HOWDAH_DEFINE_LEGACY_SINK(cname, phpname, sinkid, argn, blockret, maxlen)   \
+ * call returns, an optional length prefilter (0 = none), and `coerce`: 1 when
+ * PHP parses arguments 1..argn as strings, so a non-string there is coerced
+ * once, in PHP's order, before the guard reads it (create_function). 0 when a
+ * non-string is simply not this sink: assert() evaluates only a real string,
+ * and a callback that is not a string is a closure or an array, never a
+ * function NAME. */
+#define HOWDAH_DEFINE_LEGACY_SINK(cname, phpname, sinkid, argn, blockret, maxlen, coerce) \
     static howdah_zif howdah_orig_##cname = NULL;                                 \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {               \
         zval *_a;                                                                 \
+        if ((coerce) && g_decide) {                                               \
+            int _i;                                                               \
+            for (_i = 1; _i < (argn); _i++) {                                     \
+                HOWDAH_ARG_S(_i, _a);                                             \
+            }                                                                     \
+            HOWDAH_ARG_S((argn), _a);                                             \
+        }                                                                         \
         HOWDAH_ARG((argn), _a);                                                   \
         if (g_decide && HOWDAH_IS_STR(_a)                                         \
             && ((maxlen) == 0 || Z_STRLEN_P(_a) <= (size_t)(maxlen))               \
@@ -116,22 +150,22 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
 
 /* ---- create_function / string assert (gone or inert on 8.x) ------------- */
 #if PHP_VERSION_ID < 80000
-HOWDAH_DEFINE_LEGACY_SINK(create_function, "create_function", HOWDAH_SINK_CREATE_FUNCTION, 2, RETVAL_FALSE, 0)
-HOWDAH_DEFINE_LEGACY_SINK(assert, "assert", HOWDAH_SINK_ASSERT, 1, RETVAL_FALSE, 0)
+HOWDAH_DEFINE_LEGACY_SINK(create_function, "create_function", HOWDAH_SINK_CREATE_FUNCTION, 2, RETVAL_FALSE, 0, 1)
+HOWDAH_DEFINE_LEGACY_SINK(assert, "assert", HOWDAH_SINK_ASSERT, 1, RETVAL_FALSE, 0, 0)
 #endif
 
 /* ---- string callbacks ---------------------------------------------------- */
-HOWDAH_DEFINE_LEGACY_SINK(call_user_func, "call_user_func", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(call_user_func_array, "call_user_func_array", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(array_map, "array_map", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(array_filter, "array_filter", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(array_walk, "array_walk", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(usort, "usort", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(uasort, "uasort", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(uksort, "uksort", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(preg_replace_callback, "preg_replace_callback", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(register_shutdown_function, "register_shutdown_function", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
-HOWDAH_DEFINE_LEGACY_SINK(ob_start, "ob_start", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX)
+HOWDAH_DEFINE_LEGACY_SINK(call_user_func, "call_user_func", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(call_user_func_array, "call_user_func_array", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(array_map, "array_map", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(array_filter, "array_filter", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(array_walk, "array_walk", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(usort, "usort", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(uasort, "uasort", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(uksort, "uksort", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(preg_replace_callback, "preg_replace_callback", HOWDAH_SINK_CALLBACK, 2, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(register_shutdown_function, "register_shutdown_function", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
+HOWDAH_DEFINE_LEGACY_SINK(ob_start, "ob_start", HOWDAH_SINK_CALLBACK, 1, RETVAL_FALSE, HOWDAH_CALLBACK_MAX, 0)
 
 /* ---- XML documents (flag-aware) ------------------------------------------ */
 /* libxml older than 2.9.0 resolves external entities whatever the parse flags
@@ -196,18 +230,29 @@ static void howdah_xml_set_flags(INTERNAL_FUNCTION_PARAMETERS, int n, int64_t v)
  * its libxml options argument optn. The hot path (no dangerous flag, modern
  * libxml) is a few compares and never calls the core. Returns 1 when the call
  * must be refused, else 0 (chain); a STRIP verdict has already rewritten the
- * options argument by then. */
+ * options argument by then. Returns -1 when the document was a non-string
+ * whose conversion failed in user code: the caller returns without chaining
+ * (PHP would not parse anything either). A non-string document is coerced by
+ * PHP, once (howdah_arg.h), only after the flags say the call is dangerous. */
 static int howdah_xml_gate(INTERNAL_FUNCTION_PARAMETERS, const char *fn, size_t fnlen, int docn, int optn) {
     zval *d, *o;
     int64_t f;
     int legacy, caps, act;
     if (!g_xml_decide) return 0;
     HOWDAH_ARG(docn, d);
-    if (!HOWDAH_IS_STR(d)) return 0;
+    if (!d) return 0;
     HOWDAH_ARG(optn, o);
     if (!howdah_xml_flags_of(o, &f)) return 0;
     legacy = howdah_libxml_legacy();
     if (!legacy && !(f & HOWDAH_XML_DANGEROUS_FLAGS)) return 0;
+    if (!HOWDAH_IS_STR(d)) {
+        int co = HOWDAH_COERCE(docn);
+        if (co == HOWDAH_COERCE_ABORT) return -1;
+        if (co != HOWDAH_COERCE_STR) return 0;
+        HOWDAH_ARG(docn, d);
+        HOWDAH_ARG(optn, o);
+        if (!HOWDAH_IS_STR(d)) return 0;
+    }
     caps = legacy ? HOWDAH_XML_ENGINE_IGNORES_FLAGS : (o ? HOWDAH_XML_CAN_STRIP : 0);
     act = g_xml_decide(fn, fnlen, Z_STRVAL_P(d), Z_STRLEN_P(d), f, caps);
     if (act == HOWDAH_ACTION_STRIP) {
@@ -221,8 +266,12 @@ static int howdah_xml_gate(INTERNAL_FUNCTION_PARAMETERS, const char *fn, size_t 
 #define HOWDAH_DEFINE_XML_SINK(cname, phpname, docn, optn, refuse)                \
     static howdah_zif howdah_orig_##cname = NULL;                                 \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {               \
-        if (howdah_xml_gate(INTERNAL_FUNCTION_PARAM_PASSTHRU, (phpname),          \
-                            sizeof(phpname) - 1, (docn), (optn))) {               \
+        int _g = howdah_xml_gate(INTERNAL_FUNCTION_PARAM_PASSTHRU, (phpname),     \
+                                 sizeof(phpname) - 1, (docn), (optn));            \
+        if (_g < 0) {                                                             \
+            return;                                                               \
+        }                                                                         \
+        if (_g) {                                                                 \
             refuse;                                                               \
             return;                                                               \
         }                                                                         \
@@ -280,7 +329,7 @@ static int howdah_hook_xmlreader_instance_copy(void) {
 static howdah_zif howdah_orig_simplexmlelement_ctor = NULL;
 static void howdah_hook_simplexmlelement_ctor(INTERNAL_FUNCTION_PARAMETERS) {
     zval *u;
-    int is_url = 0;
+    int is_url = 0, gate;
     HOWDAH_ARG(3, u);
     if (u) {
         switch (Z_TYPE_P(u)) {
@@ -294,9 +343,13 @@ static void howdah_hook_simplexmlelement_ctor(INTERNAL_FUNCTION_PARAMETERS) {
             default: break;
         }
     }
-    if (!is_url
-        && howdah_xml_gate(INTERNAL_FUNCTION_PARAM_PASSTHRU, "SimpleXMLElement::__construct",
-                          sizeof("SimpleXMLElement::__construct") - 1, 1, 2)) {
+    gate = is_url ? 0
+        : howdah_xml_gate(INTERNAL_FUNCTION_PARAM_PASSTHRU, "SimpleXMLElement::__construct",
+                          sizeof("SimpleXMLElement::__construct") - 1, 1, 2);
+    if (gate < 0) {
+        return;
+    }
+    if (gate) {
 #if PHP_VERSION_ID >= 70000
         zend_throw_exception(zend_ce_exception, "String could not be parsed as XML", 0);
 #else
@@ -311,6 +364,21 @@ static void howdah_hook_simplexmlelement_ctor(INTERNAL_FUNCTION_PARAMETERS) {
 static howdah_zif howdah_orig_mail = NULL;
 static void howdah_hook_mail(INTERNAL_FUNCTION_PARAMETERS) {
     zval *h, *p;
+    if (g_mail_decide) {
+        /* PHP parses to, subject, message, headers and parameters as strings,
+         * in that order: a non-string among them is coerced once, in the same
+         * order (howdah_arg.h), so the two the guard reads are what PHP will
+         * hand to sendmail. PHP 7.2-7.4 take the headers as a raw zval and
+         * refuse anything but a string or an array, so they are left alone
+         * there. */
+        HOWDAH_ARG_S(1, h);
+        HOWDAH_ARG_S(2, h);
+        HOWDAH_ARG_S(3, h);
+#if PHP_VERSION_ID < 70200 || PHP_VERSION_ID >= 80000
+        HOWDAH_ARG_S(4, h);
+#endif
+        HOWDAH_ARG_S(5, p);
+    }
     HOWDAH_ARG(4, h);
     HOWDAH_ARG(5, p);
     /* An array of headers (7.2+) is validated by PHP itself; only string
@@ -353,11 +421,39 @@ static int howdah_preg_blocked(zval *pat, const char *fn, size_t fnlen) {
     }
     return 0;
 }
+/* The pattern argument. preg_replace / preg_filter take it as a raw zval and,
+ * unless it is an array, run convert_to_string_ex() on the argument slot. For
+ * a scalar or an object this does the same conversion first, in place, so the
+ * guard reads the string PCRE will compile and PHP converts nothing again.
+ * Only for a call with the three arguments PHP requires (it converts nothing
+ * otherwise). Non-string ELEMENTS of a pattern array are not converted here. */
+static zval *howdah_preg_pattern(INTERNAL_FUNCTION_PARAMETERS) {
+    zval **all[8];
+    int argc = ZEND_NUM_ARGS();
+    if (argc < 1 || argc > 8 || zend_get_parameters_array_ex(argc, all) != SUCCESS) {
+        return NULL;
+    }
+    if (g_decide && argc >= 3) {
+        switch (Z_TYPE_PP(all[0])) {
+            case IS_BOOL:
+            case IS_LONG:
+            case IS_DOUBLE:
+            case IS_OBJECT:
+                convert_to_string_ex(all[0]);
+                break;
+            default:
+                break;
+        }
+    }
+    return *all[0];
+}
 #define HOWDAH_DEFINE_PREG_SINK(cname, phpname)                                \
     static howdah_zif howdah_orig_##cname = NULL;                              \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {            \
-        zval *_p;                                                              \
-        HOWDAH_ARG(1, _p);                                                     \
+        zval *_p = howdah_preg_pattern(INTERNAL_FUNCTION_PARAM_PASSTHRU);      \
+        if (EG(exception)) {                                                   \
+            return;                                                            \
+        }                                                                      \
         if (howdah_preg_blocked(_p, (phpname), sizeof(phpname) - 1)) {         \
             RETVAL_NULL(); /* what preg_replace returns on error */            \
             return;                                                            \

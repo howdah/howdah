@@ -43,6 +43,7 @@
 #include <stdint.h>
 
 #include "howdah_sink.h"
+#include "howdah_arg.h"
 
 /* Rust glue decide: the raw request XML (scanned, never logged) and whether an
  * oversized body was capped to its prefix. 0 ALLOW / 1 LOG / 2 BLOCK. On BLOCK
@@ -235,6 +236,17 @@ static void howdah_hook_soap_handle(INTERNAL_FUNCTION_PARAMETERS) {
 
     /* An explicit $request string argument: SOAP parses it directly. */
     HOWDAH_ARG(1, req);
+    if (req && Z_TYPE_P(req) != IS_STRING) {
+        /* A non-string $request (a Stringable): PHP coerces it once
+         * (howdah_arg.h). NULL means "read the body" and is left alone. */
+        int co = HOWDAH_COERCE(1);
+        if (co == HOWDAH_COERCE_ABORT) {
+            return;
+        }
+        if (co == HOWDAH_COERCE_STR) {
+            HOWDAH_ARG(1, req);
+        }
+    }
     if (req && Z_TYPE_P(req) == IS_STRING) {
         len = Z_STRLEN_P(req);
         if (len > HOWDAH_SOAP_SCAN_CAP) {

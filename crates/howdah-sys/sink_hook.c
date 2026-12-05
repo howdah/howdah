@@ -42,6 +42,7 @@
 #include <stddef.h>
 
 #include "howdah_sink.h"
+#include "howdah_arg.h"
 /* Sink ids (HOWDAH_SINK_*) and the decide ACTION code (HOWDAH_ACTION_BLOCK, an
  * action, not a sink id) come from howdah_sink.h — the single source of truth
  * mirroring howdah-core's ffi.rs. */
@@ -59,6 +60,12 @@ howdah_behavior_exec_dir_t  howdah_g_behavior_exec_dir  = NULL;
 howdah_behavior_binary_t    howdah_g_behavior_binary    = NULL;
 howdah_behavior_egress_t    howdah_g_behavior_egress    = NULL;
 howdah_behavior_php_write_t howdah_g_behavior_php_write = NULL;
+/* argv[0] of a proc_open array command (see howdah_sink.h). */
+static howdah_behavior_binary_t howdah_g_behavior_binary_argv0 = NULL;
+
+void howdah_set_behavior_binary_argv0(howdah_behavior_binary_t cb) {
+    howdah_g_behavior_binary_argv0 = cb;
+}
 
 /* The currently-executing PHP script path, for the Layer-4 origin (the "caller"
  * of a binary/egress/php-write). PHP 5.x threads TSRMLS and returns `char *`;
@@ -97,8 +104,9 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
 
 /* Read the call's first argument as a string into (p,len); ok=1 on success.
  * `execute_data` is in scope inside the handler on PHP 7/8; PHP 5 uses
- * zend_get_parameters_ex with the handler's threaded TSRMLS. A non-string or
- * absent first arg leaves ok=0 and the call is chained unguarded (fail-open). */
+ * zend_get_parameters_ex with the handler's threaded TSRMLS. A non-string
+ * first arg leaves ok=0; the trampoline then lets PHP coerce it once
+ * (howdah_arg.h) and reads again. */
 #if PHP_VERSION_ID >= 70000
 #define HOWDAH_ARG1_STR(p, len, ok)                                            \
     do {                                                                       \
@@ -126,14 +134,31 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
     } while (0)
 #endif
 
-/* Define a saved-original slot and a trampoline for one hooked function. */
+/* Define a saved-original slot and a trampoline for one hooked function.
+ * `pre` runs first (proc_open's array form branches away there); `coerce` is
+ * the expression that turns a non-string first argument into the string PHP
+ * will use (HOWDAH_COERCE(1) wherever PHP's parameter parsing does it). What
+ * the coercion leaves alone (NULL, an array, a strict_types caller, an object
+ * PHP cannot convert) is chained as before: PHP reads it as "" or rejects it. */
 #define HOWDAH_DEFINE_SINK(cname, phpname, sinkid)                             \
+    HOWDAH_DEFINE_SINK_EX(cname, phpname, sinkid, (void)0, HOWDAH_COERCE(1))
+#define HOWDAH_DEFINE_SINK_EX(cname, phpname, sinkid, pre, coerce)             \
     static howdah_zif howdah_orig_##cname = NULL;                             \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {           \
         const char *arg = NULL;                                              \
         size_t arglen = 0;                                                   \
         int ok = 0;                                                          \
+        pre;                                                                 \
         HOWDAH_ARG1_STR(arg, arglen, ok);                                   \
+        if (!ok) {                                                           \
+            int _co = (coerce);                                              \
+            if (_co == HOWDAH_COERCE_ABORT) {                                \
+                return; /* PHP's conversion failed: the call does not run */ \
+            }                                                                \
+            if (_co == HOWDAH_COERCE_STR) {                                  \
+                HOWDAH_ARG1_STR(arg, arglen, ok);                           \
+            }                                                                \
+        }                                                                    \
         if (ok && howdah_g_decide) {                                         \
             int d = howdah_g_decide((sinkid), (phpname), sizeof(phpname) - 1, \
                                     arg, arglen);                            \
@@ -169,7 +194,192 @@ HOWDAH_DEFINE_SINK(exec, "exec", HOWDAH_SINK_COMMAND_EXEC)
 HOWDAH_DEFINE_SINK(shell_exec, "shell_exec", HOWDAH_SINK_COMMAND_EXEC)
 HOWDAH_DEFINE_SINK(passthru, "passthru", HOWDAH_SINK_COMMAND_EXEC)
 HOWDAH_DEFINE_SINK(popen, "popen", HOWDAH_SINK_COMMAND_EXEC)
-HOWDAH_DEFINE_SINK(proc_open, "proc_open", HOWDAH_SINK_COMMAND_EXEC)
+
+/* ---- proc_open ------------------------------------------------------------
+ * The string form is a sink like the others. Two things are its own:
+ *
+ *  - PHP 7.4 alone does not parse the command as a string parameter: it takes
+ *    any zval and runs convert_to_string() on it (no strict_types check, and a
+ *    resource becomes "Resource id #N"). The coercion below mirrors that.
+ *  - PHP 7.4+ accepts an ARRAY: argv, run directly with no shell. PHP turns
+ *    each element into a string (zval_get_string / zval_try_get_string) on a
+ *    temporary, so the guard cannot wait for PHP's result. It converts the
+ *    non-string elements itself, once, with the same routine, into the
+ *    CALLEE's copy of the array (separated first, so the caller's array is
+ *    never written); PHP then finds strings and converts nothing. The values
+ *    it replaced are kept alive until the call returns, so a destructor runs
+ *    no earlier than it would have.
+ *
+ * At most HOWDAH_ARGV_MAX_ELEMS elements and HOWDAH_ARGV_MAX_BYTES bytes are
+ * looked at; an element is read up to its first NUL (PHP refuses a command
+ * element that contains one). Past either bound the command is marked
+ * truncated and the core fails closed on it (see sinks::argv_allowed). */
+static howdah_zif howdah_orig_proc_open;
+
+#if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000
+static int howdah_proc_open_coerce74(zend_execute_data *execute_data) {
+    zval *a;
+    if (ZEND_NUM_ARGS() < 1) {
+        return HOWDAH_COERCE_NONE;
+    }
+    a = ZEND_CALL_ARG(execute_data, 1);
+    switch (Z_TYPE_P(a)) {
+        case IS_STRING:
+            return HOWDAH_COERCE_STR;
+        case IS_FALSE:
+        case IS_TRUE:
+        case IS_LONG:
+        case IS_DOUBLE:
+        case IS_OBJECT:
+        case IS_RESOURCE:
+            return try_convert_to_string(a) ? HOWDAH_COERCE_STR : HOWDAH_COERCE_ABORT;
+        default: /* undef, null (PHP runs a blank command), reference */
+            return HOWDAH_COERCE_NONE;
+    }
+}
+# define HOWDAH_PROC_OPEN_COERCE howdah_proc_open_coerce74(execute_data)
+#else
+# define HOWDAH_PROC_OPEN_COERCE HOWDAH_COERCE(1)
+#endif
+
+#if PHP_VERSION_ID >= 70400
+static char howdah_g_argv_buf[HOWDAH_ARGV_MAX_BYTES];
+
+static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
+    zval *a = ZEND_CALL_ARG(execute_data, 1);
+    zval held[HOWDAH_ARGV_MAX_ELEMS];
+    zval *v;
+    uint32_t nheld = 0, seen = 0, i;
+    size_t len = 1, argv0_len = 0;
+    int need = 0, odd = 0, failed = 0, truncated = 0, block = 0;
+
+    if ((!howdah_g_decide && !howdah_g_behavior_armed)
+        || zend_hash_num_elements(Z_ARRVAL_P(a)) == 0) {
+        /* Disarmed, or an empty array (PHP refuses it): nothing to judge. */
+        howdah_orig_proc_open(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+    /* Pass 1, read only: is there anything to convert in the part we look at? */
+    ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(a), v) {
+        if (seen++ >= HOWDAH_ARGV_MAX_ELEMS) {
+            break;
+        }
+        if (Z_TYPE_P(v) == IS_INDIRECT) {
+            odd = 1; /* a symbol table, not a list: leave it to PHP */
+            break;
+        }
+        ZVAL_DEREF(v);
+        if (Z_TYPE_P(v) != IS_STRING) {
+            need = 1;
+        }
+    } ZEND_HASH_FOREACH_END();
+    if (odd) {
+        howdah_orig_proc_open(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+    if (need) {
+        /* Pass 2: PHP's conversion, once, into the callee's own array. */
+        SEPARATE_ARRAY(a);
+        seen = 0;
+        ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(a), v) {
+            zval *d = v;
+            zend_string *s;
+            if (seen++ >= HOWDAH_ARGV_MAX_ELEMS) {
+                break;
+            }
+            ZVAL_DEREF(d);
+            if (Z_TYPE_P(d) == IS_STRING) {
+                continue;
+            }
+            s = zval_try_get_string(d);
+            if (!s) {
+                failed = 1; /* exception pending: PHP would not spawn either */
+                break;
+            }
+            ZVAL_COPY_VALUE(&held[nheld], v);
+            nheld++;
+            ZVAL_STR(v, s);
+        } ZEND_HASH_FOREACH_END();
+    }
+    if (!failed) {
+        /* Pack: flag byte, then each element + NUL. Strings only from here. */
+        seen = 0;
+        ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(a), v) {
+            size_t l, room;
+            if (seen >= HOWDAH_ARGV_MAX_ELEMS) {
+                truncated = 1;
+                break;
+            }
+            ZVAL_DEREF(v);
+            if (Z_TYPE_P(v) != IS_STRING) {
+                truncated = 1; /* cannot happen after pass 2; never read it */
+                break;
+            }
+            l = strnlen(Z_STRVAL_P(v), Z_STRLEN_P(v));
+            room = HOWDAH_ARGV_MAX_BYTES - len - 1;
+            if (l > room) {
+                /* Over the byte bound: keep the head of this element, so a
+                 * `prefix *` allow pattern still sees where the command
+                 * starts, and stop. */
+                truncated = 1;
+                l = room;
+                if (l == 0 && seen > 0) {
+                    break;
+                }
+            }
+            memcpy(howdah_g_argv_buf + len, Z_STRVAL_P(v), l);
+            len += l;
+            howdah_g_argv_buf[len++] = '\0';
+            if (seen == 0) {
+                argv0_len = l;
+            }
+            seen++;
+            if (truncated) {
+                break;
+            }
+        } ZEND_HASH_FOREACH_END();
+        howdah_g_argv_buf[0] = truncated ? HOWDAH_ARGV_FLAG_TRUNCATED : 0;
+        if (seen > 0) {
+            if (howdah_g_decide
+                && howdah_g_decide(HOWDAH_SINK_COMMAND_ARGV, "proc_open", sizeof("proc_open") - 1,
+                                   howdah_g_argv_buf, len) == HOWDAH_ACTION_BLOCK) {
+                block = 1;
+            }
+            /* Layer-4 expected-binaries facet: the program is argv[0]. */
+            if (!block && howdah_g_behavior_armed
+                && (howdah_g_behavior_binary_argv0 || howdah_g_behavior_binary)
+                && howdah_g_behavior_armed(NULL, HOWDAH_BEHAVIOR_BINARY)) {
+                howdah_behavior_binary_t cb = howdah_g_behavior_binary_argv0
+                    ? howdah_g_behavior_binary_argv0 : howdah_g_behavior_binary;
+                const char *org = howdah_current_script();
+                if (cb(NULL, org, org ? strlen(org) : 0, howdah_g_argv_buf + 1, argv0_len)
+                    == HOWDAH_ACTION_BLOCK) {
+                    block = 1;
+                }
+            }
+        }
+        if (block) {
+            RETVAL_FALSE; /* neutralize: do not call the original */
+        } else {
+            howdah_orig_proc_open(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        }
+    }
+    for (i = 0; i < nheld; i++) {
+        zval_ptr_dtor(&held[i]);
+    }
+}
+# define HOWDAH_PROC_OPEN_PRE                                                  \
+    if (ZEND_NUM_ARGS() >= 1                                                   \
+        && Z_TYPE_P(ZEND_CALL_ARG(execute_data, 1)) == IS_ARRAY) {             \
+        howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAM_PASSTHRU);          \
+        return;                                                                \
+    }
+#else
+# define HOWDAH_PROC_OPEN_PRE (void)0
+#endif
+
+HOWDAH_DEFINE_SINK_EX(proc_open, "proc_open", HOWDAH_SINK_COMMAND_EXEC,
+                      HOWDAH_PROC_OPEN_PRE, HOWDAH_PROC_OPEN_COERCE)
 HOWDAH_DEFINE_SINK(unserialize, "unserialize", HOWDAH_SINK_UNSERIALIZE)
 
 /* Look up `phpname` in the function table and swap its handler, saving the
@@ -203,8 +413,24 @@ HOWDAH_DEFINE_SINK(unserialize, "unserialize", HOWDAH_SINK_UNSERIALIZE)
  * op1 is the filename (include/require) or the code (eval). Read it as a string,
  * classify via extended_value, and ask the glue. On BLOCK, skip the opcode: set
  * its result NULL (if used) and advance the instruction pointer, so the
- * include/eval never runs and the VM continues. Fail-open (DISPATCH) on anything
- * unexpected — a non-string op1, no callback, or a non-block decision. */
+ * include/eval never runs and the VM continues.
+ *
+ * A NON-STRING operand (`include $obj`, `eval($n)`) is not judged here. The VM
+ * converts it on a temporary inside its own handler, so reading it here would
+ * mean converting it a second time (__toString twice), and there is no slot to
+ * write a coerced copy into: a CV operand is the script's own variable. The
+ * handler instead marks the opcode as PENDING and dispatches; the VM converts
+ * the operand once and hands the resulting string to zend_compile_string /
+ * zend_compile_file, where the compile hooks below (installed beside this
+ * handler for exactly this) judge it. See howdah_ie_compile_judges. A
+ * REFERENCE to a string (`global $p; include $p;`) is a string: it is read
+ * through and judged here. */
+static const zend_execute_data *howdah_g_ie_pending_ex = NULL;
+static const zend_op *howdah_g_ie_pending_op = NULL;
+/* What howdah_install_include_eval_hook installed: 0 none, 1 this opcode
+ * handler (compile hooks act on pending operands only), 2 the compile hooks. */
+static int howdah_g_ie_mech = 0;
+
 static zval *howdah_op1_zval(zend_execute_data *execute_data) {
     const zend_op *opline = EX(opline);
     switch (opline->op1_type) {
@@ -233,9 +459,22 @@ static int howdah_include_or_eval(zend_execute_data *execute_data) {
     if (!howdah_g_decide && !howdah_g_behavior_armed) {
         return ZEND_USER_OPCODE_DISPATCH;
     }
+    /* This frame is starting a new include/eval: an older mark on it is stale
+     * (its include never reached the compiler: a missing file, an _once repeat,
+     * a warm-opcache hit). */
+    if (howdah_g_ie_pending_ex == execute_data) {
+        howdah_g_ie_pending_ex = NULL;
+    }
     v = howdah_op1_zval(execute_data);
-    if (!v || Z_TYPE_P(v) != IS_STRING) {
-        return ZEND_USER_OPCODE_DISPATCH; /* non-string operand: fail open */
+    if (!v) {
+        return ZEND_USER_OPCODE_DISPATCH;
+    }
+    ZVAL_DEREF(v);
+    if (Z_TYPE_P(v) != IS_STRING) {
+        /* Judged at compile time, on the string the VM produces. */
+        howdah_g_ie_pending_ex = execute_data;
+        howdah_g_ie_pending_op = opline;
+        return ZEND_USER_OPCODE_DISPATCH;
     }
     if (howdah_g_decide) {
         int sink = is_eval ? HOWDAH_SINK_EVAL : HOWDAH_SINK_INCLUDE;
@@ -332,6 +571,29 @@ typedef zend_op_array *(*howdah_compile_string_t)(zval *src, char *filename HOWD
 static howdah_compile_file_t howdah_orig_compile_file = NULL;
 static howdah_compile_string_t howdah_orig_compile_string = NULL;
 
+/* 1 iff the compile hooks must judge the include/eval being compiled now.
+ * With the compile mechanism (and always on 5.x) that is every one. Beside the
+ * opcode handler it is only the opcode the handler marked pending because its
+ * operand was not a string yet: the same frame, still on the same opline. The
+ * mark is consumed. A nested include/eval run from __toString executes in
+ * another frame and neither matches nor clears it. */
+#if PHP_VERSION_ID >= 70000
+static int howdah_ie_compile_judges(void) {
+    const zend_execute_data *ex;
+    if (howdah_g_ie_mech != 1) {
+        return 1;
+    }
+    ex = EG(current_execute_data);
+    if (ex && ex == howdah_g_ie_pending_ex && ex->opline == howdah_g_ie_pending_op) {
+        howdah_g_ie_pending_ex = NULL;
+        return 1;
+    }
+    return 0;
+}
+#else
+# define howdah_ie_compile_judges() 1
+#endif
+
 #define HOWDAH_EVAL_DESC_SUFFIX " : eval()'d code"
 
 static zend_op_array *howdah_compile_file(zend_file_handle *fh, int type HOWDAH_TSRMLS_DC) {
@@ -350,7 +612,7 @@ static zend_op_array *howdah_compile_file(zend_file_handle *fh, int type HOWDAH_
     if (EG(current_execute_data) != NULL
         && (type == ZEND_INCLUDE || type == ZEND_REQUIRE
             || type == ZEND_INCLUDE_ONCE || type == ZEND_REQUIRE_ONCE)
-        && name) {
+        && name && howdah_ie_compile_judges()) {
         size_t len = HOWDAH_FH_LEN(fh);
         if (howdah_g_decide) {
             int d = howdah_g_decide(HOWDAH_SINK_INCLUDE, "include", 7, name, len);
@@ -382,7 +644,7 @@ static int howdah_is_eval_desc(const char *filename) {
 #if PHP_VERSION_ID >= 80200
 static zend_op_array *howdah_compile_string(zend_string *src, const char *filename,
                                             zend_compile_position position) {
-    if (howdah_g_decide && src && howdah_is_eval_desc(filename)
+    if (howdah_g_decide && src && howdah_is_eval_desc(filename) && howdah_ie_compile_judges()
         && howdah_g_decide(HOWDAH_SINK_EVAL, "eval", 4, ZSTR_VAL(src), ZSTR_LEN(src))
            == HOWDAH_ACTION_BLOCK) {
         return NULL;
@@ -391,7 +653,7 @@ static zend_op_array *howdah_compile_string(zend_string *src, const char *filena
 }
 #elif PHP_VERSION_ID >= 80000
 static zend_op_array *howdah_compile_string(zend_string *src, const char *filename) {
-    if (howdah_g_decide && src && howdah_is_eval_desc(filename)
+    if (howdah_g_decide && src && howdah_is_eval_desc(filename) && howdah_ie_compile_judges()
         && howdah_g_decide(HOWDAH_SINK_EVAL, "eval", 4, ZSTR_VAL(src), ZSTR_LEN(src))
            == HOWDAH_ACTION_BLOCK) {
         return NULL;
@@ -400,7 +662,10 @@ static zend_op_array *howdah_compile_string(zend_string *src, const char *filena
 }
 #else
 static zend_op_array *howdah_compile_string(zval *src, char *filename HOWDAH_TSRMLS_DC) {
+    /* The engine converted the eval operand before calling here, so a
+     * non-string `src` does not occur; the type test only guards the read. */
     if (howdah_g_decide && src && Z_TYPE_P(src) == IS_STRING && howdah_is_eval_desc(filename)
+        && howdah_ie_compile_judges()
         && howdah_g_decide(HOWDAH_SINK_EVAL, "eval", 4, Z_STRVAL_P(src), Z_STRLEN_P(src))
            == HOWDAH_ACTION_BLOCK) {
         return NULL;
@@ -442,9 +707,23 @@ int howdah_install_include_eval_hook(int mechanism) {
 #if PHP_VERSION_ID >= 70000
     if (mechanism == 1) {
         zend_set_user_opcode_handler(ZEND_INCLUDE_OR_EVAL, howdah_include_or_eval);
+        /* The compile hooks ride along, inert except for an operand the
+         * handler could not read as a string (howdah_ie_compile_judges). PHP
+         * has already turned the JIT off for the opcode handler, so they cost
+         * nothing there. */
+        if (!howdah_orig_compile_file) {
+            howdah_orig_compile_file = zend_compile_file;
+            zend_compile_file = howdah_compile_file;
+        }
+        if (!howdah_orig_compile_string) {
+            howdah_orig_compile_string = zend_compile_string;
+            zend_compile_string = howdah_compile_string;
+        }
+        howdah_g_ie_mech = 1;
         installed = 1;
         return installed;
     }
+    howdah_g_ie_mech = 2;
 #endif
     /* Guard against double-install so we never chain to ourselves. */
     if (!howdah_orig_compile_file) {

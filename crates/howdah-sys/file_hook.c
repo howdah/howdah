@@ -32,6 +32,7 @@
 #include <stddef.h>
 
 #include "howdah_sink.h"
+#include "howdah_arg.h"
 
 /* The file-op decision callback (ext glue file_filter::decide). NULL => the
  * firewall is disarmed and every trampoline chains unguarded (fail-open). */
@@ -90,6 +91,16 @@ int howdah_file_firewall_check(const char *name, size_t name_len,
         size_t arglen = 0;                                                    \
         int ok = 0;                                                           \
         HOWDAH_FILE_ARG1(arg, arglen, ok);                                    \
+        if (!ok && howdah_g_file_decide) {                                    \
+            /* A non-string path: let PHP coerce it once (howdah_arg.h). */    \
+            int _co = HOWDAH_COERCE(1);                                       \
+            if (_co == HOWDAH_COERCE_ABORT) {                                 \
+                return;                                                       \
+            }                                                                 \
+            if (_co == HOWDAH_COERCE_STR) {                                   \
+                HOWDAH_FILE_ARG1(arg, arglen, ok);                            \
+            }                                                                 \
+        }                                                                     \
         if (ok                                                                \
             && howdah_file_firewall_check((phpname), sizeof(phpname) - 1, arg, \
                                           arglen, (op))) {                     \

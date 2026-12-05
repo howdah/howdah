@@ -322,10 +322,21 @@ pub fn binary_hit(
     program: &str,
     cfg: &BehaviorConfig,
 ) -> Option<BehaviorHit> {
+    binary_token_hit(caller_realpath, program.split_whitespace().next().unwrap_or(""), cfg)
+}
+
+/// [`binary_hit`] for a `proc_open` array command (PHP 7.4+): `argv0` is the
+/// program PHP runs directly, so it is the token as it stands. No shell will
+/// split it, and neither does this: `/opt/my tools/convert` is one program
+/// whose basename is `convert`.
+pub fn binary_hit_argv0(caller_realpath: &str, argv0: &str, cfg: &BehaviorConfig) -> Option<BehaviorHit> {
+    binary_token_hit(caller_realpath, argv0, cfg)
+}
+
+fn binary_token_hit(caller_realpath: &str, token: &str, cfg: &BehaviorConfig) -> Option<BehaviorHit> {
     if !facet_active(caller_realpath, &cfg.allow_exec_binaries, cfg) {
         return None;
     }
-    let token = program.split_whitespace().next().unwrap_or("");
     let base = basename(token);
     let allowed = cfg
         .allow_exec_binaries
@@ -565,6 +576,24 @@ mod tests {
         .unwrap();
         assert_eq!(h.detail, "php");
         assert!(!h.detail.contains("cron-token-ABC"));
+    }
+
+    #[test]
+    fn binary_argv0_is_taken_whole() {
+        let mut c = cfg();
+        c.allow_exec_binaries = v(&["convert", "/usr/bin/gs"]);
+        let caller = "/var/www/app/i.php";
+        assert!(binary_hit_argv0(caller, "convert", &c).is_none());
+        assert!(binary_hit_argv0(caller, "/usr/bin/gs", &c).is_none());
+        // A directory with a space: one program, matched by its basename.
+        assert!(binary_hit_argv0(caller, "/opt/my tools/convert", &c).is_none());
+        // The shell-string reading would stop at the space and see "convert".
+        let h = binary_hit_argv0(caller, "convert evil", &c).unwrap();
+        assert_eq!(h.rule, RuleId::UnexpectedBinary);
+        assert_eq!(h.detail, "convert evil");
+        assert_eq!(binary_hit_argv0(caller, "/usr/bin/xmrig", &c).unwrap().detail, "xmrig");
+        assert!(binary_hit_argv0(caller, "", &c).is_some(), "an empty program is not allow-listed");
+        assert!(binary_hit_argv0(caller, "xmrig", &cfg()).is_none(), "facet inactive");
     }
 
     #[test]

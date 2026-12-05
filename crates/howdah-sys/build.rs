@@ -41,6 +41,7 @@ fn main() {
     println!("cargo:rerun-if-changed=oom_hook.c");
     println!("cargo:rerun-if-changed=read_post_hook.c");
     println!("cargo:rerun-if-changed=howdah_sink.h");
+    println!("cargo:rerun-if-changed=howdah_arg.h");
     let mut shim = cc::Build::new();
     shim.file("shim.c")
         .file("sink_hook.c")

@@ -156,6 +156,12 @@ extern "C" {
         swap: ::std::ffi::c_int,
     );
 
+    /// Set the Layer-4 binary callback used for a `proc_open` ARRAY command
+    /// (PHP 7.4+): same shape as the binary callback, but `prog` is `argv[0]`
+    /// taken whole. Defined in `sink_hook.c`; call beside
+    /// `howdah_install_behavior_hooks`. Inert before PHP 7.4.
+    pub fn howdah_set_behavior_binary_argv0(cb: HowdahBehaviorBinary);
+
     /// Deferred refusal (see `refuse_hook.c`): swap `zend_compile_file` for
     /// the rest of this request so the main script (and auto_prepend/append)
     /// compile to NULL and never run. No longjmp. Idempotent per request.

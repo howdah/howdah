@@ -71,7 +71,11 @@ HOWDAH_ARG_UNUSED static int howdah_arg_coerce(zend_execute_data *execute_data, 
     if (ZEND_ARG_USES_STRICT_TYPES()) {
         return HOWDAH_COERCE_NONE;
     }
-#if PHP_VERSION_ID >= 80100
+#if PHP_VERSION_ID >= 80600
+    /* 8.6 returns the string (NULL on failure) instead of filling *dest. */
+    s = zend_parse_arg_str_weak(a, n);
+    if (s) {
+#elif PHP_VERSION_ID >= 80100
     if (zend_parse_arg_str_weak(a, &s, n)) {
 #else
     if (zend_parse_arg_str_weak(a, &s)) {

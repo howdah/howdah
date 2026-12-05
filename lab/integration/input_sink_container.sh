@@ -18,7 +18,9 @@
 #     word in a command, a template name in an include path, var_export into
 #     eval, a fixed command beside unrelated request values, and the benign
 #     request corpora replayed against an app that uses every sink
-#   - documented limits stay limits: a transformed value and php://input
+#   - a documented limit stays a limit: a transformed value. The raw body read
+#     from php://input was a limit in 1.8 and is a source now (the rest of that
+#     work is in correlation_sources_container.sh)
 #   - a value handed to a sink inside a Stringable object is seen like a string
 #   - proc_open's array form (PHP 7.4+): a value that IS the program is an
 #     event, a value that is a later argument is not (no shell reads it), and a
@@ -234,8 +236,8 @@ grep -q 'ISC_MARKER_B64' "$WORK/r.txt" || fail "16: decoded command did not run"
 quiet "16 limit: a base64-decoded value is not the value that arrived"
 
 req -H 'Content-Type: text/plain' --data-binary 'echo ISC_MARKER_RAWBODY' "$U?t=rawbody"
-grep -q 'ISC_MARKER_RAWBODY' "$WORK/r.txt" || fail "17: raw-body command did not run"
-quiet "17 limit: php://input is not a GET/POST/cookie value"
+
+hit "17 the raw body read from php://input (a limit in 1.8)" 'body value reached system verbatim (whole argument)' 'ISC_MARKER_RAWBODY'
 
 req --data-urlencode 'c=uptime' "$U?t=sys_post"
 quiet "18 limit: a value under min_value_bytes (8) is not remembered"

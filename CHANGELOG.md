@@ -5,8 +5,56 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `input_reaches_sink` sees more of the request. New sources, named in the
+  event's `reason`: `json` (each string value of a JSON request body, decoded
+  as `json_decode` decodes it, at any nesting depth; a body is read as JSON by
+  its `Content-Type` or when it starts with `{` or `[`), `body` (the raw body
+  as one value, for `system(file_get_contents('php://input'))`), and `header`
+  (request header values, as `$_SERVER['HTTP_*']`). A POST body is known
+  before the script runs; a PUT or PATCH body from the moment the script reads
+  `php://input`. `[sinks.input_correlation] body = false` and `headers = false`
+  turn them off.
+- `input_reaches_sink` has two more targets. `unserialize`: a request value
+  that holds a serialized object and is the whole argument (scalars and arrays
+  are not events; the `unserialize` sink and its allowlist are unchanged, and
+  this works with that sink off). Outbound calls, opt-in with
+  `outbound_url = true`: a request value that is the
+  whole URL, or exactly the host, of a `file_get_contents`, `fopen`,
+  `get_headers`, `fsockopen`, `pfsockopen`, `stream_socket_client` or
+  `curl_exec` call. The outbound case is logged and never refused, even with
+  `mode = "block"`; an application that fetches URLs it is given logs on every
+  use, which is why it is off by default. Switches: `unserialize` (default
+  `true`), `outbound_url` (default `false`). No new rule id: the
+  catalog stays at 52.
+- Layer 2 scans the string values of JSON request bodies for the three content
+  classes, under the existing `[inspect]` switches, modes and limits. Log-only
+  by default like the rest of Layer 2. The reason is `<class> pattern in json
+  body value`; no key is logged. At most the first 256 KiB of a body are read.
+  Request headers are not scanned. The scan costs what Layer 2 costs for any
+  value (about 20 microseconds per KB of strings: a 4 KB JSON request measured
+  about 85 microseconds slower at p50 than on 1.8.0, which did not read the
+  body); `[inspect] json = false` turns it off for JSON bodies only.
+
+### Changed
+
+- The `input_reaches_sink` table no longer keeps "the first 64 values", which
+  a request could pad past with 64 junk parameters. It holds 128 values, 16 of
+  them reserved for each source (get, post, cookie, json, header), and when a
+  request carries more it keeps a random sample chosen with a key the client
+  cannot know, drawn anew per request. Padding one source now lowers the
+  chance that a value is remembered (to about 6% at worst for GET or POST)
+  instead of making the miss certain, and cannot displace another source.
+  Memory per worker for this rule goes from about 10 KiB to about 20 KiB, plus
+  16 KiB in workers that have read a JSON body.
+
 ### Fixed
 
+- A request body the script never read (a PUT, for example) is drained by PHP
+  after the request has ended. Howdah's body hook treated those bytes as the
+  start of a new request, which left request state behind for the next
+  request on the same worker. They are now recognised and ignored.
 - Sink guards no longer skip an argument that is not already a string. Until
   now a guarded call was inspected only when its argument was a plain string:
   `system(new Wrapper($cmd))`, `exec(7)` or `unlink($stringable)` ran

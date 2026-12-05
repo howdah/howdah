@@ -1,0 +1,1 @@
+{"job":{"name":"nightly","cmd":"echo MARKER_12345"},"args":["plain",{"deep":[[["value"]]]}],"n":42,"ok":true}

@@ -1,0 +1,25 @@
+{
+  "id": "ord_2026_000184",
+  "status": "pending",
+  "customer": {
+    "name": "Marijke van den Berg",
+    "email": "marijke@example.test",
+    "phone": "+31 20 555 0142",
+    "address": {
+      "street": "Prinsengracht 263",
+      "city": "Amsterdam",
+      "postal": "1016 GV",
+      "country": "NL",
+      "geo": { "lat": 52.3752, "lng": 4.884, "source": { "provider": "manual", "confidence": "high" } }
+    }
+  },
+  "items": [
+    { "sku": "garden-chair-oak", "title": "Garden chair, oak (set of 2)", "qty": 1, "price": "149.00" },
+    { "sku": "table-cloth-180", "title": "Table cloth 180 x 140 cm; yellow & white", "qty": 2, "price": "24.50" },
+    { "sku": "pencil-box-12", "title": "Pencils (12) - HB/2B", "qty": 3, "price": "6.95" }
+  ],
+  "delivery": { "window": "2026-12-12T08:00:00+01:00/2026-12-12T12:00:00+01:00", "note": "Ring twice; the bell on the left is broken. Leave with the neighbour (no. 265) if nobody answers." },
+  "payment": { "method": "ideal", "reference": "RF18 5390 0754 7034", "return_url": "https://shop.example.test/checkout/return?order=ord_2026_000184&lang=nl" },
+  "tags": ["weekend-delivery", "gift-wrap", "returning-customer"],
+  "meta": { "client": "storefront-web/4.12.0 (build 8831)", "locale": "nl-NL", "ab": { "checkout": "variant-b", "search": "control" } }
+}

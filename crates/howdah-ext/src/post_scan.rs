@@ -23,6 +23,52 @@ use crate::module;
 
 /// Armed-this-request latch (NTS: process-global, reset per request).
 static mut ARMED: bool = false;
+/// The core asked for this request's body bytes (`howdah_body_begin`): the
+/// input-to-sink correlation's `body`/`json` sources and Layer 2's scan of
+/// JSON string values. Never set for a multipart body.
+static mut BODY_WANTED: bool = false;
+/// Set by `post_deactivate`, cleared at RINIT and by the first body read of a
+/// new request. While it is set, a read may be PHP draining the FINISHED
+/// request's unread body (`sapi_deactivate` runs after every module's
+/// post-deactivate): see [`late_drain`].
+static mut DEACTIVATED: bool = false;
+
+/// The request is over as far as Howdah is concerned (`post_deactivate`).
+///
+/// # Safety
+/// Single-threaded (NTS) request teardown.
+pub(crate) unsafe fn request_deactivated() {
+    DEACTIVATED = true;
+}
+
+/// A new request's modules are active (RINIT): reads from here on are its own.
+///
+/// # Safety
+/// Single-threaded (NTS) request startup.
+pub(crate) unsafe fn request_activated() {
+    DEACTIVATED = false;
+}
+
+/// True when this body read belongs to a request that has already been torn
+/// down. PHP drains an unread body in `sapi_deactivate`, after our
+/// post-deactivate has wiped the request state; those bytes must not open a
+/// new core request or be remembered (they would outlive their request and be
+/// attributed to the next one). A new request's first read can also arrive
+/// before RINIT (PHP reads a POST body during `sapi_activate`), so the latch
+/// alone cannot tell the two apart: PHP's own phase flags do. The drain sees
+/// "modules activated, not starting up"; an early read of a new request sees
+/// "starting up" (and modules not yet activated). Requiring both for a drain
+/// means a wrong guess can only ever scan too much, never too little.
+unsafe fn late_drain() -> bool {
+    if !DEACTIVATED {
+        return false;
+    }
+    if sys::howdah_request_phase() == 1 {
+        return true;
+    }
+    DEACTIVATED = false;
+    false
+}
 
 /// Reset the per-request scanner state. Called from `module::clear_request_state`.
 ///
@@ -30,6 +76,7 @@ static mut ARMED: bool = false;
 /// Single-threaded (NTS) request teardown.
 pub(crate) unsafe fn reset() {
     ARMED = false;
+    BODY_WANTED = false;
     sys::howdah_read_post_reset();
 }
 
@@ -41,7 +88,7 @@ pub(crate) unsafe fn reset() {
 /// `buf` is NULL or valid for `len` bytes for the duration of the call.
 pub(crate) unsafe extern "C" fn decide(buf: *const c_char, len: usize) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        if module::CTX.is_null() {
+        if module::CTX.is_null() || late_drain() {
             return 0;
         }
         if !ARMED {
@@ -68,6 +115,20 @@ pub(crate) unsafe extern "C" fn decide(buf: *const c_char, len: usize) -> c_int 
                 sys::howdah_post_max_size(),
                 sys::howdah_memory_limit(),
             );
+            // Input-to-sink correlation and Layer 2 want the bytes of a body
+            // that is not multipart (multipart fields already arrive through
+            // the input filter; file contents are not request values): the
+            // raw body as one value, and the string values of a JSON body.
+            // The core decides from the Content-Type and the first bytes.
+            BODY_WANTED = !multipart && core::howdah_body_begin(module::CTX, ct, ct_len) != 0;
+        }
+        if BODY_WANTED && core::howdah_body_feed(module::CTX, buf, len) == core::HOWDAH_BLOCK {
+            // An armed Layer 2 class matched a JSON string value. Like every
+            // Layer 2 block this is latched, not enforced here: the body keeps
+            // flowing (truncating it would change what the script reads) and
+            // the refusal is delivered at RINIT when PHP read the body before
+            // the script (a POST), else at request end.
+            crate::input_filter::INPUT_BLOCKED = true;
         }
         i32::from(core::howdah_scan_post(module::CTX, buf, len) == core::HOWDAH_BLOCK)
     }))

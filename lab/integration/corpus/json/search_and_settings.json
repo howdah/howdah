@@ -1,0 +1,12 @@
+[
+  { "op": "search", "query": "select a plan or update billing address", "filters": { "category": "help & support", "updated": ">= 2026-01-01", "lang": ["en", "nl", "de"] }, "sort": "-relevance", "page": { "size": 25, "cursor": "eyJvZmZzZXQiOjUwLCJzb3J0IjoiLXJlbGV2YW5jZSJ9" } },
+  { "op": "settings.update", "path": "notifications/email/weekly-digest", "value": true },
+  { "op": "settings.update", "path": "profile/bio", "value": "I'm a gardener & part-time carpenter; ask me about oak, pine or \"reclaimed\" wood. O'Brien's workshop, est. 1998." },
+  { "op": "settings.update", "path": "profile/links", "value": ["https://example.test/~obrien", "https://photos.example.test/albums/2026/workshop?sort=date&order=desc", "mailto:obrien@example.test"] },
+  { "op": "settings.update", "path": "editor/snippets", "value": { "greeting": "Dear {{ customer.name }},\n\nThank you for your order #{{ order.id }}.", "signature": "-- \nKind regards,\nThe team", "shortcut": "Ctrl+Shift+P; then type `fmt`" } },
+  { "op": "import.avatar", "from": "https://images.example.test/u/obrien/avatar-512.png" },
+  { "op": "note", "text": "Reminder: cat food, 2 x 400 g; then ping Sam about the invoice, and curl up with the new book. 100% done by Friday (hopefully) -- or Monday." },
+  { "op": "path", "text": "Docs live in /srv/docs/handbook and the old ones in ./archive; nothing is in /etc." },
+  { "op": "math", "text": "if a < b && b < c then a < c; 5 > 3 | 2; f(x) = x^2 + $y" },
+  { "op": "unicode", "text": "Grüße aus Köln 🌻; café \"Zur Mühle\"" }
+]

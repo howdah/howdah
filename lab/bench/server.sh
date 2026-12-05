@@ -133,7 +133,7 @@ EOF
     case "$CONF" in
       noext|l1) _want="0 0 0" ;;
       l12)      _want="1 0 0" ;;
-      l123)     _want="1 1 1" ;;
+      l123|l123_nocorr) _want="1 1 1" ;;
       default)  _want="1 1 0" ;;   # shipped defaults: phar is off
       *)        _want="? ? ?" ;;
     esac

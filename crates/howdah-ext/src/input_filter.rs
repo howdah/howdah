@@ -169,8 +169,10 @@ unsafe fn process(arg: c_int, var: VarPtr, val: *mut *mut c_char, val_len: ValLe
 /// Map a filter `arg` + variable name to the Layer-2 scan source (a
 /// `HOWDAH_SRC_*` code), or `None` when the value is not scanned. POST includes
 /// multipart fields (the multipart skip is Layer 1's count path only). For
-/// `PARSE_SERVER` only the request path (`REQUEST_URI`, `PATH_INFO`) is scanned;
-/// `HTTP_*` headers and every other `$_SERVER` key are not.
+/// `PARSE_SERVER` only the request path (`REQUEST_URI`, `PATH_INFO`) is scanned.
+/// `HTTP_*` request headers are handed over as `HOWDAH_SRC_HEADER`, which the
+/// core remembers for input-to-sink correlation and never scans; every other
+/// `$_SERVER` key is skipped.
 fn source_for(arg: c_int, name: &[u8]) -> Option<i32> {
     if arg == sys::PARSE_GET as c_int {
         Some(core::HOWDAH_SRC_GET)
@@ -181,6 +183,8 @@ fn source_for(arg: c_int, name: &[u8]) -> Option<i32> {
     } else if arg == sys::PARSE_SERVER as c_int && (name == b"REQUEST_URI" || name == b"PATH_INFO")
     {
         Some(core::HOWDAH_SRC_PATH)
+    } else if arg == sys::PARSE_SERVER as c_int && name.starts_with(b"HTTP_") {
+        Some(core::HOWDAH_SRC_HEADER)
     } else {
         None
     }
@@ -314,9 +318,18 @@ mod tests {
     fn server_path_names_only() {
         assert_eq!(source_for(SERVER, b"REQUEST_URI"), Some(core::HOWDAH_SRC_PATH));
         assert_eq!(source_for(SERVER, b"PATH_INFO"), Some(core::HOWDAH_SRC_PATH));
-        assert_eq!(source_for(SERVER, b"HTTP_HOST"), None);
         assert_eq!(source_for(SERVER, b"SCRIPT_NAME"), None);
+        assert_eq!(source_for(SERVER, b"HTTP"), None);
+        assert_eq!(source_for(SERVER, b"CONTENT_TYPE"), None);
         assert_eq!(source_for(SERVER, b"REQUEST_URI2"), None);
+    }
+
+    #[test]
+    fn request_headers_are_correlation_only() {
+        assert_eq!(source_for(SERVER, b"HTTP_HOST"), Some(core::HOWDAH_SRC_HEADER));
+        assert_eq!(source_for(SERVER, b"HTTP_USER_AGENT"), Some(core::HOWDAH_SRC_HEADER));
+        // Only `$_SERVER` carries headers: a GET variable named HTTP_X is a GET value.
+        assert_eq!(source_for(GET, b"HTTP_X"), Some(core::HOWDAH_SRC_GET));
     }
 
     #[test]

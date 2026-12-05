@@ -166,6 +166,22 @@ A `block` is `action: "block"` and the call returns false (for `rebind` on a
 stream or curl response: after the connect, see `docs/config.md`); `detect` is
 `action: "log"`.
 
+The `input_reaches_sink` rule (Layer 3, log-only by default) writes
+`<source> value reached <function> verbatim (<match>)`. `<source>` is where the
+value arrived: `get`, `post`, `cookie`, `json` (a string value of a JSON
+request body), `body` (the raw request body as a whole) or `header` (a request
+header value). `<match>` is `whole argument`, `start of argument` or `inside
+argument` for the command, code and include functions; `whole argument,
+serialized object` for `unserialize`; `whole URL` or `URL host` for an outbound
+call (`file_get_contents`, `fopen`, `get_headers`, `fsockopen`, `pfsockopen`,
+`stream_socket_client`, `curl_exec`), which is always `action: "log"`. The
+line never carries the value, a variable, key or header name, the sink
+argument, a URL or a host.
+
+A Layer 2 line names where the pattern was found: `<class> pattern in get
+variable '<name>'` (likewise `post`, `cookie`), `in path`, or `in json body
+value` for a string value of a JSON request body, which names no key.
+
 Layer 4 in observe mode (`[behavior] observe = true`) writes its proposals
 as ordinary `action: "log"` lines whose `reason` starts with `proposed: `.
 That prefix is kept stable so proposals can be told apart.

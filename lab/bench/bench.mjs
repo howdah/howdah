@@ -26,6 +26,8 @@ export const CONFIG_LABEL = {
   l1: 'Layer 1',
   l12: 'Layers 1+2',
   l123: 'Layers 1+2+3',
+  // Opt-in (CONFIGS=...): l123 with [sinks.input_correlation] mode = "off".
+  l123_nocorr: 'Layers 1+2+3, correlation off',
 };
 export const WORKLOADS = ['get_nobody', 'post_form_1k', 'post_multipart_50k', 'sink_exec_include'];
 export const WORKLOAD_LABEL = {
@@ -33,6 +35,9 @@ export const WORKLOAD_LABEL = {
   post_form_1k: 'POST, 1 KB form',
   post_multipart_50k: 'POST, 50 KB multipart (10 parts)',
   sink_exec_include: "GET, system('true') + include",
+  // Opt-in (WORKLOADS=...): the input-to-sink correlation cases.
+  post_form_1k_sink: "POST, 1 KB form, system('true') + include",
+  post_json_4k_sink: "POST, 4 KB JSON, json_decode + system('true') + include",
 };
 export const SAPI_LABEL = {
   fpm: 'php-fpm behind nginx',
@@ -106,10 +111,35 @@ export function multipartBody() {
   return Buffer.concat([...head, fileHead(0), files[0], crlf, fileHead(1), files[1], crlf, tail]);
 }
 
+/** 4096-byte application/json body: an API-shaped document (nested objects,
+ * an array of line items, text fields, a URL, a base64 blob). */
+export function jsonBody() {
+  const rand = lcg(3);
+  const doc = {
+    id: 'ord_0001',
+    customer: {
+      name: words(rand, 2),
+      email: 'customer@example.test',
+      address: { street: words(rand, 3), city: words(rand, 1), country: 'NL' },
+    },
+    callback_url: 'https://shop.example.test/hooks/order?id=1001',
+    token: Buffer.from(Array.from({ length: 96 }, () => rand())).toString('base64'),
+    items: [],
+    notes: '',
+  };
+  const size = () => Buffer.byteLength(JSON.stringify(doc));
+  for (let i = 0; size() < 3600; i++) {
+    doc.items.push({ sku: `sku-${1000 + i}`, title: words(rand, 4), qty: 1 + (rand() % 5), comment: words(rand, 8) });
+  }
+  while (size() < 4096) doc.notes += 'x';
+  return Buffer.from(JSON.stringify(doc), 'utf8');
+}
+
 function cmdBodies(dir) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'form-1k.txt'), formBody());
   writeFileSync(join(dir, 'multipart-50k.bin'), multipartBody());
+  writeFileSync(join(dir, 'json-4k.json'), jsonBody());
 }
 
 // ---- report ----------------------------------------------------------------

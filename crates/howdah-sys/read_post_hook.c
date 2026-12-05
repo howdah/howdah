@@ -101,6 +101,18 @@ const char *howdah_request_content_type(void) {
     return SG(request_info).content_type;
 }
 
+/* Where in the request lifecycle a body read is happening, for the glue's
+ * late-drain check: bit 0 = PG(modules_activated) (set once every RINIT has
+ * run; php_request_startup clears it before the next request's body can be
+ * read), bit 1 = PG(during_request_startup) (set by php_request_startup,
+ * cleared when the script starts). After a request's post-deactivate, a read
+ * that sees 1 (activated, not starting up) is PHP draining the finished
+ * request's unread body in sapi_deactivate, not a new request. Both fields
+ * exist on every supported generation. */
+int howdah_request_phase(void) {
+    return (PG(modules_activated) ? 1 : 0) | (PG(during_request_startup) ? 2 : 0);
+}
+
 /* 1 iff PHP resolved this request's body with its multipart/form-data reader,
  * i.e. SG(request_info).post_entry is the multipart entry: non-NULL with a NULL
  * post_reader (rfc1867 pulls read_post from its post_handler). urlencoded has a

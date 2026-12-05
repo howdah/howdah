@@ -8,6 +8,7 @@ pub mod fcgi_smuggle;
 pub mod ffi;
 pub mod input;
 pub mod inspect;
+pub mod jsonscan;
 pub mod limits;
 pub mod log;
 pub mod multipart;

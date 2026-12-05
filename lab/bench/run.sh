@@ -16,8 +16,9 @@
 # Knobs (environment):
 #   VERSIONS   PHP minors              (full: "5.6 7.4 8.3"; ci: "8.3")
 #   SAPIS      fpm and/or apache       (full: "fpm apache"; ci: "fpm")
-#   CONFIGS    noext l1 l12 l123
+#   CONFIGS    noext l1 l12 l123        (opt-in: l123_nocorr)
 #   WORKLOADS  get_nobody post_form_1k post_multipart_50k sink_exec_include
+#              (opt-in: post_form_1k_sink post_json_4k_sink)
 #   DURATION   seconds measured per round      (full: 6; ci: 10)
 #   WARMUP     seconds discarded before it     (full: 2; ci: 2)
 #   ROUNDS     rounds per cell, median taken   (full: 5; ci: 1)
@@ -123,6 +124,10 @@ set_workload() {
     post_form_1k)       METHOD=POST; RPATH=/index.php; BODY=/bodies/form-1k.txt; CTYPE="application/x-www-form-urlencoded" ;;
     post_multipart_50k) METHOD=POST; RPATH=/index.php; BODY=/bodies/multipart-50k.bin; CTYPE="multipart/form-data; boundary=----HowdahBench0" ;;
     sink_exec_include)  METHOD=GET;  RPATH=/sink.php ;;
+    # Opt-in workloads for the input-to-sink correlation (not in the default
+    # WORKLOADS, so the published tables and the CI baseline do not move).
+    post_form_1k_sink)  METHOD=POST; RPATH=/sink.php; BODY=/bodies/form-1k.txt; CTYPE="application/x-www-form-urlencoded" ;;
+    post_json_4k_sink)  METHOD=POST; RPATH=/json.php; BODY=/bodies/json-4k.json; CTYPE="application/json" ;;
     *) echo "run.sh: unknown workload $1" >&2; exit 1 ;;
   esac
 }

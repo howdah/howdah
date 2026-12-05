@@ -7291,7 +7291,6 @@ mod tests {
             HOWDAH_ALLOW
         );
         unsafe { howdah_free(c) };
-        unsafe { howdah_free(c) };
     }
 
     // ---- correlation sources: JSON body, raw body, headers ----

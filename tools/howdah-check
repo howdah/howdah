@@ -923,12 +923,23 @@ scan_directives() {
   LC_ALL=C awk -v kind="$_dk" '
     function phpish(s) { return (s ~ /php/ || s ~ /cgi-script/ || s ~ /x-httpd/ || s ~ /fcgid-script/ || s ~ /proxy:/) }
     # 1 if the text names only PHP-named extensions (php, php3..8, phtml, pht, phar, inc)
-    function phponly(s) {
+    # A pattern that names no extension at all (<Files *>, <FilesMatch ".*">)
+    # covers every file, so it is not PHP-only.
+    function phponly(s,   had) {
+      had = (s ~ /php|phtml|pht|phar|inc/)
       gsub(/phtml/, "", s); gsub(/phar/, "", s); gsub(/php[0-9]*/, "", s); gsub(/pht/, "", s); gsub(/inc/, "", s)
-      return (s !~ /[a-z0-9]/)
+      return (had && s !~ /[a-z0-9]/)
     }
     function unq(s) { gsub(/["\047]/, "", s); return s }
-    { sub(/\r$/, ""); low = tolower($0); sub(/^[ \t]+/, "", low) }
+    { sub(/\r$/, "")
+      # Apache joins a line ending in a backslash with the next one; report the
+      # directive at the line it starts on.
+      if (kind == "htaccess") {
+        if (pend == "") ln = NR
+        if ($0 ~ /\\$/) { sub(/\\$/, " "); pend = pend $0; next }
+        $0 = pend $0; pend = ""
+      } else ln = NR
+      low = tolower($0); sub(/^[ \t]+/, "", low) }
     low == "" { next }
     kind == "htaccess" {
       if (low ~ /^#/) next
@@ -937,19 +948,19 @@ scan_directives() {
       n = split(low, w, /[ \t]+/)
       d = w[1]
       if (d == "sethandler" || d == "forcetype") {
-        if (phpish(low) && !(insect && phponly(sect))) print NR, (d == "sethandler" ? "SetHandler" : "ForceType")
+        if (phpish(low) && !(insect && phponly(sect))) print ln, (d == "sethandler" ? "SetHandler" : "ForceType")
       } else if (d == "addhandler" || d == "addtype") {
         if (phpish(w[2])) {
           bad = 0
           for (i = 3; i <= n; i++) { x = unq(w[i]); sub(/^\./, "", x); if (x != "" && !phponly(x)) bad = 1 }
-          if (bad) print NR, (d == "addhandler" ? "AddHandler" : "AddType")
+          if (bad) print ln, (d == "addhandler" ? "AddHandler" : "AddType")
         }
       } else if (d == "action") {
-        print NR, "Action"
+        print ln, "Action"
       } else if (d == "php_value" || d == "php_admin_value" || d == "php_flag" || d == "php_admin_flag") {
         v = unq(w[3])
-        if ((w[2] == "auto_prepend_file" || w[2] == "auto_append_file") && v != "" && v != "none") print NR, w[2]
-        else if (w[2] == "engine" && (v == "on" || v == "1" || v == "true" || v == "yes")) print NR, "engine"
+        if ((w[2] == "auto_prepend_file" || w[2] == "auto_append_file") && v != "" && v != "none") print ln, w[2]
+        else if (w[2] == "engine" && (v == "on" || v == "1" || v == "true" || v == "yes")) print ln, "engine"
       }
       next
     }
@@ -1088,6 +1099,11 @@ scan_run() {
 
   [ "$HC_STAT" = 1 ] || scan_note "stat -c is not available: size, mtime, owner and mode are not reported and the owner comparison did not run"
   [ -n "$HC_SHA" ] || scan_note "no sha256sum or shasum: SHA-256 is not reported"
+  # A directory this user cannot read is skipped by every check below: say so,
+  # so an unprivileged run is not mistaken for a clean result.
+  _unr=$(find "$DOC" -type d 2>&1 >/dev/null | wc -l)
+  _unr=$((_unr + 0))
+  [ "$_unr" -eq 0 ] || scan_note "$_unr director(y/ies) could not be read and were not scanned (run as a user that can read the whole docroot)"
   set -f
   # 1 + 2a: PHP-named and handler-config files under upload directories
   if [ $# -eq 0 ]; then
@@ -1327,6 +1343,12 @@ q_prepare_to() {
   if [ -d "$Q_TO" ]; then
     canon_dir "$Q_TO" || q_die "cannot enter --to $Q_TO"
     TO=$CANON; TO_NEW=0
+    # The manifest says where --restore puts a file and with which owner and
+    # mode, so a directory someone else can write to is never trusted, for
+    # quarantine, --restore or --list.
+    [ "$(stat -c %u "$TO")" = "$(id -u)" ] || q_die "--to must be owned by you: $TO"
+    _m=$(stat -c %a "$TO"); _mo=${_m#"${_m%?}"}; _m=${_m%?}; _mg=${_m#"${_m%?}"}
+    case "$_mg$_mo" in *[2367]*) q_die "--to must not be group- or world-writable (chmod 700 $TO)" ;; esac
   elif [ -e "$Q_TO" ] || [ -L "$Q_TO" ]; then
     q_die "--to exists and is not a directory"
   else
@@ -1542,11 +1564,6 @@ cmd_quarantine() {
   case "$TO/" in "$DOC"/*) q_die "--to must be outside the docroot ($TO is inside $DOC, where the web server can reach it)" ;; esac
   [ $# -gt 0 ] || [ -n "$Q_FROM" ] || q_die "no paths: name the files, or give --from-scan"
   if [ -n "$Q_FROM" ] && [ "$Q_FROM" != - ] && [ ! -r "$Q_FROM" ]; then q_die "cannot read --from-scan $Q_FROM"; fi
-  if [ "$TO_NEW" = 0 ]; then
-    [ "$(stat -c %u "$TO")" = "$(id -u)" ] || q_die "--to must be owned by you: $TO"
-    _m=$(stat -c %a "$TO"); _mo=${_m#"${_m%?}"}; _m=${_m%?}; _mg=${_m#"${_m%?}"}
-    case "$_mg$_mo" in *[2367]*) q_die "--to must not be group- or world-writable (chmod 700 $TO)" ;; esac
-  fi
   if [ "$Q_APPLY" = 1 ]; then
     if [ "$TO_NEW" = 1 ]; then mkdir -m 700 "$TO" || q_die "cannot create $TO"; fi
     if [ ! -d "$TO/files" ]; then mkdir -m 700 "$TO/files" || q_die "cannot create $TO/files"; fi

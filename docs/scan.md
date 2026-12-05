@@ -184,6 +184,9 @@ restored). It checks the stored file still has the SHA-256 in the manifest,
 refuses if something now exists at the original path or the directory is
 gone, moves the file back, and reapplies owner, mode and mtime. Restoring a
 file owned by another user needs root. It is also a dry run without `--apply`.
+`--restore` and `--list` refuse a quarantine directory that is not yours or
+that is group- or world-writable, because the manifest decides where a file
+goes back and with which owner and mode.
 
 Exit code: `0` everything named was (or would be) handled, `1` a path was
 refused or failed, `2` usage or error.
@@ -211,8 +214,12 @@ web server, or close the hole first.
   docroot; server configuration; plugin and theme integrity.
 - Symlinks are not followed. A symlinked directory inside the docroot is not
   scanned through; scan its target separately.
-- `.htaccess` is read line by line. Continuation lines, `<If>` expressions
-  and rewrite rules that route requests to a script are not evaluated.
+- `.htaccess` is read line by line, with a line ending in a backslash joined
+  to the next. `<If>` expressions and rewrite rules that route requests to a
+  script are not evaluated. A `<Files>` or `<FilesMatch>` pattern counts as
+  PHP-only only when it names a PHP extension; a wildcard (`*`, `.*`) does not.
+- A directory the scanning user cannot read is skipped; the report says how
+  many in a note. Run the scan as a user that can read the whole docroot.
 - The thresholds (5000 bytes, 40%, 60 characters, 90% ownership) are fixed in
   this version.
 

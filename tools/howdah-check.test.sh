@@ -756,5 +756,46 @@ hc quarantine --to "$QT" --restore "$id3" --apply >/dev/null 2>&1; eq "restore o
 [ -L "$Q/up/link.php" ]; check "piped: a symlink scan did not list was never touched" $?
 eq "nothing was deleted across the whole quarantine test" "$(nfiles)" "$total"
 
+# --- review follow-ups ---------------------------------------------------------
+# A <Files>/<FilesMatch> pattern that names no extension covers every file, so
+# a PHP handler inside it is a finding; a directive split over a continuation
+# line is read as one line and reported where it starts.
+W=$S/wild
+php "$W/index.php"
+mk "$W/.htaccess" <<'HTEOF'
+<Files *>
+  SetHandler application/x-httpd-php
+</Files>
+<FilesMatch ".*">
+  ForceType application/x-httpd-php
+</FilesMatch>
+AddType \
+  application/x-httpd-php .gif
+<FilesMatch "\.php$">
+  SetHandler application/x-httpd-php
+</FilesMatch>
+HTEOF
+WR=$(cd -P "$W" && pwd -P)
+JW=$(hc scan "$W" --profile none --json 2>/dev/null)
+printf '%s\n' "$JW" | grep -qF "\"path\":\"$WR/.htaccess\",\"check\":\"handler-config\",\"reason\":\"directive:SetHandler\",\"line\":2,"
+check "scan: SetHandler inside <Files *> is reported, line 2" $?
+printf '%s\n' "$JW" | grep -qF "\"reason\":\"directive:ForceType\",\"line\":5,"; check "scan: ForceType inside <FilesMatch \".*\"> is reported, line 5" $?
+printf '%s\n' "$JW" | grep -qF "\"reason\":\"directive:AddType\",\"line\":7,"; check "scan: a directive on a continuation line is reported where it starts, line 7" $?
+eq "scan: SetHandler inside a PHP-only FilesMatch is still not reported" "$(printf '%s\n' "$JW" | grep -c 'directive:SetHandler')" 1
+
+# a directory the scan cannot read is named in a note, not passed over in silence
+if [ "$(id -u)" = 0 ]; then
+  skip "scan: unreadable-directory note (root reads everything)"
+else
+  mkdir "$W/locked"; chmod 000 "$W/locked"
+  hc scan "$W" --profile none --json 2>/dev/null | grep -q 'could not be read and were not scanned'; check "scan: an unreadable directory is reported in a note" $?
+  chmod 700 "$W/locked"; rmdir "$W/locked"
+fi
+hc scan "$W" --profile none --json 2>/dev/null | grep -q 'could not be read'; [ $? -ne 0 ]; check "scan: no unreadable-directory note on a readable tree" $?
+
+# --restore and --list trust the manifest, so they refuse a --to others can write to
+hc quarantine --to "$S/openq" --restore q0-1 --apply >/dev/null 2>&1; eq "restore refuses a world-writable --to" "$?" 2
+hc quarantine --to "$S/openq" --list >/dev/null 2>&1; eq "list refuses a world-writable --to" "$?" 2
+
 [ $fail -eq 0 ] && echo "all passed"
 exit $fail

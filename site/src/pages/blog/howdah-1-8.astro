@@ -1,0 +1,68 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { REPO } from '../../lib/site';
+---
+<Layout
+  title="Howdah 1.8: tools for the day after a compromise"
+  description="Howdah 1.8 adds a log-only rule that flags request input reaching a command or code sink unchanged, the acting script's hash on Layer 4 events, and howdah-check scan with a restorable quarantine."
+  path="/blog/howdah-1-8/"
+>
+  <article class="post">
+    <div class="pagehead">
+      <div class="wrap">
+        <p class="crumbs"><a href="/">Home</a> / <a href="/blog/">Blog</a> / <span aria-current="page">Howdah 1.8</span></p>
+        <h1>Howdah 1.8: tools for the day after a compromise</h1>
+        <p class="lede"><time datetime="2026-12-05">5 December 2026</time></p>
+      </div>
+    </div>
+
+    <div class="wrap prose">
+      <p>Earlier releases were about stopping a request before it does harm. 1.8 is about the harder day: something already got in, and you need to know which script acted, whether request input is steering your code, and what is sitting in the upload directories. It adds one detection rule, three fields on the event log, and two subcommands for <code>howdah-check</code>. Nothing new blocks by default.</p>
+
+      <h2>Request input that reaches a sink unchanged</h2>
+      <p>Howdah runs inside PHP, so it sees both ends of a request: the decoded GET, POST and cookie values on the way in, and the argument a script is about to pass to <code>system</code>, <code>eval</code> or <code>include</code>. A network firewall sees only the first. The new Layer 3 rule <code>input_reaches_sink</code> connects the two. It logs when a request value arrives at one of those calls verbatim, in a position where it acts as command or code.</p>
+      <ul class="facts">
+        <li><strong>What it watches.</strong> The command functions (<code>system</code>, <code>exec</code>, <code>shell_exec</code>, <code>passthru</code>, <code>popen</code>, <code>proc_open</code>), <code>eval</code>, <code>include</code>/<code>require</code>, and string <code>assert</code> and <code>create_function</code> before PHP 8.</li>
+        <li><strong>What does not count.</strong> A value passed through <code>escapeshellarg()</code> or <code>var_export()</code>, a plain word or number, and a template name inside a longer include path are not events.</li>
+        <li><strong>Log-only by default.</strong> <code>[sinks.input_correlation] mode = "detect"</code>. The mode is the rule's own, so an existing <code>sinks.mode = "block"</code> does not start blocking on upgrade.</li>
+        <li><strong>Nothing sensitive is logged.</strong> The event names the input source, the function and the kind of match. It never carries the value, the argument or the parameter name. The remembered values sit in a fixed table that is zeroed when the request ends.</li>
+      </ul>
+      <p>Its limits, stated plainly: only values of 8 bytes or more are remembered (<code>min_value_bytes</code>), so a one-word probe is missed; only the first 64 values of a request are kept; and input that is transformed on the way (base64-decoded, for example), read from <code>php://input</code> or taken from a header is not seen. A fixed argument that happens to equal a request value is logged as a match. The <a href="/docs/configuration/">configuration page</a> has the full list.</p>
+
+      <h2>Which script was it?</h2>
+      <p>A Layer 4 event tells you that PHP ran from an upload directory or launched a program it should not have. The next question in any investigation is which file did it, and whether that file is still the one on disk. Layer 4 event lines now carry three optional fields: <code>script_sha256</code>, <code>script_mtime</code> and <code>script_uid</code>, for the script the finding is attributed to.</p>
+      <ul class="facts">
+        <li>The file is read only when a Layer 4 line is being written. A request that triggers nothing touches no file.</li>
+        <li>No file content and no extra path is logged. A file over 4&nbsp;MiB gets the mtime and owner without the hash, and code inside <code>eval()</code> gets none of the three.</li>
+        <li>The fields are additive: the line is still <code>"schema":2</code>, and the fail2ban, CrowdSec, Wazuh and Promtail configs need no change.</li>
+        <li>The values describe the file on disk when the line is written, which can differ from what ran if the file was swapped or served from a warm opcache.</li>
+        <li>On by default; <code>[behavior] script_identity = false</code> turns it off.</li>
+      </ul>
+
+      <h2>Looking at the files: <code>howdah-check scan</code></h2>
+      <p>The extension protects a running PHP. It does not tell you what an attacker already left behind. <code>howdah-check scan &lt;docroot&gt;</code> is a read-only report of files that are worth a look: a PHP file where only uploads belong, an <code>.htaccess</code> or <code>.user.ini</code> that makes other files run as PHP or adds a script to every request, a PHP file changed last night in a directory nobody has touched for years, an odd owner or mode, and a few coarse content shapes such as a PHP tag inside an image file.</p>
+      <p><strong>It is not a malware scanner.</strong> It has no signatures and gives no verdicts. It will flag legitimate files, such as the deny-all <code>.htaccess</code> files Magento and PrestaShop ship in their media directories, and it will miss code that is well hidden or stored in the database. A clean scan is not proof of a clean site. It never runs, includes or prints the content of a scanned file, and it makes no network call.</p>
+
+      <h2>Moving files aside: <code>howdah-check quarantine</code></h2>
+      <p><code>quarantine</code> moves the files you name out of the document root, strips their permissions and records each move in a manifest. It never deletes, it does nothing without <code>--apply</code>, and <code>--restore</code> puts a file back with its owner, mode and modification time after checking its hash. It acts only on paths you give it; there is no "clean everything". This is the first <code>howdah-check</code> subcommand that changes anything on disk, so the tool is no longer read-only across the board. The <a href="/docs/scan/">scan and quarantine page</a> covers both commands and their limits.</p>
+
+      <h2>Also in this release</h2>
+      <p>Six new fuzz targets now exercise the hand-written parsers that read attacker-influenced bytes: the SSRF URL parser, the include wrapper firewall, the SOAP guard, the phar signature reader, the unserialize scanner and the php-cgi argument matcher. Each one checks the property its guard depends on, and each runs briefly on every pull request. The rule catalog grows from 51 to 52.</p>
+
+      <h2>What is not verified yet</h2>
+      <ul class="facts">
+        <li>The scan's content thresholds have not been calibrated against a real WordPress, Magento or PrestaShop tree.</li>
+        <li>The optional WordPress core checksum check (<code>--wp-checksums</code>) was tested against a stand-in for WP-CLI, not the real tool.</li>
+        <li>The two new log features were lab-run on PHP 5.6, 7.4 and 8.3 with the built-in server; the other supported versions build in CI but were not individually exercised for them.</li>
+      </ul>
+
+      <h2>Upgrade</h2>
+      <p>Debian and Ubuntu: <code>apt-get update &amp;&amp; apt-get upgrade</code>. RHEL family: the yum equivalent. Fresh installs start at the <a href="/install/">install picker</a>, builds are on the <a href="/downloads/">downloads page</a>, and every release is signed (see <a href="/docs/verify/">verifying a release</a>). The source and this site are on <a href={REPO}>GitHub</a>.</p>
+    </div>
+  </article>
+</Layout>
+
+<style>
+  .prose { max-width: 46rem; padding-bottom: 1rem; }
+  .prose h2 { margin-top: 2rem; }
+</style>

@@ -5,6 +5,8 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-05
+
 ### Added
 
 - Layer 4 event lines now identify the script they are about. Lines for

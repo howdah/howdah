@@ -12,9 +12,13 @@ tool: it recognizes and blocks abusive input. It is not a hacking tool, and it
 is not a replacement for patching PHP. Upgrade when you can; use Howdah when you
 can't, or until you can.
 
-> **Status: 1.7.1 is released** — Layer 1 (request-parsing limits), Layer 2 (input
+> **Status: 1.8.0 is released** — Layer 1 (request-parsing limits), Layer 2 (input
 > inspection, log-only), Layer 3 (sink hardening, log-first) and Layer 4
-> (after-breach behaviour, log-first). 1.7 adds a wave of new detections across
+> (after-breach behaviour, log-first). 1.8 adds tools for the aftermath of a
+> compromise: a log-only Layer 3 rule that flags a request value reaching a
+> command, code or include sink verbatim (`input_reaches_sink`), the acting
+> script's SHA-256, mtime and owner on Layer 4 event lines, and `howdah-check
+> scan` with a restorable `quarantine`. 1.7 added a wave of new detections across
 > all four layers. On and enforcing by default: a Layer 2 signature for php-cgi
 > argument injection (CVE-2012-1823, CVE-2024-4577), a Layer 3 include/open
 > wrapper-scheme firewall (LFI-to-RCE, RFI, log/session/proc poisoning) and XXE
@@ -28,7 +32,7 @@ can't, or until you can.
 > cleanly, plus preventive Layer-1 multipart limits; against a vulnerable PHP
 > build the PHP2Shell exploit can no longer land with Howdah active. Signed
 > tarballs for PHP 5.4 to 8.6 are on the
-> [v1.7.1 release page](https://github.com/howdah/howdah/releases/tag/v1.7.1).
+> [v1.8.0 release page](https://github.com/howdah/howdah/releases/tag/v1.8.0).
 > See the [changelog](CHANGELOG.md).
 > Defaults may still change.
 > Start in `detect` mode. Not every PHP version has been tested:

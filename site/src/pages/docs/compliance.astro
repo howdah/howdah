@@ -198,7 +198,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <h3>1. Where Howdah is loaded, and proof it is running</h3>
       <pre tabindex="0"><code>{running}</code></pre>
       <p><code>php --ri howdah</code> only proves the CLI loads it. PHP-FPM and Apache <code>mod_php</code> have their own configuration, so the web check is the one that counts. <code>howdah-check web</code> sends two requests. The first carries a self-test marker: Howdah writes a <code>self_test</code> line to the log and adds an <code>X-Howdah-Selftest</code> header. The second sends 2001 empty form fields, one over the default <code>max_parts</code> limit, which Howdah refuses with a 403 even in <code>detect</code> mode. Neither request carries an attack payload.</p>
-      <p><code>howdah-check</code> is a read-only POSIX shell script. It ships in every release tarball and as a <a href={`${RELEASES}/latest/download/howdah-check`}>standalone release asset</a>.</p>
+      <p><code>howdah-check</code> is a POSIX shell script. It is read-only except for <code>quarantine --apply</code>, which moves the files you name out of the document root (restorably; it never deletes). It ships in every release tarball and as a <a href={`${RELEASES}/latest/download/howdah-check`}>standalone release asset</a>.</p>
       <p>Run <code>howdah-check web</code> once a day from cron and keep the output. Together with the <code>self_test</code> lines in the log, that shows the control was running continuously, not only on the day of the assessment.</p>
 
       <h3>2. Proof it is up to date</h3>

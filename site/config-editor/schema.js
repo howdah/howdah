@@ -183,7 +183,7 @@
       note: 'Remember the raw request body as one value, and each string value of a JSON body, for input_reaches_sink. A POST body is known before the script runs; a PUT or PATCH body once the script reads php://input. Does not affect the Layer 2 scan of JSON values, which follows [inspect].' },
     { key: 'input_correlation.unserialize', type: 'bool', default: true,
       note: 'Also write input_reaches_sink when a request value that holds a serialized object is the whole argument of unserialize(). Scalars and arrays are not events. Works with the unserialize sink off; block makes the call return false.' },
-    { key: 'input_correlation.outbound_url', type: 'bool', default: true,
+    { key: 'input_correlation.outbound_url', type: 'bool', default: false,
       note: 'Also write input_reaches_sink when a request value is the whole URL, or exactly the host, of an outbound call (file_get_contents, fopen, get_headers, fsockopen, pfsockopen, stream_socket_client, curl_exec). Log only, even with mode = block. An application that fetches URLs it is given will log on every use: except that script or turn this off.' },
     // 1.3: both opt-in (off); only an explicit mode here arms them.
     { key: 'phar.mode', type: 'enum', values: MODES, default: 'off',

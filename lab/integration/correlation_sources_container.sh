@@ -215,7 +215,9 @@ JSON_DOC='{"job":{"name":"nightly","cmd":"echo CS_MARKER_JSON"},"args":["plain",
 JSON_ESC='{"job":{"cmd":"echo CS_MARKER_ESC 😀"}}'
 
 # ================================================================ defaults
-start ''
+# The outbound-call target is opt-in; the lab turns it on to test it (test 43
+# covers it off).
+start '[sinks.input_correlation]\noutbound_url = true\n'
 
 echo "-- JSON body string values"
 req -H 'Content-Type: application/json' --data-binary "$JSON_DOC" "$U?t=json_sys"
@@ -413,7 +415,7 @@ req -H 'Content-Type: application/json' --data-binary "$JSON_DOC" "$U?t=json_sys
 quiet "45 mode off"
 
 # ================================================================ block
-start '[sinks.input_correlation]\nmode = "block"\n'
+start '[sinks.input_correlation]\nmode = "block"\noutbound_url = true\n'
 req -H 'Content-Type: application/json' --data-binary "$JSON_DOC" "$U?t=json_sys"
 if grep -q 'CS_MARKER_JSON' "$WORK/r.txt"; then fail "46: the command ran despite block"; fi
 grep '"rule":"input_reaches_sink"' "$LOG" | grep -q '"action":"block"' || fail "46: no block event"
@@ -441,7 +443,7 @@ grep -q 'BENIGN\[json\]' "$WORK/r.txt" || fail "50: a benign JSON body was refus
 echo "  ok   - 50 [inspect] block: a benign JSON body passes"
 
 # ================================================================ exception
-start "exceptions_log = true\n[[exceptions]]\nrule = \"sinks.input_reaches_sink\"\nscript = \"$APP/index.php\"\nreason = \"lab webhook sender\"\n"
+start "exceptions_log = true\n[sinks.input_correlation]\noutbound_url = true\n[[exceptions]]\nrule = \"sinks.input_reaches_sink\"\nscript = \"$APP/index.php\"\nreason = \"lab webhook sender\"\n"
 req --data-urlencode "u=$PONG_URL" "$U?t=url_fgc"
 grep -q 'GOT\[CS_PONG\]' "$WORK/r.txt" || fail "51: fetch did not run"
 if grep '"rule":"input_reaches_sink"' "$LOG" | grep -q '"action":"log"'; then fail "51: exception did not silence the rule"; fi

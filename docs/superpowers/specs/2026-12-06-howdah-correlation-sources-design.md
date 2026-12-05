@@ -314,8 +314,9 @@ to an `ssrf` event or when reading back through an incident, and it is not by
 itself evidence of anything. Operators with such a feature will see one event
 per use and should except the script
 (`[[exceptions]] rule = "sinks.input_reaches_sink"`) or set
-`outbound_url = false`. It is on by default like the rest of the rule; that
-default is the most debatable call in this note.
+`outbound_url = false`. **It is off by default** (owner decision, 2026-12-05,
+reversing this note's first draft): a signal that fires on normal behaviour
+teaches operators to ignore the rule.
 
 It rides the SSRF trampolines and does not install them. They are installed in
 the default configuration (the file-open wrapper firewall needs them); a
@@ -336,7 +337,7 @@ min_value_bytes = 8    # 4..128
 headers = true         # remember request header values
 body = true            # remember the raw body and JSON body string values
 unserialize = true     # the unserialize target
-outbound_url = true    # the outbound-call target (log only, whatever the mode)
+outbound_url = false   # the outbound-call target: opt-in (log only, whatever the mode)
 ```
 
 Unknown keys are still rejected. Layer 2 on JSON follows `[inspect]` (its

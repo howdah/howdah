@@ -433,7 +433,7 @@ allow_paths = []          # directories include/require may load from
 # headers = true          # remember request header values (HTTP_* in $_SERVER)
 # body = true             # remember the raw body and the string values of a JSON body
 # unserialize = true      # also flag a request value with object tokens reaching unserialize() whole
-# outbound_url = true     # also flag a request value that is the URL or host of an outbound call (log only, always)
+# outbound_url = false    # opt-in: also flag a request value that is the URL or host of an outbound call (log only, always)
 
 # New in 1.3. Both are OFF by default and are armed only by an explicit
 # per-sink mode (neither sinks.mode nor howdah.mode arms them).
@@ -832,7 +832,7 @@ min_value_bytes = 8    # 4..128
 headers = true         # request header values
 body = true            # the raw body, and JSON body string values
 unserialize = true     # the unserialize target
-outbound_url = true    # the outbound-call target (log only, whatever the mode)
+outbound_url = false   # the outbound-call target: opt-in (log only, whatever the mode)
 ```
 
 **Sources.** The `reason` names one of:
@@ -883,12 +883,14 @@ for example `post value reached system verbatim (whole argument)`:
   scalars or arrays to `unserialize()` is not an event. The `unserialize`
   sink's own rule and `allow_classes` are separate and unchanged; this works
   with that sink off (the default). `block` makes the call return `false`.
-- **whole URL** / **URL host** (outbound calls): the target of the call is the
+- **whole URL** / **URL host** (outbound calls, **off by default**: set
+  `outbound_url = true`): the target of the call is the
   value, or the value is exactly its host (or `host:port`). A local file path
   never matches. This is **never refused**, even with `mode = "block"`: an
   application that fetches a URL it was given (a webhook sender, an importer,
-  an image proxy) does this by design, and will write one event per use. Give
-  that script an exception, or set `outbound_url = false`. It needs the
+  an image proxy) does this by design, and will write one event per use, which is
+  why the target is opt-in. If you turn it on, give such a script an
+  exception. It needs the
   outbound-call hooks, which the default configuration installs.
 
 **`proc_open` with an array command** runs a program with no shell, so the

@@ -19,13 +19,14 @@ All notable changes to Howdah are documented here. The format follows
 - `input_reaches_sink` has two more targets. `unserialize`: a request value
   that holds a serialized object and is the whole argument (scalars and arrays
   are not events; the `unserialize` sink and its allowlist are unchanged, and
-  this works with that sink off). Outbound calls: a request value that is the
+  this works with that sink off). Outbound calls, opt-in with
+  `outbound_url = true`: a request value that is the
   whole URL, or exactly the host, of a `file_get_contents`, `fopen`,
   `get_headers`, `fsockopen`, `pfsockopen`, `stream_socket_client` or
   `curl_exec` call. The outbound case is logged and never refused, even with
   `mode = "block"`; an application that fetches URLs it is given logs on every
-  use and should except that script or set `outbound_url = false`. Switches:
-  `unserialize`, `outbound_url` (both default `true`). No new rule id: the
+  use, which is why it is off by default. Switches: `unserialize` (default
+  `true`), `outbound_url` (default `false`). No new rule id: the
   catalog stays at 52.
 - Layer 2 scans the string values of JSON request bodies for the three content
   classes, under the existing `[inspect]` switches, modes and limits. Log-only

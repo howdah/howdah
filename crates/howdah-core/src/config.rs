@@ -528,7 +528,8 @@ pub struct CorrelationConfig {
     /// holds serialized object tokens (default on).
     pub unserialize: bool,
     /// Correlate at outbound calls: a value that is the whole URL or its
-    /// host. Only ever logs, whatever `mode` says (default on).
+    /// host. Only ever logs, whatever `mode` says. Default OFF: an
+    /// application that fetches URLs it is given does this on every use.
     pub outbound_url: bool,
 }
 
@@ -540,7 +541,7 @@ impl Default for CorrelationConfig {
             headers: true,
             body: true,
             unserialize: true,
-            outbound_url: true,
+            outbound_url: false,
         }
     }
 }
@@ -1521,15 +1522,18 @@ self_test = "off"
             assert!(e.to_string().contains("min_value_bytes"), "{e}");
         }
         assert!(Config::from_toml("[sinks.input_correlation]\nnope = 1").is_err());
-        // The source and target switches: all on by default, each its own.
+        // The source and target switches, each its own. All on by default but
+        // the outbound-call target, which is opt-in.
         let c = Config::from_toml("").unwrap();
         let ic = &c.sinks.input_correlation;
-        assert!(ic.headers && ic.body && ic.unserialize && ic.outbound_url);
-        for k in ["headers", "body", "unserialize", "outbound_url"] {
+        assert!(ic.headers && ic.body && ic.unserialize && !ic.outbound_url);
+        let c = Config::from_toml("[sinks.input_correlation]\noutbound_url = true").unwrap();
+        assert!(c.sinks.input_correlation.outbound_url);
+        for k in ["headers", "body", "unserialize"] {
             let c = Config::from_toml(&format!("[sinks.input_correlation]\n{k} = false")).unwrap();
             let ic = &c.sinks.input_correlation;
-            let on = [ic.headers, ic.body, ic.unserialize, ic.outbound_url];
-            assert_eq!(on.iter().filter(|b| **b).count(), 3, "{k}");
+            let on = [ic.headers, ic.body, ic.unserialize];
+            assert_eq!(on.iter().filter(|b| **b).count(), 2, "{k}");
             assert_eq!(ic.mode, Mode::Detect, "{k}");
             assert!(Config::from_toml(&format!("[sinks.input_correlation]\n{k} = \"detect\"")).is_err(), "{k}");
         }

@@ -570,7 +570,7 @@ and \`lab/integration/correlation_sources.sh\`.
 | code: string \`assert\`, \`create_function\` | detect + block | detect + block | **not covered** (not code sinks on 8.0+) |
 | \`include\` / \`require\` (whole argument only) | detect + block | detect + block | detect + block |
 | \`unserialize\` (whole argument, value holds a serialized object) | detect + block | detect + block | detect + block |
-| outbound call (\`file_get_contents\`, \`fopen\`, \`get_headers\`, \`fsockopen\`, \`pfsockopen\`, \`stream_socket_client\`, \`curl_exec\`): whole URL or host | detect only | detect only | detect only |
+| outbound call (\`file_get_contents\`, \`fopen\`, \`get_headers\`, \`fsockopen\`, \`pfsockopen\`, \`stream_socket_client\`, \`curl_exec\`): whole URL or host; opt-in with \`outbound_url = true\` | detect only | detect only | detect only |
 
 Verified on PHP 5.6, 7.4 and 8.3 (the body, JSON, header, \`unserialize\` and
 outbound-call rows also on 5.4, and on 5.6 and 8.3 with php-fpm behind nginx), with a

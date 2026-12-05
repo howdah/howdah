@@ -4030,7 +4030,7 @@ pub unsafe extern "C" fn howdah_body_feed(ctx: *mut howdah_ctx, buf: *const c_ch
 }
 
 /// 1 iff outbound-URL correlation is on (`[sinks.input_correlation]` mode not
-/// off, `outbound_url = true`, sinks enabled). NULL ctx or panic is 0.
+/// off, `outbound_url = true` set by the operator, sinks enabled). NULL ctx or panic is 0.
 ///
 /// # Safety
 /// `ctx` NULL or live.
@@ -7579,7 +7579,7 @@ mod tests {
     #[test]
     fn correlation_outbound_url_is_detect_only() {
         let whole = "http://192.0.2.10/hook?id=1";
-        for toml in ["", "[sinks.input_correlation]\nmode = \"block\""] {
+        for toml in ["[sinks.input_correlation]\noutbound_url = true", "[sinks.input_correlation]\noutbound_url = true\nmode = \"block\""] {
             let c = init(toml);
             begin(c);
             assert_eq!(unsafe { howdah_correlate_url_armed(c) }, 1);
@@ -7612,7 +7612,7 @@ mod tests {
 
     #[test]
     fn correlation_outbound_url_needs_a_network_target() {
-        let c = init("");
+        let c = init("[sinks.input_correlation]\noutbound_url = true");
         begin(c);
         // Values that are wrapper URLs, not network targets: the SSRF parser
         // has the last word, so reading them through a URL sink is no event.
@@ -7626,7 +7626,8 @@ mod tests {
     #[test]
     fn correlation_outbound_url_switch_and_exception() {
         let whole = "http://192.0.2.10/hook?id=1";
-        for off in ["[sinks.input_correlation]\noutbound_url = false", "[sinks.input_correlation]\nmode = \"off\"", "[sinks]\nenabled = false"] {
+        // Off unless asked for: the default configuration is one of the "off" cases.
+        for off in ["", "[sinks.input_correlation]\noutbound_url = false", "[sinks.input_correlation]\noutbound_url = true\nmode = \"off\"", "[sinks]\nenabled = false\n[sinks.input_correlation]\noutbound_url = true"] {
             let c = init(off);
             begin(c);
             assert_eq!(unsafe { howdah_correlate_url_armed(c) }, 0, "{off}");
@@ -7643,7 +7644,7 @@ mod tests {
         assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
         unsafe { howdah_free(c) };
         // The webhook sender that fetches what it is given: a scoped exception.
-        let toml = "exceptions_log = true\n[[exceptions]]\nrule = \"sinks.input_reaches_sink\"\nscript = \"/srv/app/webhooks/send.php\"\nreason = \"webhook sender\"";
+        let toml = "exceptions_log = true\n[sinks.input_correlation]\noutbound_url = true\n[[exceptions]]\nrule = \"sinks.input_reaches_sink\"\nscript = \"/srv/app/webhooks/send.php\"\nreason = \"webhook sender\"";
         let c = init(toml);
         begin(c);
         inspect(c, HOWDAH_SRC_POST, "callback", whole.as_bytes());

@@ -407,6 +407,10 @@ allow_paths = []          # directories include/require may load from
 # poison  = "block"       # poisonable-local-target firewall (default BLOCK; "detect"/"off"). See below.
 [sinks.eval]              # eval
 
+[sinks.input_correlation] # input_reaches_sink: a request value reached a sink verbatim. See below.
+# mode = "detect"         # detect (default, log only) | block | off. Its OWN mode: not inherited from sinks.mode.
+# min_value_bytes = 8     # request values shorter than this are not remembered (4..128)
+
 # New in 1.3. Both are OFF by default and are armed only by an explicit
 # per-sink mode (neither sinks.mode nor howdah.mode arms them).
 [sinks.phar]              # phar:// guard
@@ -760,6 +764,107 @@ Verified by `lab/integration/sinks_fastfollow.sh` on PHP 5.4, 5.6, 7.0, 7.4, 8.0
 a decoy to `127.0.0.1` after the first answer, and a self-signed HTTPS target; the
 known gaps above are pinned by checks that fail if they ever close. Results in
 `docs/coverage-data.md`.
+
+### Input-to-sink correlation (`input_reaches_sink`)
+
+Howdah sees both ends of a request in one process: every decoded GET, POST and
+cookie value on the way in, and the argument of every guarded sink. This rule
+connects them. It writes an `input_reaches_sink` event when **a value that
+arrived in this request is in a sink's argument byte for byte, in a position
+where it acts as command or code**. It logs by default and never logs the value.
+
+```toml
+[sinks.input_correlation]
+mode = "detect"        # detect (default) | block | off
+min_value_bytes = 8    # 4..128
+```
+
+| Sink class | Functions | Matches that count |
+|---|---|---|
+| command | `system`, `exec`, `shell_exec`, `passthru`, `popen`, `proc_open` | whole, start, inside |
+| code | `eval`; string `assert` and `create_function` (PHP before 8.0) | whole, start, inside |
+| path | `include` / `require` | whole only |
+
+The event's `reason` names the input source, the function and the match kind,
+for example `post value reached system verbatim (whole argument)`:
+
+- **whole argument**: the argument *is* the value (`system($_POST['c'])`,
+  `eval($_POST['x'])`, `include $_GET['f']`).
+- **start of argument**: the argument begins with the value
+  (`system($_GET['c'] . ' 2>&1')`): the request chose the program, or the first
+  statement.
+- **inside argument**: the value is elsewhere in the argument, contains
+  characters that are syntax where it sits, and is not inert inside a
+  single-quoted literal. In a shell command that means an operator (`; | & < >
+  ( ) $`, a backtick, a quote, a backslash or a newline) outside quotes, or
+  `$`, a backtick, `"` or `\` inside double quotes. In PHP code it means
+  anything other than letters, digits, `_ . + -` and whitespace outside a
+  string, `$`, `"` or `\` inside a double-quoted string.
+
+So these are **not** events: a value passed through `escapeshellarg()` (it sits
+inside single quotes and has no quote of its own), a value written into eval'd
+code with `var_export()`, a plain word, number or file name spliced into a
+command or into code, and a template name concatenated into an include path
+(include matches are whole-argument only).
+
+**Mode.** `mode` belongs to this rule alone. It does not inherit `sinks.mode`
+(setting `[sinks] mode = "block"` does not make this rule block) and it does not
+depend on the mode of the sink it watches: with `[sinks.command_exec] mode =
+"off"` the correlation at `system()` still works. `block` refuses the call the
+way the sink's own block does (the function returns `false`, the include or
+eval is skipped; the script continues). A global `mode = "off"` or `[sinks]
+enabled = false` silences it. One call can write two events, the sink's own and
+this one.
+
+**What it needs.** Nothing from `[inspect]`: values are remembered by the same
+input filter, whether or not Layer 2 scanning is enabled, and outside its scan
+budgets. The command functions are always hooked. `eval` and `include` are
+seen through the include/eval hook, which is installed in the default
+configuration and whenever the include firewall, `eval`, `include.allow_paths`
+or `[behavior] deny_exec_dirs` is on; if you turn all of those off, no hook is
+installed and this rule does not see `eval`/`include`. `assert` and
+`create_function` are seen while that legacy sink's mode is not `off`.
+
+**Cost and bounds.** At most 64 values of at least `min_value_bytes` bytes are
+remembered per request, by their first 128 bytes, in a fixed 8 KiB table inside
+the worker (no allocation). The table is zeroed when the request ends. A sink
+call in a request that carried no such value costs nothing extra; otherwise one
+pass over the first 64 KiB of the argument. `min_value_bytes` defaults to 8
+because shorter values (`1`, `en`, `date`, `status`) coincide with fixed
+commands and code; the price is that one-word probes such as `id` or `whoami`
+are not seen. Lower it to 6 if you prefer that trade.
+
+**Exceptions.** `rule = "sinks.input_reaches_sink"` with the sink facets
+(`script`, `script_sha256`, `uri`, `client_cidr`), for the admin console or
+deploy tool that runs what it is sent.
+
+**Limits.**
+
+- **Transformed input is not seen**: anything decoded, trimmed, escaped or
+  otherwise changed between the request and the sink
+  (`system(base64_decode($_POST['c']))`). PHP's own URL decoding does not
+  count; the rule compares the decoded value the script sees.
+- **GET, POST (urlencoded and multipart fields) and cookie values only.** Not
+  `php://input`, JSON bodies, request headers, uploaded file contents, the URL
+  path, or parameter names.
+- **String arguments only** (an array command to `proc_open` is not inspected).
+- Values shorter than `min_value_bytes` are not remembered, and only the first
+  64 qualifying values of a request are; a request can pad itself past that.
+- Long values are compared by their first 128 bytes.
+- Option injection with no shell metacharacter (`--output=/x`) inside a longer
+  command is not an event.
+- The quoting model is small (quotes and backslash; PHP comments). Heredocs,
+  `$(...)` nesting and shell comments are not modelled.
+- `include`: whole argument only; with the default compile hook
+  `include_once`/`require_once` see a resolved path, so a relative value does
+  not match there, and an include served from a warm opcache is not seen.
+- A fixed argument that happens to equal a request value of 8 or more bytes is
+  an event. That is why the default is `detect`.
+
+Verified by `lab/integration/input_sink.sh` on PHP 5.6, 7.4 and 8.3, including
+the benign request corpora replayed against an application that reaches every
+correlated sink (zero events required). Design:
+`docs/superpowers/specs/2026-12-05-howdah-input-sink-correlation-design.md`.
 
 ### Legacy-era sinks
 

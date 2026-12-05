@@ -494,6 +494,30 @@ pub struct SinkConfig {
     /// SOAP request guard (default `block`): refuse a prolog DTD/DOCTYPE or a
     /// malformed SOAP-ENC `arraySize` before `ext/soap` parses it.
     pub soap: SoapConfig,
+    /// Input-to-sink correlation (`input_reaches_sink`, default `detect`).
+    pub input_correlation: CorrelationConfig,
+}
+
+/// `[sinks.input_correlation]`: the `input_reaches_sink` rule. A GET/POST/
+/// cookie value of at least `min_value_bytes` bytes that reaches a command,
+/// code or include sink verbatim is logged (`detect`, the default) or the call
+/// is refused (`block`). Its `mode` is its own: it does not inherit
+/// `sinks.mode` (so `[sinks] mode = "block"` does not arm blocking here) and
+/// is independent of each sink's own mode. A global `off` or `[sinks] enabled
+/// = false` still silences it. See `crate::correlate`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CorrelationConfig {
+    pub mode: Mode,
+    /// Request values shorter than this are not remembered
+    /// (`CORR_MIN_VALUE_BYTES_FLOOR`..=`CORR_MAX_VALUE_BYTES`, default 8).
+    pub min_value_bytes: usize,
+}
+
+impl Default for CorrelationConfig {
+    fn default() -> Self {
+        CorrelationConfig { mode: Mode::Detect, min_value_bytes: crate::correlate::CORR_DEFAULT_MIN_VALUE_BYTES }
+    }
 }
 
 /// Settings of one legacy-era sink: a mode that inherits `sinks.mode`.
@@ -613,6 +637,7 @@ impl Default for SinkConfig {
             tls: LegacySinkConfig::default(),
             scheme_case: SchemeCaseConfig::default(),
             soap: SoapConfig::default(),
+            input_correlation: CorrelationConfig::default(),
         }
     }
 }
@@ -781,6 +806,17 @@ impl SinkConfig {
             Mode::Off
         } else {
             self.soap.mode
+        }
+    }
+
+    /// Effective `[sinks.input_correlation]` mode: off if the global mode is off
+    /// or sinks are disabled, else its own mode (default `detect`). Independent
+    /// of `sinks.mode` and the global `detect`/`block`.
+    pub fn input_correlation_mode(&self, global: Mode) -> Mode {
+        if global == Mode::Off || !self.enabled {
+            Mode::Off
+        } else {
+            self.input_correlation.mode
         }
     }
 
@@ -1001,6 +1037,15 @@ impl Config {
                         "sinks.command_exec.allow pattern {p:?}: '*' is only allowed as the final character"
                     )));
                 }
+            }
+        }
+        {
+            use crate::correlate::{CORR_MAX_VALUE_BYTES, CORR_MIN_VALUE_BYTES_FLOOR};
+            let n = raw.sinks.input_correlation.min_value_bytes;
+            if !(CORR_MIN_VALUE_BYTES_FLOOR..=CORR_MAX_VALUE_BYTES).contains(&n) {
+                return Err(ConfigError(format!(
+                    "sinks.input_correlation.min_value_bytes {n}: must be between {CORR_MIN_VALUE_BYTES_FLOOR} and {CORR_MAX_VALUE_BYTES}"
+                )));
             }
         }
         for h in &raw.sinks.ssrf.allow_hosts {
@@ -1414,6 +1459,34 @@ self_test = "off"
         let c = Config::from_toml("[inspect]\nmode = \"block\"\ncmdi = false").unwrap();
         assert_eq!(c.inspect.effective_mode(Mode::Block), Mode::Block);
         assert!(!c.inspect.class_enabled(crate::inspect::InspectClass::CommandInjection));
+    }
+
+    #[test]
+    fn input_correlation_defaults_and_bounds() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.sinks.input_correlation.mode, Mode::Detect);
+        assert_eq!(c.sinks.input_correlation.min_value_bytes, 8);
+        // Own mode: not inherited from sinks.mode or the global detect/block.
+        for g in [Mode::Detect, Mode::Block] {
+            assert_eq!(c.sinks.input_correlation_mode(g), Mode::Detect, "{g:?}");
+        }
+        assert_eq!(c.sinks.input_correlation_mode(Mode::Off), Mode::Off);
+        let c = Config::from_toml("[sinks]\nmode = \"block\"").unwrap();
+        assert_eq!(c.sinks.input_correlation_mode(Mode::Block), Mode::Detect);
+        let c = Config::from_toml("[sinks]\nenabled = false").unwrap();
+        assert_eq!(c.sinks.input_correlation_mode(Mode::Block), Mode::Off);
+        let c = Config::from_toml("[sinks.input_correlation]\nmode = \"block\"\nmin_value_bytes = 6").unwrap();
+        assert_eq!(c.sinks.input_correlation_mode(Mode::Detect), Mode::Block);
+        assert_eq!(c.sinks.input_correlation.min_value_bytes, 6);
+        for bad in [0, 3, 129] {
+            let e = Config::from_toml(&format!("[sinks.input_correlation]\nmin_value_bytes = {bad}")).unwrap_err();
+            assert!(e.to_string().contains("min_value_bytes"), "{e}");
+        }
+        assert!(Config::from_toml("[sinks.input_correlation]\nnope = 1").is_err());
+        assert_eq!(
+            serde_json::to_value(Config::from_toml("").unwrap()).unwrap()["sinks"]["input_correlation"]["mode"],
+            "detect"
+        );
     }
 
     #[test]

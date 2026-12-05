@@ -658,6 +658,9 @@ unsafe extern "C" fn post_deactivate() -> c_int {
 /// # Safety
 /// Single-threaded (NTS) request teardown; the statics are request-local.
 pub(crate) unsafe fn clear_request_state() {
+    // Input-to-sink correlation: zero the request values the core remembered
+    // for this request (null-safe, panic-safe, a no-op when none were kept).
+    core::howdah_request_forget_inputs(CTX);
     BEGUN = false;
     ENDED = false;
     MULTIPART = false;

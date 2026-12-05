@@ -209,8 +209,9 @@ lab/integration/matrix.sh 5.6 7.3 8.4
 Lab base images come from `lab/images/php-X.Y.Dockerfile`; build them first
 (tag them `lab-php-X.Y`).
 
-`tools/howdah-check` is a read-only helper for installing and verifying
-Howdah on a server. End users can download it on its own from the
+`tools/howdah-check` is a helper for installing and verifying Howdah on a
+server and for looking at a docroot after a compromise. Every subcommand is
+read-only except `quarantine --apply`. End users can download it on its own from the
 [latest release](https://github.com/howdah/howdah/releases/latest/download/howdah-check)
 (it is also bundled in each tarball):
 
@@ -218,11 +219,17 @@ Howdah on a server. End users can download it on its own from the
 tools/howdah-check detect              # list PHP installs, the Howdah package for each, and whether it is loaded
 tools/howdah-check web https://host/   # self-test over HTTP
 tools/howdah-check ini                 # read-only report of risky php.ini settings
+tools/howdah-check scan /var/www/html  # read-only report of files worth a look after a compromise
+tools/howdah-check quarantine ...      # move files you name out of the docroot, restorably (dry run unless --apply)
 ```
+
+`scan` reports structural indicators, not verdicts, and a clean scan is not
+proof of a clean site: see [docs/scan.md](docs/scan.md).
 
 ## Documentation
 
 - [Coverage](docs/coverage.md): what has been tested, and where
+- [After a compromise](docs/scan.md): `howdah-check scan` and `quarantine`, and their limits
 - [Package repositories](docs/install-repos.md) and [package layouts](docs/packaging-layouts.md): which package fits Surý, Remi, cPanel, Plesk, CloudLinux, distribution and DirectAdmin PHP
 - [Config editor](https://howdah.org/config/): build and validate `howdah.toml` in the browser with the extension's own parser
 - [Design document](docs/superpowers/specs/2026-10-22-howdah-design.md)

@@ -153,7 +153,9 @@ header. The second sends 2001 empty form fields, one over the default
 `max_parts` limit, which Howdah refuses with a 403 even in `detect` mode.
 Neither request carries an attack payload.
 
-`howdah-check` is a read-only POSIX shell script. It ships in every release
+`howdah-check` is a POSIX shell script, and `detect`, `web` and `ini` are
+read-only (the one subcommand that changes files is `quarantine --apply`, see
+[scan.md](scan.md)). It ships in every release
 tarball and as a
 [standalone release asset](https://github.com/howdah/howdah/releases/latest/download/howdah-check).
 

@@ -58,6 +58,30 @@ pub enum Source {
     Post,
     Cookie,
     Path,
+    /// A string value of a JSON request body (read by the script through
+    /// `php://input`). Scanned like a GET/POST/cookie value.
+    Json,
+    /// A request header value (`HTTP_*`). Remembered for input-to-sink
+    /// correlation only; never scanned by Layer 2.
+    Header,
+    /// The raw request body as one value. Remembered for input-to-sink
+    /// correlation only; never scanned by Layer 2.
+    Body,
+}
+
+impl Source {
+    /// The name used in event reasons.
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Get => "get",
+            Source::Post => "post",
+            Source::Cookie => "cookie",
+            Source::Path => "path",
+            Source::Json => "json",
+            Source::Header => "header",
+            Source::Body => "body",
+        }
+    }
 }
 
 pub fn class_rule(c: InspectClass) -> RuleId {

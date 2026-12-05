@@ -272,6 +272,8 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
         sys::howdah_refuse_disarm();
     }
     sys::howdah_phar_sig_reset();
+    // This request's modules are active: body reads from here on are its own.
+    crate::post_scan::request_activated();
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::Relaxed) && !CTX.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -622,6 +624,9 @@ unsafe fn exec_dir_decision() -> Option<(c_int, String)> {
 /// Called by PHP once per request at shutdown (NTS).
 unsafe extern "C" fn post_deactivate() -> c_int {
     let _ = catch_unwind(AssertUnwindSafe(|| clear_request_state()));
+    // From here on a body read is PHP draining this request's unread body
+    // (sapi_deactivate runs after us), until a new request shows itself.
+    crate::post_scan::request_deactivated();
     // CVE-2026-129289: consume the request body PHP left unread BEFORE PHP's own
     // (skipped-on-php://input) drain would have, so the leftover bytes can never
     // be parsed as the next FastCGI request on a reused connection. Gated in C on

@@ -36,6 +36,12 @@ builds the extension once; nginx (for php-fpm) and wrk run from
   (51200-byte multipart body: 8 text fields and 2 files), `sink_exec_include`
   (a script that calls `system('true')` and `include`s one file). The scripts
   read every superglobal, as real applications do, so PHP materializes them.
+  Two more are opt-in (`WORKLOADS=...`), not part of the default or CI set and
+  with no baseline: `post_form_1k_sink` (the 1 KB form posted to the sink
+  script) and `post_json_4k_sink` (a 4096-byte JSON body, `json_decode`d, then
+  the same two sinks). With `CONFIGS="noext l123_nocorr l123"` they show what
+  the input-to-sink correlation costs: `l123_nocorr` is `l123` with
+  `[sinks.input_correlation] mode = "off"`.
 - **Load:** wrk with one connection (`CONNS=1`), so each latency is one
   request's own time with no queueing anywhere; requests per second is for that
   one connection. `WARMUP` seconds (2) are discarded, then `DURATION` seconds

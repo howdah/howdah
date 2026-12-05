@@ -60,7 +60,8 @@ jobs:
         run: cargo fuzz run post_scan_diff -- -runs=20000 -max_total_time=60
 
   # The Layer-2/3 parsers that read attacker-influenced bytes (URLs, include
-  # targets, SOAP bodies, phar archives, serialized payloads, query strings).
+  # targets, SOAP bodies, phar archives, serialized payloads, query strings,
+  # JSON request bodies).
   # Each target asserts its guard's invariant, not just "no panic"; see the
   # header of each file in fuzz/fuzz_targets. Non-blocking like `bench`: red
   # means "look", and a real finding gets its own fix and regression test.
@@ -72,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ssrf_url, wrapper, soap_request, phar_sig, unserialize_scan, cgi_arg]
+        target: [ssrf_url, wrapper, soap_request, phar_sig, unserialize_scan, cgi_arg, json_strings]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

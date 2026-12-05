@@ -77,6 +77,9 @@ pub const HOWDAH_SRC_PATH: i32 = 3;
 /// bounded pass and a flood of ordinary variables must not be able to exhaust a
 /// budget ahead of it.
 pub const HOWDAH_SRC_QUERY: i32 = 4;
+/// A request header value (`HTTP_*`). Remembered for input-to-sink correlation
+/// only (`[sinks.input_correlation] headers`); never scanned by Layer 2.
+pub const HOWDAH_SRC_HEADER: i32 = 5;
 
 // Layer-3 sink ids (howdah_sink_check).
 pub const HOWDAH_SINK_COMMAND_EXEC: i32 = 0;
@@ -216,6 +219,19 @@ unsafe fn copy_script(p: *const c_char, len: usize) -> Option<String> {
     }
 }
 
+/// What the core does with this request's body bytes (`howdah_body_begin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyKind {
+    /// Not fed: no body, a multipart body, or nothing armed wants it.
+    Unwanted,
+    /// Fed, not yet known whether it is JSON (only whitespace so far).
+    Undecided,
+    /// Remembered as one value only.
+    Raw,
+    /// Remembered as one value, and lexed for JSON string values.
+    Json,
+}
+
 /// Request metadata for logging. Pointers are borrowed for the call only;
 /// any may be NULL (len ignored then).
 #[repr(C)]
@@ -288,6 +304,13 @@ pub struct howdah_ctx {
     inputs: crate::correlate::InputMemory,
     /// Effective `[sinks.input_correlation]` mode, resolved once.
     correlate_mode: Mode,
+    /// What `howdah_body_begin` decided about this request's body.
+    body_kind: BodyKind,
+    /// The JSON string extractor (about 16 KiB), allocated on the first body
+    /// that is lexed and kept for the worker's lifetime; reset (zeroed) with
+    /// `inputs`. `json_dirty` says it holds bytes of this request.
+    json: Option<Box<crate::jsonscan::JsonStrings>>,
+    json_dirty: bool,
     /// The record behind `sink_log` while that line is a Layer-4 finding the
     /// glue may still add script identity to (`howdah_sink_log_set_script`).
     /// `None` for every other line, and when `[behavior] script_identity` is
@@ -419,6 +442,9 @@ impl howdah_ctx {
             sink_log_extra: None,
             inputs: crate::correlate::InputMemory::new(),
             correlate_mode,
+            body_kind: BodyKind::Unwanted,
+            json: None,
+            json_dirty: false,
             sink_script_rec: None,
             exceptions,
             exceptions_log,
@@ -548,8 +574,13 @@ impl howdah_ctx {
         if tests::FORCE_PANIC.with(|f| f.get()) {
             panic!("injected test panic");
         }
+        // Header values and the raw body are remembered for correlation, not
+        // scanned: Layer 2's patterns on User-Agent or Referer would be noise.
+        if matches!(source, Source::Header | Source::Body) {
+            return Action::Allow;
+        }
         let ins = &self.config.inspect;
-        if !ins.enabled {
+        if !ins.enabled || (source == Source::Json && !ins.json) {
             return Action::Allow;
         }
         let limits = ins.limits;
@@ -583,14 +614,14 @@ impl howdah_ctx {
             InspectClass::PathTraversal => "path_traversal",
             InspectClass::CommandInjection => "command_injection",
         };
-        let src_name = match source {
-            Source::Get => "get",
-            Source::Post => "post",
-            Source::Cookie => "cookie",
-            Source::Path => "path",
-        };
         let n = &name[..name.len().min(64)];
-        let reason = format!("{class_name} pattern in {src_name} variable '{}'", String::from_utf8_lossy(n));
+        let reason = if source == Source::Json {
+            // A JSON string value has no variable name worth the name; keys
+            // are not tracked.
+            format!("{class_name} pattern in json body value")
+        } else {
+            format!("{class_name} pattern in {} variable '{}'", source.label(), String::from_utf8_lossy(n))
+        };
         let hit = LimitHit { rule, severity: Severity::Standard, detail: reason.clone() };
         self.apply_with_mode(&hit, mode, &overrides, &reason)
     }
@@ -832,11 +863,135 @@ impl howdah_ctx {
     /// no-op unless the rule is armed and the value is long enough. Never
     /// allocates; the value is never logged.
     fn remember_input(&mut self, source: Source, val: &[u8]) {
-        if self.correlate_mode == Mode::Off || source == Source::Path {
+        let ic = &self.config.sinks.input_correlation;
+        if self.correlate_mode == Mode::Off || (source == Source::Header && !ic.headers) {
             return;
         }
+        // The table ignores the sources it does not hold (path, raw body).
+        self.inputs.remember(source, val, ic.min_value_bytes);
+    }
+
+    /// True when the request body feeds the correlation table.
+    fn body_correlated(&self) -> bool {
+        self.correlate_mode != Mode::Off && self.config.sinks.input_correlation.body
+    }
+
+    /// Decide what to do with this request's body (called once, on its first
+    /// read): nothing, remember it as one value, and/or lex it as JSON. A JSON
+    /// `Content-Type` settles it; any other type is sniffed from the first
+    /// bytes, because `json_decode(file_get_contents('php://input'))` does
+    /// not look at the header either.
+    fn body_begin(&mut self, content_type: &[u8]) -> bool {
+        if self.json_dirty {
+            if let Some(j) = self.json.as_mut() {
+                j.reset();
+            }
+            self.json_dirty = false;
+        }
+        let scanned = self.config.inspect.enabled && self.config.inspect.json;
+        self.body_kind = if !self.body_correlated() && !scanned {
+            BodyKind::Unwanted
+        } else if crate::jsonscan::content_type_is_json(content_type) {
+            BodyKind::Json
+        } else {
+            BodyKind::Undecided
+        };
+        self.body_kind != BodyKind::Unwanted
+    }
+
+    /// The next chunk of the request body, as the SAPI read it. Remembers the
+    /// raw body (one value) and feeds the JSON extractor; each JSON string
+    /// value is remembered and scanned like a GET/POST/cookie value. Nothing
+    /// of the body is logged. Returns the most severe Layer 2 action of the
+    /// values completed by this chunk.
+    fn body_feed(&mut self, chunk: &[u8]) -> Action {
+        if self.body_kind == BodyKind::Unwanted || chunk.is_empty() {
+            return Action::Allow;
+        }
+        let correlated = self.body_correlated();
         let min = self.config.sinks.input_correlation.min_value_bytes;
-        self.inputs.remember(source, val, min);
+        if correlated {
+            self.inputs.remember_body(chunk, min);
+        }
+        if self.body_kind == BodyKind::Undecided {
+            self.body_kind = match crate::jsonscan::looks_like_json(chunk) {
+                Some(true) => BodyKind::Json,
+                Some(false) => BodyKind::Raw,
+                None => BodyKind::Undecided, // only whitespace so far
+            };
+        }
+        if self.body_kind != BodyKind::Json {
+            return Action::Allow;
+        }
+        // Taken out for the call so the callback can borrow the context.
+        let mut j = self.json.take().unwrap_or_else(|| Box::new(crate::jsonscan::JsonStrings::new()));
+        self.json_dirty = true;
+        let mut worst = Action::Allow;
+        j.feed(chunk, &mut |v, full| {
+            if correlated {
+                self.inputs.remember_len(Source::Json, v, full, min);
+            }
+            let a = self.inspect_value(Source::Json, b"", v);
+            if rank(a) > rank(worst) {
+                worst = a;
+            }
+        });
+        self.json = Some(j);
+        worst
+    }
+
+    /// Wipe everything remembered of this request's input: the correlation
+    /// table and the JSON extractor's buffer.
+    fn forget_inputs(&mut self) {
+        self.inputs.clear();
+        if self.json_dirty {
+            if let Some(j) = self.json.as_mut() {
+                j.reset();
+            }
+            self.json_dirty = false;
+        }
+        self.body_kind = BodyKind::Unwanted;
+    }
+
+    /// Input-to-sink correlation at an outbound call: is a remembered request
+    /// value the whole URL, or its host? `arg` is what the script passed to a
+    /// function the SSRF hooks watch. Allocates nothing unless something
+    /// matched; then the SSRF parser has the last word on whether the target
+    /// is a network target at all.
+    fn correlate_url_probe(&self, arg: &[u8], bare_host_ok: bool) -> Option<(Source, crate::correlate::UrlMatch)> {
+        if self.correlate_mode == Mode::Off || !self.config.sinks.input_correlation.outbound_url {
+            return None;
+        }
+        let hit = self.inputs.find_url(arg, bare_host_ok)?;
+        let form = if bare_host_ok { HostForm::BareHostOk } else { HostForm::SchemeRequired };
+        parse_host(arg, form).map(|_| hit)
+    }
+
+    /// The event for [`Self::correlate_url_probe`]. Detect only: a script that
+    /// fetches a URL it was given (a webhook, an avatar import, oEmbed) is
+    /// ordinary, so this never refuses the call, whatever the rule's mode.
+    fn correlate_url(
+        &mut self,
+        name: &[u8],
+        arg: &[u8],
+        bare_host_ok: bool,
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        let Some((source, kind)) = self.correlate_url_probe(arg, bare_host_ok) else {
+            return Action::Allow;
+        };
+        let rule = RuleId::InputReachesSink;
+        if let Some(m) = self.excepted(rule, script, sha, None) {
+            if self.exceptions_log {
+                self.sink_log_extra = Some(self.record(rule, Action::Excepted, m.log_reason()));
+            }
+            return Action::Allow;
+        }
+        let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
+        let reason = format!("{} value reached {n} verbatim ({})", source.label(), kind.label());
+        self.sink_log_extra = Some(self.record(rule, Action::Log, reason));
+        Action::Log
     }
 
     /// Input-to-sink correlation (`input_reaches_sink`): did a remembered
@@ -858,6 +1013,7 @@ impl howdah_ctx {
             SinkId::CommandExec => SinkClass::Command,
             SinkId::Eval | SinkId::Assert | SinkId::CreateFunction => SinkClass::Code,
             SinkId::Include => SinkClass::Path,
+            SinkId::Unserialize if self.config.sinks.input_correlation.unserialize => SinkClass::Serialized,
             _ => return Action::Allow,
         };
         // `inputs` is only ever filled while the rule is armed.
@@ -867,14 +1023,26 @@ impl howdah_ctx {
         let Some(hit) = self.inputs.find(arg, class) else {
             return Action::Allow;
         };
-        self.correlate_hit(hit, name, script, sha)
+        // `unserialize($_COOKIE[...])` of scalars and arrays is everywhere and
+        // harmless; only a value that asks for an object is an event.
+        let mut what = hit.kind.label();
+        if class == SinkClass::Serialized {
+            let scan = unserialize_classes(arg);
+            if !scan.has_classes() && !scan.capped {
+                return Action::Allow;
+            }
+            what = "whole argument, serialized object";
+        }
+        self.correlate_hit(hit, what, name, script, sha)
     }
 
     /// Record one correlation match (exception, mode, line). Shared by the
-    /// string sinks and the `proc_open` array form.
+    /// string sinks and the `proc_open` array form. `what` says how the value
+    /// sits in the argument.
     fn correlate_hit(
         &mut self,
         hit: crate::correlate::Hit,
+        what: &str,
         name: &[u8],
         script: Option<&str>,
         sha: Option<&[u8; 32]>,
@@ -887,14 +1055,8 @@ impl howdah_ctx {
             return Action::Allow;
         }
         let action = if self.correlate_mode == Mode::Block { Action::Block } else { Action::Log };
-        let src = match hit.source {
-            Source::Get => "get",
-            Source::Post => "post",
-            Source::Cookie => "cookie",
-            Source::Path => "path",
-        };
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
-        let reason = format!("{src} value reached {n} verbatim ({})", hit.kind.label());
+        let reason = format!("{} value reached {n} verbatim ({what})", hit.source.label());
         self.sink_log_extra = Some(self.record(rule, action, reason));
         action
     }
@@ -952,7 +1114,7 @@ impl howdah_ctx {
                 crate::sinks::argv_shell_command(&argv).and_then(|c| self.inputs.find(c, SinkClass::Command))
             });
             match hit {
-                Some(h) => self.correlate_hit(h, name, script, sha),
+                Some(h) => self.correlate_hit(h, h.kind.label(), name, script, sha),
                 None => Action::Allow,
             }
         };
@@ -1840,7 +2002,7 @@ pub unsafe extern "C" fn howdah_request_begin(
         c.inspect_bytes = 0;
         c.sink_log = None;
         c.sink_log_extra = None;
-        c.inputs.clear();
+        c.forget_inputs();
         c.sink_script_rec = None;
         c.meta = match meta.as_ref() {
             Some(m) => Meta {
@@ -2092,6 +2254,7 @@ pub unsafe extern "C" fn howdah_inspect_value(
         HOWDAH_SRC_POST => Some(Source::Post),
         HOWDAH_SRC_COOKIE => Some(Source::Cookie),
         HOWDAH_SRC_PATH => Some(Source::Path),
+        HOWDAH_SRC_HEADER => Some(Source::Header),
         HOWDAH_SRC_QUERY => None,
         _ => return HOWDAH_ALLOW,
     };
@@ -3805,9 +3968,150 @@ pub unsafe extern "C" fn howdah_request_forget_inputs(ctx: *mut howdah_ctx) {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        (*ctx).inputs.clear();
+        (*ctx).forget_inputs();
         (*ctx).sink_log_extra = None;
     }));
+}
+
+/// The request has a body that PHP is about to read (or the script is, through
+/// `php://input`): decide whether the core wants its bytes. Call once per
+/// request, before the first `howdah_body_feed`, for a body that is not
+/// `multipart/form-data`. `content_type` is the request's `Content-Type` (NULL
+/// when absent). Returns 1 when `howdah_body_feed` should be called for this
+/// request, else 0 (correlation's `body` source off and Layer 2 disabled, NULL
+/// ctx, panic).
+///
+/// # Safety
+/// `ctx` NULL or live; `content_type` NULL or valid for `content_type_len`.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_body_begin(
+    ctx: *mut howdah_ctx,
+    content_type: *const c_char,
+    content_type_len: usize,
+) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let ct: &[u8] = if content_type.is_null() || content_type_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(content_type as *const u8, content_type_len)
+        };
+        i32::from((*ctx).body_begin(ct))
+    }))
+    .unwrap_or(0)
+}
+
+/// The next chunk of the request body, exactly as the SAPI handed it over.
+/// The raw body is remembered as one value for input-to-sink correlation
+/// (source `body`); when the body is JSON (by `Content-Type`, or because it
+/// starts with `{` or `[`), each string value is remembered (source `json`)
+/// and scanned by Layer 2 like a GET/POST/cookie value. Bounded: see
+/// `crate::jsonscan` and `crate::correlate`. Nothing of the body is logged.
+/// Returns the Layer 2 action of the values this chunk completed (0 Allow, 1
+/// Log, 2 Block: the caller latches a block for the request-end refusal and
+/// keeps reading). NULL ctx or panic is 0.
+///
+/// # Safety
+/// `ctx` NULL or live; `buf` NULL or valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_body_feed(ctx: *mut howdah_ctx, buf: *const c_char, len: usize) -> i32 {
+    if ctx.is_null() || buf.is_null() || len == 0 {
+        return HOWDAH_ALLOW;
+    }
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        code((*ctx).body_feed(std::slice::from_raw_parts(buf as *const u8, len)))
+    }));
+    r.unwrap_or_else(|_| {
+        report_panic(ctx);
+        HOWDAH_ALLOW
+    })
+}
+
+/// 1 iff outbound-URL correlation is on (`[sinks.input_correlation]` mode not
+/// off, `outbound_url = true`, sinks enabled). NULL ctx or panic is 0.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_correlate_url_armed(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let c = &*ctx;
+        i32::from(c.correlate_mode != Mode::Off && c.config.sinks.input_correlation.outbound_url)
+    }))
+    .unwrap_or(0)
+}
+
+/// Cheap first half of the outbound-URL correlation: 1 iff a remembered
+/// request value is the whole target `url` of an outbound call or its host
+/// (see `InputMemory::find_url`). `bare_host_ok != 0` for the callers whose
+/// argument may be a bare `host[:port]` (the socket openers, curl). Writes no
+/// line and allocates nothing when it answers 0; the caller then asks
+/// `howdah_correlate_url_at` for the event. NULL ctx or panic is 0.
+///
+/// # Safety
+/// `ctx` NULL or live; `url` NULL or valid for `url_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_correlate_url_probe(
+    ctx: *mut howdah_ctx,
+    url: *const c_char,
+    url_len: usize,
+    bare_host_ok: i32,
+) -> i32 {
+    if ctx.is_null() || url.is_null() || url_len == 0 {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let u = std::slice::from_raw_parts(url as *const u8, url_len);
+        i32::from((*ctx).correlate_url_probe(u, bare_host_ok != 0).is_some())
+    }))
+    .unwrap_or(0)
+}
+
+/// The `input_reaches_sink` event for an outbound call whose target is a
+/// request value: `name` is the PHP function, `script`/`sha256` the executing
+/// script for `[[exceptions]]`. Detect only: returns 0 Allow or 1 Log, never
+/// Block. The line (taken with `howdah_take_sink_log_line`) names the source,
+/// the function and `whole URL` or `URL host`; never the URL or the host.
+///
+/// # Safety
+/// `ctx` NULL or live; each pointer NULL or valid for its length.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn howdah_correlate_url_at(
+    ctx: *mut howdah_ctx,
+    name: *const c_char,
+    name_len: usize,
+    url: *const c_char,
+    url_len: usize,
+    bare_host_ok: i32,
+    script: *const c_char,
+    script_len: usize,
+    sha256: *const u8,
+    sha256_len: usize,
+) -> i32 {
+    if ctx.is_null() || url.is_null() || url_len == 0 {
+        return HOWDAH_ALLOW;
+    }
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let n: &[u8] = if name.is_null() || name_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(name as *const u8, name_len)
+        };
+        let u = std::slice::from_raw_parts(url as *const u8, url_len);
+        let s = copy_script(script, script_len);
+        let h = copy_sha(sha256, sha256_len);
+        code((*ctx).correlate_url(n, u, bare_host_ok != 0, s.as_deref(), h.as_ref()))
+    }));
+    r.unwrap_or_else(|_| {
+        report_panic(ctx);
+        HOWDAH_ALLOW
+    })
 }
 
 // ---- Layer-4 script identity on the event line -----------------------------
@@ -6987,5 +7291,372 @@ mod tests {
             HOWDAH_ALLOW
         );
         unsafe { howdah_free(c) };
+        unsafe { howdah_free(c) };
+    }
+
+    // ---- correlation sources: JSON body, raw body, headers ----
+
+    /// Begin a body with this Content-Type and feed it in `step`-byte chunks.
+    /// Returns what `howdah_body_begin` said and the worst feed action.
+    fn body(c: *mut howdah_ctx, ct: &str, data: &[u8], step: usize) -> (i32, i32) {
+        let wanted = unsafe { howdah_body_begin(c, ct.as_ptr() as _, ct.len()) };
+        let mut worst = HOWDAH_ALLOW;
+        if wanted == 1 {
+            for ch in data.chunks(step.max(1)) {
+                worst = worst.max(unsafe { howdah_body_feed(c, ch.as_ptr() as _, ch.len()) });
+            }
+        }
+        (wanted, worst)
+    }
+
+    fn corr_lines(c: *mut howdah_ctx) -> Vec<String> {
+        sink_lines(c).into_iter().filter(|l| l.contains("\"rule\":\"input_reaches_sink\"")).collect()
+    }
+
+    const ALLOW_ALL: &str = "[sinks.command_exec]\nallow = [\"*\"]\n[sinks.eval]\nmode = \"off\"\n";
+
+    #[test]
+    fn correlation_json_body_value_reaching_a_sink() {
+        let doc = br#"{"job":{"name":"nightly","cmd":"echo MARKER_12345"},"args":["plain","echo MARKER_START"]}"#;
+        for step in [1usize, 7, 4096] {
+            let c = init(ALLOW_ALL);
+            begin(c);
+            assert_eq!(body(c, "application/json", doc, step), (1, HOWDAH_ALLOW));
+            assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
+            let l = corr_lines(c);
+            assert_eq!(l.len(), 1, "{l:?}");
+            assert!(l[0].contains("json value reached system verbatim (whole argument)"), "{l:?}");
+            assert!(!l[0].contains("MARKER") && !l[0].contains("nightly") && !l[0].contains("cmd"), "{l:?}");
+            assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "exec", b"echo MARKER_START 2>&1"), HOWDAH_LOG);
+            assert!(corr_lines(c)[0].contains("json value reached exec verbatim (start of argument)"));
+            // A key is not a value; a short value is not remembered.
+            assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"nightly"), HOWDAH_ALLOW);
+            assert!(corr_lines(c).is_empty());
+            unsafe { howdah_free(c) };
+        }
+    }
+
+    #[test]
+    fn correlation_json_is_sniffed_whatever_the_content_type_says() {
+        let doc = br#"  {"cmd":"echo MARKER_12345"}"#;
+        for ct in ["text/plain", "", "application/x-www-form-urlencoded", "application/octet-stream"] {
+            let c = init(ALLOW_ALL);
+            begin(c);
+            assert_eq!(body(c, ct, doc, 5).0, 1, "{ct}");
+            sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345");
+            assert!(corr_lines(c).iter().any(|l| l.contains("json value reached system")), "{ct}");
+            unsafe { howdah_free(c) };
+        }
+        // Not JSON-shaped and not declared JSON: no string values, only the body.
+        let c = init(ALLOW_ALL);
+        begin(c);
+        body(c, "text/plain", br#"note "echo MARKER_12345" end"#, 5);
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345");
+        assert!(corr_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_raw_body_reaching_a_sink() {
+        for (ct, data) in [("text/plain", &b"echo MARKER_12345"[..]), ("application/x-www-form-urlencoded", b"echo MARKER_12345"), ("application/json", br#"["echo MARKER_12345"]"#)] {
+            let c = init(ALLOW_ALL);
+            begin(c);
+            body(c, ct, data, 3);
+            assert_eq!(sink(c, HOWDAH_SINK_EVAL, "eval", data), HOWDAH_LOG, "{ct}");
+            let l = corr_lines(c);
+            assert_eq!(l.len(), 1, "{ct} {l:?}");
+            assert!(l[0].contains("body value reached eval verbatim (whole argument)"), "{l:?}");
+            assert!(!l[0].contains("MARKER"), "{l:?}");
+            unsafe { howdah_free(c) };
+        }
+    }
+
+    #[test]
+    fn layer2_scans_json_string_values() {
+        let doc = br#"{"q":"' OR 1=1 --","note":"select your plan from the list"}"#;
+        let c = init("");
+        begin(c);
+        assert_eq!(body(c, "application/json", doc, 9), (1, HOWDAH_LOG));
+        let line = take(c).expect("log line");
+        assert!(line.contains("\"rule\":\"sql_injection\"") && line.contains("\"action\":\"log\""), "{line}");
+        assert!(line.contains("sql_injection pattern in json body value"), "{line}");
+        assert!(line.contains("\"layer\":2"), "{line}");
+        assert!(!line.contains("OR 1=1"), "{line}");
+        unsafe { howdah_free(c) };
+
+        // Block mode: the feed reports it, the body keeps flowing.
+        let c = init("[inspect]\nmode = \"block\"");
+        begin(c);
+        assert_eq!(body(c, "application/json", doc, 9).1, HOWDAH_BLOCK);
+        assert_eq!(unsafe { howdah_request_end(c) }, HOWDAH_BLOCK);
+        unsafe { howdah_free(c) };
+
+        // Benign prose and the scan budgets.
+        let c = init("[inspect.limits]\nmax_values = 2");
+        begin(c);
+        let padded = br#"["one value","two value","' OR 1=1 --"]"#;
+        assert_eq!(body(c, "application/json", padded, 64).1, HOWDAH_ALLOW, "third value is past max_values");
+        unsafe { howdah_free(c) };
+
+        // [inspect] json = false: the other sources are still scanned, JSON
+        // values are not, and correlation still gets them.
+        let c = init("[inspect]\njson = false\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        assert_eq!(body(c, "application/json", doc, 9), (1, HOWDAH_ALLOW));
+        assert!(take(c).is_none());
+        assert!(!unsafe { (*c).inputs.is_empty() });
+        assert_eq!(inspect(c, HOWDAH_SRC_GET, "q", b"' OR 1=1 --"), HOWDAH_LOG);
+        unsafe { howdah_free(c) };
+        // ... and with correlation not wanting the body either, it is not fed.
+        let c = init("[inspect]\njson = false\n[sinks.input_correlation]\nbody = false");
+        begin(c);
+        assert_eq!(body(c, "application/json", doc, 9).0, 0);
+        unsafe { howdah_free(c) };
+
+        // [inspect] off: no scan, but correlation still gets the values.
+        let c = init("[inspect]\nenabled = false\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        assert_eq!(body(c, "application/json", doc, 9), (1, HOWDAH_ALLOW));
+        assert!(take(c).is_none());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_body_switch_and_off_modes() {
+        let doc = br#"{"cmd":"echo MARKER_12345"}"#;
+        // body = false: Layer 2 still lexes JSON, correlation remembers nothing.
+        let c = init("[sinks.input_correlation]\nbody = false\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        assert_eq!(body(c, "application/json", br#"{"q":"' OR 1=1 --","cmd":"echo MARKER_12345"}"#, 9), (1, HOWDAH_LOG));
+        assert!(unsafe { (*c).inputs.is_empty() });
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345");
+        assert!(corr_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+        // Nothing wants the body: the glue is told not to feed it.
+        for off in ["[sinks.input_correlation]\nbody = false\n[inspect]\nenabled = false", "mode = \"off\"\n[inspect]\nenabled = false", "[sinks]\nenabled = false\n[inspect]\nenabled = false"] {
+            let c = init(off);
+            begin(c);
+            assert_eq!(body(c, "application/json", doc, 9).0, 0, "{off}");
+            assert_eq!(unsafe { howdah_body_feed(c, doc.as_ptr() as _, doc.len()) }, HOWDAH_ALLOW);
+            assert!(unsafe { (*c).inputs.is_empty() }, "{off}");
+            unsafe { howdah_free(c) };
+        }
+        // NULL-safety.
+        unsafe {
+            assert_eq!(howdah_body_begin(std::ptr::null_mut(), std::ptr::null(), 0), 0);
+            assert_eq!(howdah_body_feed(std::ptr::null_mut(), doc.as_ptr() as _, doc.len()), HOWDAH_ALLOW);
+            let c = init("");
+            begin(c);
+            assert_eq!(howdah_body_begin(c, std::ptr::null(), 0), 1);
+            assert_eq!(howdah_body_feed(c, std::ptr::null(), 5), HOWDAH_ALLOW);
+            howdah_free(c);
+        }
+    }
+
+    #[test]
+    fn correlation_body_state_is_per_request_and_wiped() {
+        let c = init(ALLOW_ALL);
+        begin(c);
+        // An unfinished string is sitting in the extractor's buffer.
+        body(c, "application/json", br#"{"cmd":"echo MARKER_12345","tail":"echo MARKER_UNFINISHED"#, 11);
+        assert!(!unsafe { (*c).inputs.is_empty() });
+        unsafe { howdah_request_forget_inputs(c) };
+        assert!(unsafe { (*c).inputs.is_empty() });
+        assert!(!unsafe { (*c).json_dirty });
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345");
+        assert!(corr_lines(c).is_empty());
+        // Bytes that arrive after the wipe (a late drain) are not wanted.
+        assert_eq!(unsafe { howdah_body_feed(c, b"[\"echo MARKER_12345\"]".as_ptr() as _, 21) }, HOWDAH_ALLOW);
+        assert!(unsafe { (*c).inputs.is_empty() });
+        // The next request does not inherit the previous body's lexer state:
+        // were the open string still open, this value would be glued to it.
+        begin(c);
+        body(c, "application/json", br#"["echo MARKER_SECOND"]"#, 4);
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_SECOND");
+        assert_eq!(corr_lines(c).len(), 1);
+        begin(c);
+        assert!(unsafe { (*c).inputs.is_empty() });
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_header_values() {
+        let c = init(ALLOW_ALL);
+        begin(c);
+        assert_eq!(inspect(c, HOWDAH_SRC_HEADER, "HTTP_USER_AGENT", b"echo MARKER_12345"), HOWDAH_ALLOW);
+        // Layer 2 does not scan header values, whatever they look like.
+        assert_eq!(inspect(c, HOWDAH_SRC_HEADER, "HTTP_REFERER", b"' OR 1=1 -- ; cat /etc/passwd"), HOWDAH_ALLOW);
+        assert!(take(c).is_none());
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "passthru", b"echo MARKER_12345"), HOWDAH_LOG);
+        let l = corr_lines(c);
+        assert!(l[0].contains("header value reached passthru verbatim (whole argument)"), "{l:?}");
+        assert!(!l[0].contains("USER_AGENT") && !l[0].contains("MARKER"), "{l:?}");
+        unsafe { howdah_free(c) };
+
+        let c = init("[sinks.input_correlation]\nheaders = false\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_HEADER, "HTTP_USER_AGENT", b"echo MARKER_12345");
+        inspect(c, HOWDAH_SRC_POST, "c", b"echo MARKER_POST1");
+        assert_eq!(unsafe { (*c).inputs.len() }, 1, "headers off leaves the other sources alone");
+        sink(c, HOWDAH_SINK_COMMAND_EXEC, "passthru", b"echo MARKER_12345");
+        assert!(corr_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    // ---- correlation targets: unserialize, outbound URLs ----
+
+    #[test]
+    fn correlation_unserialize_needs_object_tokens_and_the_whole_argument() {
+        let obj = b"O:8:\"stdClass\":1:{s:1:\"a\";i:1;}";
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_COOKIE, "prefs", obj);
+        inspect(c, HOWDAH_SRC_COOKIE, "cart", b"a:2:{i:0;s:3:\"abc\";i:1;i:42;}");
+        inspect(c, HOWDAH_SRC_POST, "name", b"stdClass-like text");
+        // The unserialize sink itself is off by default: the only line is ours.
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", obj), HOWDAH_LOG);
+        let l = sink_lines(c);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert!(l[0].contains("\"rule\":\"input_reaches_sink\"") && l[0].contains("\"action\":\"log\""), "{l:?}");
+        assert!(l[0].contains("cookie value reached unserialize verbatim (whole argument, serialized object)"), "{l:?}");
+        assert!(!l[0].contains("stdClass") && !l[0].contains("prefs"), "{l:?}");
+        // Scalars and arrays from the request are not an event.
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", b"a:2:{i:0;s:3:\"abc\";i:1;i:42;}"), HOWDAH_ALLOW);
+        // An object that did not come from the request is not an event.
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", b"O:8:\"stdClass\":0:{}"), HOWDAH_ALLOW);
+        // The value wrapped in something else is not the whole argument.
+        let mut wrapped = b"a:1:{i:0;".to_vec();
+        wrapped.extend_from_slice(obj);
+        wrapped.push(b'}');
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", &wrapped), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+
+        // The sink's own rule keeps its behaviour; both lines are written.
+        let c = init("[sinks.unserialize]\nmode = \"detect\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "data", obj);
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", obj), HOWDAH_LOG);
+        let l = sink_lines(c);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert!(l[0].contains("\"rule\":\"unserialize\"") && l[1].contains("post value reached unserialize"), "{l:?}");
+        unsafe { howdah_free(c) };
+
+        // block refuses the call; the switch turns only this target off.
+        let c = init("[sinks.input_correlation]\nmode = \"block\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "data", obj);
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", obj), HOWDAH_BLOCK);
+        unsafe { howdah_free(c) };
+        let c = init("[sinks.input_correlation]\nunserialize = false\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "data", obj);
+        inspect(c, HOWDAH_SRC_POST, "c", b"echo MARKER_12345");
+        assert_eq!(sink(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", obj), HOWDAH_ALLOW);
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
+        unsafe { howdah_free(c) };
+    }
+
+    fn url_probe(c: *mut howdah_ctx, url: &str, bare: i32) -> i32 {
+        unsafe { howdah_correlate_url_probe(c, url.as_ptr() as _, url.len(), bare) }
+    }
+    fn url_at(c: *mut howdah_ctx, name: &str, url: &str, bare: i32, script: &str) -> i32 {
+        unsafe {
+            howdah_correlate_url_at(
+                c,
+                name.as_ptr() as _,
+                name.len(),
+                url.as_ptr() as _,
+                url.len(),
+                bare,
+                script.as_ptr() as _,
+                script.len(),
+                std::ptr::null(),
+                0,
+            )
+        }
+    }
+
+    #[test]
+    fn correlation_outbound_url_is_detect_only() {
+        let whole = "http://192.0.2.10/hook?id=1";
+        for toml in ["", "[sinks.input_correlation]\nmode = \"block\""] {
+            let c = init(toml);
+            begin(c);
+            assert_eq!(unsafe { howdah_correlate_url_armed(c) }, 1);
+            inspect(c, HOWDAH_SRC_POST, "callback", whole.as_bytes());
+            inspect(c, HOWDAH_SRC_GET, "host", b"internal.example.test");
+            inspect(c, HOWDAH_SRC_GET, "file", b"/var/data/report.csv");
+            assert_eq!(url_probe(c, whole, 0), 1);
+            // Never a block, whatever the rule's mode.
+            assert_eq!(url_at(c, "file_get_contents", whole, 0, "/srv/app/hook.php"), HOWDAH_LOG, "{toml}");
+            let l = sink_lines(c);
+            assert_eq!(l.len(), 1, "{l:?}");
+            assert!(l[0].contains("\"rule\":\"input_reaches_sink\"") && l[0].contains("\"action\":\"log\""), "{l:?}");
+            assert!(l[0].contains("post value reached file_get_contents verbatim (whole URL)"), "{l:?}");
+            assert!(!l[0].contains("192.0.2.10") && !l[0].contains("callback") && !l[0].contains("hook?"), "{l:?}");
+            assert_eq!(url_at(c, "curl_exec", "https://internal.example.test/api/status", 1, ""), HOWDAH_LOG);
+            let l = sink_lines(c);
+            assert!(l[0].contains("get value reached curl_exec verbatim (URL host)"), "{l:?}");
+            assert!(!l[0].contains("internal.example.test"), "{l:?}");
+            assert_eq!(url_at(c, "fsockopen", "internal.example.test", 1, ""), HOWDAH_LOG);
+            assert!(sink_lines(c)[0].contains("get value reached fsockopen verbatim (URL host)"));
+            // A local file a request named is not an outbound call.
+            assert_eq!(url_probe(c, "/var/data/report.csv", 0), 0);
+            assert_eq!(url_at(c, "fopen", "/var/data/report.csv", 0, ""), HOWDAH_ALLOW);
+            // A fixed URL beside unrelated request values.
+            assert_eq!(url_probe(c, "https://api.example.test/v2/rates?base=EUR", 0), 0);
+            assert!(sink_lines(c).is_empty());
+            unsafe { howdah_free(c) };
+        }
+    }
+
+    #[test]
+    fn correlation_outbound_url_needs_a_network_target() {
+        let c = init("");
+        begin(c);
+        // Values that are wrapper URLs, not network targets: the SSRF parser
+        // has the last word, so reading them through a URL sink is no event.
+        inspect(c, HOWDAH_SRC_GET, "f", b"php://filter/resource=index.php");
+        inspect(c, HOWDAH_SRC_GET, "g", b"file:///var/data/report.csv");
+        assert_eq!(url_probe(c, "php://filter/resource=index.php", 0), 0);
+        assert_eq!(url_probe(c, "file:///var/data/report.csv", 0), 0);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn correlation_outbound_url_switch_and_exception() {
+        let whole = "http://192.0.2.10/hook?id=1";
+        for off in ["[sinks.input_correlation]\noutbound_url = false", "[sinks.input_correlation]\nmode = \"off\"", "[sinks]\nenabled = false"] {
+            let c = init(off);
+            begin(c);
+            assert_eq!(unsafe { howdah_correlate_url_armed(c) }, 0, "{off}");
+            inspect(c, HOWDAH_SRC_POST, "callback", whole.as_bytes());
+            assert_eq!(url_probe(c, whole, 0), 0, "{off}");
+            assert_eq!(url_at(c, "file_get_contents", whole, 0, ""), HOWDAH_ALLOW, "{off}");
+            assert!(sink_lines(c).is_empty());
+            unsafe { howdah_free(c) };
+        }
+        // outbound_url = false leaves the other targets alone.
+        let c = init("[sinks.input_correlation]\noutbound_url = false\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "c", b"echo MARKER_12345");
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
+        unsafe { howdah_free(c) };
+        // The webhook sender that fetches what it is given: a scoped exception.
+        let toml = "exceptions_log = true\n[[exceptions]]\nrule = \"sinks.input_reaches_sink\"\nscript = \"/srv/app/webhooks/send.php\"\nreason = \"webhook sender\"";
+        let c = init(toml);
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "callback", whole.as_bytes());
+        assert_eq!(url_at(c, "curl_exec", whole, 1, "/srv/app/webhooks/send.php"), HOWDAH_ALLOW);
+        let l = sink_lines(c);
+        assert!(l.len() == 1 && l[0].contains("\"action\":\"excepted\""), "{l:?}");
+        assert_eq!(url_at(c, "curl_exec", whole, 1, "/srv/app/other.php"), HOWDAH_LOG);
+        unsafe {
+            assert_eq!(howdah_correlate_url_armed(std::ptr::null_mut()), 0);
+            assert_eq!(howdah_correlate_url_probe(std::ptr::null_mut(), whole.as_ptr() as _, whole.len(), 0), 0);
+            assert_eq!(howdah_correlate_url_probe(c, std::ptr::null(), 4, 0), 0);
+            howdah_free(c);
+        }
     }
 }

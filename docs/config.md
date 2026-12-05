@@ -237,6 +237,25 @@ attacker. That is why it logs by default: use the log to see what is
 happening, and fix the application (parameterized queries, path
 normalization, no shell calls on user input) rather than rely on this layer.
 
+**What is scanned.** Decoded GET, POST and cookie values, the request path,
+and the **string values of a JSON request body**. A body is read as JSON when
+its `Content-Type` is `application/json`, `text/json` or a `+json` type, or
+when it starts with `{` or `[` (applications call `json_decode` without
+checking the header, so the header is not trusted). Strings are decoded as
+`json_decode` decodes them (`\"`, `\\`, `\n`, `\uXXXX` and surrogate pairs), at
+any nesting depth; object keys are not scanned. Each string counts as one
+value against `[inspect.limits]`; at most the first 256 KiB of a body are
+read. The event reason is `<class> pattern in json body value` and names no
+key. A POST body is read by PHP before the script, so `block` refuses the
+request before the script runs; a PUT or PATCH body is seen only when the
+script reads `php://input`, by which time the script is running, and `block`
+is then best-effort at the end of the request. JSON bodies carry more free
+text than form fields; expect more Layer 2 lines from JSON APIs. The scan
+costs what it costs for any value, about 20 microseconds per KB of strings
+(some 75 for a 4 KB body with 81 strings, measured in the core);
+`json = false` turns it off for JSON bodies only. Request headers, XML bodies
+and uploaded file contents are not scanned.
+
 `[inspect]` lives in the TOML file named by the `howdah.config` php.ini
 setting, not in `howdah.ini` itself. Its mode is independent of the global
 `mode`.
@@ -248,6 +267,7 @@ mode = "detect"         # detect = log only (default); block; off. INDEPENDENT o
 sqli = true             # per-class toggles
 traversal = true
 cmdi = true
+json = true             # also scan the string values of JSON request bodies
 cgi_arg = "block"       # php-cgi argument injection (CVE-2012-1823, CVE-2024-4577): block (default), detect = log only, off
 
 [inspect.limits]
@@ -410,6 +430,10 @@ allow_paths = []          # directories include/require may load from
 [sinks.input_correlation] # input_reaches_sink: a request value reached a sink verbatim. See below.
 # mode = "detect"         # detect (default, log only) | block | off. Its OWN mode: not inherited from sinks.mode.
 # min_value_bytes = 8     # request values shorter than this are not remembered (4..128)
+# headers = true          # remember request header values (HTTP_* in $_SERVER)
+# body = true             # remember the raw body and the string values of a JSON body
+# unserialize = true      # also flag a request value with object tokens reaching unserialize() whole
+# outbound_url = true     # also flag a request value that is the URL or host of an outbound call (log only, always)
 
 # New in 1.3. Both are OFF by default and are armed only by an explicit
 # per-sink mode (neither sinks.mode nor howdah.mode arms them).
@@ -795,17 +819,39 @@ known gaps above are pinned by checks that fail if they ever close. Results in
 
 ### Input-to-sink correlation (`input_reaches_sink`)
 
-Howdah sees both ends of a request in one process: every decoded GET, POST and
-cookie value on the way in, and the argument of every guarded sink. This rule
-connects them. It writes an `input_reaches_sink` event when **a value that
-arrived in this request is in a sink's argument byte for byte, in a position
-where it acts as command or code**. It logs by default and never logs the value.
+Howdah sees both ends of a request in one process: the values on the way in,
+and the argument of every guarded sink. This rule connects them. It writes an
+`input_reaches_sink` event when **a value that arrived in this request is in a
+sink's argument byte for byte, in a position where it acts as command or
+code**. It logs by default and never logs the value.
 
 ```toml
 [sinks.input_correlation]
 mode = "detect"        # detect (default) | block | off
 min_value_bytes = 8    # 4..128
+headers = true         # request header values
+body = true            # the raw body, and JSON body string values
+unserialize = true     # the unserialize target
+outbound_url = true    # the outbound-call target (log only, whatever the mode)
 ```
+
+**Sources.** The `reason` names one of:
+
+| Source | What is remembered |
+|---|---|
+| `get`, `post`, `cookie` | each decoded value PHP registers (urlencoded and multipart fields) |
+| `json` | each string value of a JSON request body, decoded as `json_decode` decodes it, at any depth. Keys are not values. Read as JSON by `Content-Type` (`application/json`, `text/json`, `+json`) or when the body starts with `{` or `[` |
+| `body` | the raw request body as one value, for `system(file_get_contents('php://input'))`. Every body that is not multipart |
+| `header` | each request header value (`HTTP_*` in `$_SERVER`). Never scanned by Layer 2 |
+
+`headers = false` drops the last row, `body = false` the two before it.
+
+**When a body is known.** PHP reads a POST body before the script starts, so
+its values are known for the whole script. A PUT, PATCH or DELETE body is read
+only when the script reads `php://input`; its values are known from that
+moment. Howdah does not read a body early: a script cannot pass body bytes to
+a sink before it has read them. Measured on PHP 5.4, 5.6, 7.4 and 8.3 with the
+built-in server and on 5.6 and 8.3 with php-fpm behind nginx.
 
 | Sink class | Functions | Matches that count |
 |---|---|---|
@@ -813,6 +859,8 @@ min_value_bytes = 8    # 4..128
 | program | `proc_open` with an array command (PHP 7.4+): its first element | whole only |
 | code | `eval`; string `assert` and `create_function` (PHP before 8.0) | whole, start, inside |
 | path | `include` / `require` | whole only |
+| serialized | `unserialize` | whole, and only when the value contains an object (`O:` / `C:`) |
+| outbound | `file_get_contents`, `fopen`, `get_headers`, `fsockopen`, `pfsockopen`, `stream_socket_client`, `curl_exec` | whole URL, or exactly the host / `host:port`. **Log only** |
 
 The event's `reason` names the input source, the function and the match kind,
 for example `post value reached system verbatim (whole argument)`:
@@ -829,6 +877,19 @@ for example `post value reached system verbatim (whole argument)`:
   `$`, a backtick, `"` or `\` inside double quotes. In PHP code it means
   anything other than letters, digits, `_ . + -` and whitespace outside a
   string, `$`, `"` or `\` inside a double-quoted string.
+
+- **whole argument, serialized object** (`unserialize`): the argument is the
+  value, and it holds at least one serialized object. A request that supplies
+  scalars or arrays to `unserialize()` is not an event. The `unserialize`
+  sink's own rule and `allow_classes` are separate and unchanged; this works
+  with that sink off (the default). `block` makes the call return `false`.
+- **whole URL** / **URL host** (outbound calls): the target of the call is the
+  value, or the value is exactly its host (or `host:port`). A local file path
+  never matches. This is **never refused**, even with `mode = "block"`: an
+  application that fetches a URL it was given (a webhook sender, an importer,
+  an image proxy) does this by design, and will write one event per use. Give
+  that script an exception, or set `outbound_url = false`. It needs the
+  outbound-call hooks, which the default configuration installs.
 
 **`proc_open` with an array command** runs a program with no shell, so the
 rule asks a different question there: did the request choose the *program*? It
@@ -864,9 +925,16 @@ or `[behavior] deny_exec_dirs` is on; if you turn all of those off, no hook is
 installed and this rule does not see `eval`/`include`. `assert` and
 `create_function` are seen while that legacy sink's mode is not `off`.
 
-**Cost and bounds.** At most 64 values of at least `min_value_bytes` bytes are
-remembered per request, by their first 128 bytes, in a fixed 8 KiB table inside
-the worker (no allocation). The table is zeroed when the request ends. A sink
+**Cost and bounds.** At most 128 values of at least `min_value_bytes` bytes
+are remembered per request, by their first 128 bytes, plus the raw body, in a
+fixed table of about 20 KiB inside the worker (no allocation). A worker that
+has seen a JSON body also keeps one 16 KiB buffer for the string being read.
+Both are zeroed when the request ends. Each of `get`, `post`, `cookie`, `json`
+and `header` has 16 slots no other source can take. When a request carries
+more values than fit, the ones kept are a random sample chosen with a key the
+client cannot know, drawn anew for each request: padding a request with junk
+lowers the chance that a given value is remembered but cannot push it out for
+certain, and junk in one source never displaces another source's 16. A sink
 call in a request that carried no such value costs nothing extra; otherwise one
 pass over the first 64 KiB of the argument. `min_value_bytes` defaults to 8
 because shorter values (`1`, `en`, `date`, `status`) coincide with fixed
@@ -883,17 +951,28 @@ deploy tool that runs what it is sent.
   otherwise changed between the request and the sink
   (`system(base64_decode($_POST['c']))`). PHP's own URL decoding does not
   count; the rule compares the decoded value the script sees.
-- **GET, POST (urlencoded and multipart fields) and cookie values only.** Not
-  `php://input`, JSON bodies, request headers, uploaded file contents, the URL
-  path, or parameter names.
+- **Not seen as sources:** XML and other structured bodies (only as the raw
+  body), uploaded file contents, the URL path, parameter names and JSON keys,
+  and headers a script reads without `$_SERVER` (`getallheaders()`,
+  `getenv()`): PHP registers header values only when it builds `$_SERVER`.
 - **An argument PHP converts to a string is seen as that string** (an int, a
   float, an object with `__toString`). In a `proc_open` array command only the
   program and a plain `sh -c` command line are compared, as described above:
   not other arguments, not `bash -lc`, `env sh -c` or `busybox sh -c`, and not
   elements past the 64th or bytes past 8192.
-- Values shorter than `min_value_bytes` are not remembered, and only the first
-  64 qualifying values of a request are; a request can pad itself past that.
-- Long values are compared by their first 128 bytes.
+- Values shorter than `min_value_bytes` are not remembered.
+- **Padding still helps an attacker, in proportion.** With more values in one
+  source than the table holds, a given value is remembered with a chance of
+  about slots / values: no less than roughly 6% for GET or POST (bounded by
+  `max_input_vars`), and about 0.5% for a JSON body filled to the 256 KiB that
+  is read. A JSON string that starts after the first 256 KiB is not seen.
+- Long values, and the raw body, are compared by their first 128 bytes and
+  their length.
+- Outbound calls: only the functions listed above (`readfile`, `file`, `copy`,
+  `curl_multi_exec`, `SoapClient` and socket extensions are not seen), and a
+  redirect target is not compared.
+- `unserialize`: whole argument only, and `unserialize(base64_decode(...))` is
+  transformed input.
 - Option injection with no shell metacharacter (`--output=/x`) inside a longer
   command is not an event.
 - The quoting model is small (quotes and backslash; PHP comments). Heredocs,
@@ -906,8 +985,13 @@ deploy tool that runs what it is sent.
 
 Verified by `lab/integration/input_sink.sh` on PHP 5.6, 7.4 and 8.3, including
 the benign request corpora replayed against an application that reaches every
-correlated sink (zero events required). Design:
-`docs/superpowers/specs/2026-12-05-howdah-input-sink-correlation-design.md`.
+correlated sink (zero events required), and by
+`lab/integration/correlation_sources.sh` (the body, JSON and header sources,
+the table, `unserialize` and outbound calls, and a benign JSON corpus) on PHP
+5.4, 5.6, 7.4 and 8.3 with the built-in server and on 5.6 and 8.3 with php-fpm
+behind nginx. Design:
+`docs/superpowers/specs/2026-12-05-howdah-input-sink-correlation-design.md` and
+`docs/superpowers/specs/2026-12-06-howdah-correlation-sources-design.md`.
 
 ### Legacy-era sinks
 
@@ -1712,9 +1796,10 @@ committed; the log line is the reliable signal:
   `$_SERVER` leaves the limit unexercised.
 
 **Not a refusal.** An armed Layer 3 sink makes the call return `false` and the
-script continues. Only the variables PHP itself registers are counted and
-scanned: a raw body the application reads through `php://input` (JSON or XML
-APIs) and variables past PHP's own `max_input_vars` never reach Howdah. A
+script continues. Only the variables PHP itself registers are counted; they,
+and the string values of a JSON body (see `[inspect]`), are scanned. Any other
+raw body the application reads through `php://input` (XML APIs) and variables
+past PHP's own `max_input_vars` are not. A
 superglobal PHP never builds (`variables_order` without `G`, `P` or `C`;
 `enable_post_data_reading = Off` for POST) has nothing to inspect before or
 after the script. See `docs/coverage.md` for the per-SAPI lab status.

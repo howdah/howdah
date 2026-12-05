@@ -210,6 +210,11 @@ pub struct InspectConfig {
     pub sqli: bool,
     pub traversal: bool,
     pub cmdi: bool,
+    /// Scan the string values of a JSON request body like any other value
+    /// (source `json`). `false` leaves JSON bodies to the input-to-sink
+    /// correlation alone and saves the scan (the larger part of what a JSON
+    /// body costs).
+    pub json: bool,
     /// The php-cgi argument-injection rule (CVE-2012-1823, CVE-2024-4577), which
     /// unlike the three classes above is ENFORCED by default: `block` refuses the
     /// request before the script runs, `detect` only logs it, `off` disables it.
@@ -235,6 +240,7 @@ impl Default for InspectConfig {
             sqli: true,
             traversal: true,
             cmdi: true,
+            json: true,
             cgi_arg: Mode::Block,
             status_injection: Mode::Detect,
             limits: InspectLimits::defaults(),
@@ -498,13 +504,14 @@ pub struct SinkConfig {
     pub input_correlation: CorrelationConfig,
 }
 
-/// `[sinks.input_correlation]`: the `input_reaches_sink` rule. A GET/POST/
-/// cookie value of at least `min_value_bytes` bytes that reaches a command,
-/// code or include sink verbatim is logged (`detect`, the default) or the call
-/// is refused (`block`). Its `mode` is its own: it does not inherit
+/// `[sinks.input_correlation]`: the `input_reaches_sink` rule. A request
+/// value of at least `min_value_bytes` bytes that reaches a command, code or
+/// include sink verbatim is logged (`detect`, the default) or the call is
+/// refused (`block`). Its `mode` is its own: it does not inherit
 /// `sinks.mode` (so `[sinks] mode = "block"` does not arm blocking here) and
 /// is independent of each sink's own mode. A global `off` or `[sinks] enabled
-/// = false` still silences it. See `crate::correlate`.
+/// = false` still silences it. The four switches turn single sources and
+/// targets off without touching the rest. See `crate::correlate`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CorrelationConfig {
@@ -512,11 +519,29 @@ pub struct CorrelationConfig {
     /// Request values shorter than this are not remembered
     /// (`CORR_MIN_VALUE_BYTES_FLOOR`..=`CORR_MAX_VALUE_BYTES`, default 8).
     pub min_value_bytes: usize,
+    /// Remember request header values (default on).
+    pub headers: bool,
+    /// Remember the request body: JSON string values, and the raw body of a
+    /// request that is not multipart as one value (default on).
+    pub body: bool,
+    /// Correlate at `unserialize`: a value that is the whole argument and
+    /// holds serialized object tokens (default on).
+    pub unserialize: bool,
+    /// Correlate at outbound calls: a value that is the whole URL or its
+    /// host. Only ever logs, whatever `mode` says (default on).
+    pub outbound_url: bool,
 }
 
 impl Default for CorrelationConfig {
     fn default() -> Self {
-        CorrelationConfig { mode: Mode::Detect, min_value_bytes: crate::correlate::CORR_DEFAULT_MIN_VALUE_BYTES }
+        CorrelationConfig {
+            mode: Mode::Detect,
+            min_value_bytes: crate::correlate::CORR_DEFAULT_MIN_VALUE_BYTES,
+            headers: true,
+            body: true,
+            unserialize: true,
+            outbound_url: true,
+        }
     }
 }
 
@@ -1465,6 +1490,10 @@ self_test = "off"
 
     #[test]
     fn inspect_section_parses() {
+        assert!(Config::from_toml("").unwrap().inspect.json);
+        assert!(!Config::from_toml("[inspect]\njson = false").unwrap().inspect.json);
+        assert!(Config::from_toml("[inspect]\njson_bodies = false").is_err(), "unknown keys are rejected");
+        assert!(Config::from_toml("[sinks.input_correlation]\nbodies = false").is_err(), "unknown keys are rejected");
         let c = Config::from_toml("[inspect]\nmode = \"block\"\ncmdi = false").unwrap();
         assert_eq!(c.inspect.effective_mode(Mode::Block), Mode::Block);
         assert!(!c.inspect.class_enabled(crate::inspect::InspectClass::CommandInjection));
@@ -1492,6 +1521,19 @@ self_test = "off"
             assert!(e.to_string().contains("min_value_bytes"), "{e}");
         }
         assert!(Config::from_toml("[sinks.input_correlation]\nnope = 1").is_err());
+        // The source and target switches: all on by default, each its own.
+        let c = Config::from_toml("").unwrap();
+        let ic = &c.sinks.input_correlation;
+        assert!(ic.headers && ic.body && ic.unserialize && ic.outbound_url);
+        for k in ["headers", "body", "unserialize", "outbound_url"] {
+            let c = Config::from_toml(&format!("[sinks.input_correlation]\n{k} = false")).unwrap();
+            let ic = &c.sinks.input_correlation;
+            let on = [ic.headers, ic.body, ic.unserialize, ic.outbound_url];
+            assert_eq!(on.iter().filter(|b| **b).count(), 3, "{k}");
+            assert_eq!(ic.mode, Mode::Detect, "{k}");
+            assert!(Config::from_toml(&format!("[sinks.input_correlation]\n{k} = \"detect\"")).is_err(), "{k}");
+        }
+        assert!(Config::from_toml("[sinks.input_correlation]\noutbound_urls = false").is_err());
         assert_eq!(
             serde_json::to_value(Config::from_toml("").unwrap()).unwrap()["sinks"]["input_correlation"]["mode"],
             "detect"

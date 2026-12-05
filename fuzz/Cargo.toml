@@ -75,3 +75,10 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "json_strings"
+path = "fuzz_targets/json_strings.rs"
+test = false
+doc = false
+bench = false

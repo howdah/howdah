@@ -555,11 +555,13 @@ is still pending.
 
 ### Input-to-sink correlation (\`input_reaches_sink\`)
 
-A GET, POST or cookie value of 8 or more bytes that reaches a command, code or
-include sink **verbatim**, in a position where it acts as command or code, is
-logged (\`[sinks.input_correlation] mode\`, default \`detect\`; \`block\` refuses
-the call). The value is compared in memory and never logged. From
-\`lab/integration/input_sink.sh\`.
+A request value of 8 or more bytes that reaches a command, code or include
+sink **verbatim**, in a position where it acts as command or code, is logged
+(\`[sinks.input_correlation] mode\`, default \`detect\`; \`block\` refuses the
+call). Values come from GET, POST and cookies, from the string values of a
+JSON body, from the raw body as a whole, and from request headers. The value
+is compared in memory and never logged. From \`lab/integration/input_sink.sh\`
+and \`lab/integration/correlation_sources.sh\`.
 
 | sink class | PHP 5.x | PHP 7.x | PHP 8.x |
 |---|---|---|---|
@@ -567,19 +569,31 @@ the call). The value is compared in memory and never logged. From
 | code: \`eval\` | detect + block | detect + block | detect + block |
 | code: string \`assert\`, \`create_function\` | detect + block | detect + block | **not covered** (not code sinks on 8.0+) |
 | \`include\` / \`require\` (whole argument only) | detect + block | detect + block | detect + block |
+| \`unserialize\` (whole argument, value holds a serialized object) | detect + block | detect + block | detect + block |
+| outbound call (\`file_get_contents\`, \`fopen\`, \`get_headers\`, \`fsockopen\`, \`pfsockopen\`, \`stream_socket_client\`, \`curl_exec\`): whole URL or host | detect only | detect only | detect only |
 
-Verified on PHP 5.6, 7.4 and 8.3, with a benign-corpus false-positive gate (the
-request corpora replayed against an application that reaches every correlated
+Verified on PHP 5.6, 7.4 and 8.3 (the body, JSON, header, \`unserialize\` and
+outbound-call rows also on 5.4, and on 5.6 and 8.3 with php-fpm behind nginx), with a
+benign-corpus false-positive gate (the
+request corpora and a benign JSON corpus replayed against an application that
+reaches every correlated
 sink; \`escapeshellarg\`, \`var_export\`, template-name and plain-word shapes).
 Other minors build and are expected to work but are **not independently
 verified**. Limitations, stated plainly:
 
 - **Transformed input is not seen** (decoded, trimmed, escaped, concatenated
   after a change): only a byte-for-byte copy of the value matches.
-- **Only GET, POST and cookie values**: not \`php://input\`, JSON bodies,
-  headers, file contents or the URL path. Only string arguments.
-- Values under 8 bytes (\`min_value_bytes\`) are not remembered; only the first
-  64 qualifying values of a request are, by their first 128 bytes.
+- **A POST body is known before the script; a PUT or PATCH body only once the
+  script reads \`php://input\`.** Headers are seen only when PHP builds
+  \`$_SERVER\` (not through \`getallheaders()\` alone). Not seen: XML bodies
+  other than as the raw body, file contents, the URL path. Only string
+  arguments.
+- Values under 8 bytes (\`min_value_bytes\`) are not remembered. At most 128
+  values per request are, by their first 128 bytes; past that a keyed random
+  sample is kept, so padding one source lowers the chance of detection (to
+  about 6% at worst for GET/POST, about 0.5% for a 256 KiB JSON body) but
+  cannot make a miss certain, and cannot displace another source.
+- Outbound calls are logged and never refused.
 - A value inside a longer argument counts only when it carries shell or PHP
   syntax and is not inert inside a single-quoted literal; option injection
   without metacharacters is missed. Include matches are whole-argument only.

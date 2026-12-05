@@ -20,10 +20,15 @@
 #define MAX_EXEC_RATE_LIMIT 100
 
 /**
- * Values remembered per request. A request with more qualifying values keeps
- * the first ones in arrival order (PHP parses GET, then POST, then cookies).
+ * Values remembered per request (the raw body has one more slot of its own).
  */
-#define CORR_MAX_VALUES 64
+#define CORR_MAX_VALUES 128
+
+/**
+ * Slots each source (GET, POST, cookie, JSON, header) is guaranteed: values
+ * of one source can never push another source below this many.
+ */
+#define CORR_RESERVED_PER_SOURCE 16
 
 /**
  * Bytes kept of each value. A longer value is remembered by this prefix.
@@ -51,6 +56,12 @@
  * A longer value is treated as holding quote characters (never exempted).
  */
 #define CORR_MAX_CLASSIFY_BYTES 4096
+
+/**
+ * Bytes of an outbound target read to find its authority. A URL whose
+ * authority does not end within this many bytes is not correlated.
+ */
+#define CORR_MAX_URL_BYTES 2048
 
 /**
  * Longest path the matcher looks at (PATH_MAX). A longer path never matches:
@@ -92,6 +103,12 @@
  * budget ahead of it.
  */
 #define HOWDAH_SRC_QUERY 4
+
+/**
+ * A request header value (`HTTP_*`). Remembered for input-to-sink correlation
+ * only (`[sinks.input_correlation] headers`); never scanned by Layer 2.
+ */
+#define HOWDAH_SRC_HEADER 5
 
 #define HOWDAH_SINK_COMMAND_EXEC 0
 
@@ -291,6 +308,18 @@
  * Bit: the script filename / request path.
  */
 #define STATUS_FIELD_SCRIPT 4
+
+/**
+ * Bytes of a body that are lexed. A string that starts or ends past this is
+ * not reported.
+ */
+#define JSON_MAX_SCAN_BYTES (256 * 1024)
+
+/**
+ * Decoded bytes kept of one string value (the Layer 2 default
+ * `max_value_bytes`). A longer value is reported by this prefix.
+ */
+#define JSON_VALUE_BYTES (16 * 1024)
 
 /**
  * §4.5 cost of one array-nesting level in the parse-memory estimate (bytes).
@@ -1313,6 +1342,84 @@ int32_t howdah_inspect_status(struct howdah_ctx *ctx,
  * `ctx` NULL or live.
  */
 void howdah_request_forget_inputs(struct howdah_ctx *ctx);
+
+/**
+ * The request has a body that PHP is about to read (or the script is, through
+ * `php://input`): decide whether the core wants its bytes. Call once per
+ * request, before the first `howdah_body_feed`, for a body that is not
+ * `multipart/form-data`. `content_type` is the request's `Content-Type` (NULL
+ * when absent). Returns 1 when `howdah_body_feed` should be called for this
+ * request, else 0 (correlation's `body` source off and Layer 2 disabled, NULL
+ * ctx, panic).
+ *
+ * # Safety
+ * `ctx` NULL or live; `content_type` NULL or valid for `content_type_len`.
+ */
+int32_t howdah_body_begin(struct howdah_ctx *ctx,
+                          const char *content_type,
+                          size_t content_type_len);
+
+/**
+ * The next chunk of the request body, exactly as the SAPI handed it over.
+ * The raw body is remembered as one value for input-to-sink correlation
+ * (source `body`); when the body is JSON (by `Content-Type`, or because it
+ * starts with `{` or `[`), each string value is remembered (source `json`)
+ * and scanned by Layer 2 like a GET/POST/cookie value. Bounded: see
+ * `crate::jsonscan` and `crate::correlate`. Nothing of the body is logged.
+ * Returns the Layer 2 action of the values this chunk completed (0 Allow, 1
+ * Log, 2 Block: the caller latches a block for the request-end refusal and
+ * keeps reading). NULL ctx or panic is 0.
+ *
+ * # Safety
+ * `ctx` NULL or live; `buf` NULL or valid for `len` bytes.
+ */
+int32_t howdah_body_feed(struct howdah_ctx *ctx, const char *buf, size_t len);
+
+/**
+ * 1 iff outbound-URL correlation is on (`[sinks.input_correlation]` mode not
+ * off, `outbound_url = true`, sinks enabled). NULL ctx or panic is 0.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_correlate_url_armed(struct howdah_ctx *ctx);
+
+/**
+ * Cheap first half of the outbound-URL correlation: 1 iff a remembered
+ * request value is the whole target `url` of an outbound call or its host
+ * (see `InputMemory::find_url`). `bare_host_ok != 0` for the callers whose
+ * argument may be a bare `host[:port]` (the socket openers, curl). Writes no
+ * line and allocates nothing when it answers 0; the caller then asks
+ * `howdah_correlate_url_at` for the event. NULL ctx or panic is 0.
+ *
+ * # Safety
+ * `ctx` NULL or live; `url` NULL or valid for `url_len` bytes.
+ */
+int32_t howdah_correlate_url_probe(struct howdah_ctx *ctx,
+                                   const char *url,
+                                   size_t url_len,
+                                   int32_t bare_host_ok);
+
+/**
+ * The `input_reaches_sink` event for an outbound call whose target is a
+ * request value: `name` is the PHP function, `script`/`sha256` the executing
+ * script for `[[exceptions]]`. Detect only: returns 0 Allow or 1 Log, never
+ * Block. The line (taken with `howdah_take_sink_log_line`) names the source,
+ * the function and `whole URL` or `URL host`; never the URL or the host.
+ *
+ * # Safety
+ * `ctx` NULL or live; each pointer NULL or valid for its length.
+ */
+int32_t howdah_correlate_url_at(struct howdah_ctx *ctx,
+                                const char *name,
+                                size_t name_len,
+                                const char *url,
+                                size_t url_len,
+                                int32_t bare_host_ok,
+                                const char *script,
+                                size_t script_len,
+                                const uint8_t *sha256,
+                                size_t sha256_len);
 
 /**
  * 1 iff the pending sink line is a Layer-4 finding that script identity can

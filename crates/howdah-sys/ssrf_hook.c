@@ -138,6 +138,16 @@ extern int howdah_ssrf_oversize_glue(void *ctx, int kind);
  * HOWDAH_SSRF_VIA_*. Provided by the ext glue; writes the stashed log line. */
 extern int howdah_ssrf_scheme_glue(void *ctx, int via, const char *url, size_t url_len);
 
+/* Input-to-sink correlation at an outbound call (input_reaches_sink, "whole
+ * URL" / "URL host"): hands the function name and the raw target to the ext
+ * glue, which asks the core whether a remembered request value is that target
+ * or its host and writes the event. Detect only: nothing is returned and the
+ * call is never refused here. `bare_host_ok` is 1 for the callers whose
+ * argument may be a bare host[:port] (the socket openers, curl). One cheap
+ * call when the request carried nothing to remember. */
+extern void howdah_ssrf_correlate_glue(const char *fn, const char *url, size_t url_len,
+                                       int bare_host_ok);
+
 static howdah_ssrf_decide_t g_decide = NULL;
 static howdah_ssrf_armed_t g_armed = NULL;
 static void *g_ctx = NULL;
@@ -534,6 +544,8 @@ static void ssrf_peer_guard(zval *rv, const char *arg, size_t arglen, int scheme
         HOWDAH_ARG_S(1, a);                                                    \
         if (HOWDAH_IS_STR(a)) {                                                \
             const char *_org = howdah_current_script();                        \
+            howdah_ssrf_correlate_glue(#cname, Z_STRVAL_P(a), Z_STRLEN_P(a),   \
+                                       !(scheme_required));                    \
             if (((scheme_required)                                             \
                  && ssrf_scheme_blocked(Z_STRVAL_P(a), Z_STRLEN_P(a),          \
                                         HOWDAH_SSRF_VIA_STREAM))               \
@@ -555,6 +567,7 @@ static void ssrf_peer_guard(zval *rv, const char *arg, size_t arglen, int scheme
         HOWDAH_ARG_S(1, a);                                                    \
         if (HOWDAH_IS_STR(a)) {                                                \
             const char *_org = howdah_current_script();                        \
+            howdah_ssrf_correlate_glue(#cname, Z_STRVAL_P(a), Z_STRLEN_P(a), 1); \
             if (ssrf_should_block(Z_STRVAL_P(a), Z_STRLEN_P(a), 0,             \
                                   _org, _org ? strlen(_org) : 0)) {            \
                 RETVAL_FALSE;                                                  \
@@ -583,6 +596,7 @@ static void howdah_hook_file_get_contents(INTERNAL_FUNCTION_PARAMETERS) {
     HOWDAH_ARG_S(1, a);
     if (HOWDAH_IS_STR(a)) {
         const char *org = howdah_current_script();
+        howdah_ssrf_correlate_glue("file_get_contents", Z_STRVAL_P(a), Z_STRLEN_P(a), 0);
         if (ssrf_scheme_blocked(Z_STRVAL_P(a), Z_STRLEN_P(a), HOWDAH_SSRF_VIA_STREAM)
             || ssrf_should_block(Z_STRVAL_P(a), Z_STRLEN_P(a), 1, org, org ? strlen(org) : 0)) {
             block = 1;
@@ -634,6 +648,7 @@ static void howdah_hook_fopen(INTERNAL_FUNCTION_PARAMETERS) {
     if (HOWDAH_IS_STR(a)) {
         const char *org = howdah_current_script();
         size_t orglen = org ? strlen(org) : 0;
+        howdah_ssrf_correlate_glue("fopen", Z_STRVAL_P(a), Z_STRLEN_P(a), 0);
         if (ssrf_scheme_blocked(Z_STRVAL_P(a), Z_STRLEN_P(a), HOWDAH_SSRF_VIA_STREAM)
             || ssrf_should_block(Z_STRVAL_P(a), Z_STRLEN_P(a), 1, org, orglen)) {
             block = 1;
@@ -1348,6 +1363,7 @@ static void howdah_hook_curl_exec(INTERNAL_FUNCTION_PARAMETERS) {
                                    sizeof(HOWDAH_HDR_FN) - 1);
             post = (mask & HOWDAH_SSRF_ARM_REBIND) != 0;
         } else {
+            howdah_ssrf_correlate_glue("curl_exec", e->url, e->len, 1);
             if (ssrf_scheme_blocked(e->url, e->len, HOWDAH_SSRF_VIA_CURL)
                 || ssrf_should_block(e->url, e->len, 0, org, orglen)) {
                 RETVAL_FALSE;

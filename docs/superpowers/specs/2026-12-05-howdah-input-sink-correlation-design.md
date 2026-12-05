@@ -4,6 +4,7 @@
 **Date:** 2026-12-05
 **Parents:** `2026-10-23-howdah-layer2-input-inspection-design.md` (where request values pass through), `2026-10-23-howdah-layer3-sink-hardening-design.md` (the sinks).
 **Rule:** `input_reaches_sink` (Standard, Layer 3). Catalog 51 → 52.
+**Extended by:** `2026-12-06-howdah-correlation-sources-design.md` (JSON, raw-body and header sources; a 128-slot sampled table in place of "first 64"; `unserialize` and outbound-call targets). Where the two differ on sources, the table or limits, the later note is current.
 
 ---
 

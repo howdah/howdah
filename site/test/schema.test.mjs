@@ -27,6 +27,10 @@ test('every schema default equals the core default', () => {
   assert.equal(state['inspect.sqli'], core.inspect.sqli);
   assert.equal(state['inspect.traversal'], core.inspect.traversal);
   assert.equal(state['inspect.cmdi'], core.inspect.cmdi);
+  assert.equal(state['inspect.json'], core.inspect.json);
+  for (const k of ['mode', 'min_value_bytes', 'headers', 'body', 'unserialize', 'outbound_url']) {
+    assert.equal(state['sinks.input_correlation.' + k], core.sinks.input_correlation[k], 'input_correlation.' + k);
+  }
   assert.equal(state['inspect.cgi_arg'], core.inspect.cgi_arg);
   assert.equal(state['inspect.cgi_arg'], 'block');
   for (const k of ['max_value_bytes', 'max_total_bytes', 'max_values']) {

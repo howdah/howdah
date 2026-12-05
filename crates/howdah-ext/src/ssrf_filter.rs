@@ -159,3 +159,47 @@ pub unsafe extern "C" fn howdah_ssrf_scheme_glue(
     }))
     .unwrap_or(core::HOWDAH_ALLOW)
 }
+
+/// Input-to-sink correlation at an outbound call, called directly by
+/// `ssrf_hook.c` before its own checks: is a remembered request value the
+/// target `url` of this call (`name` is the PHP function), or its host? The
+/// probe is one cheap core call that allocates nothing; only when it says yes
+/// are the executing script resolved (for `[[exceptions]]`) and the event
+/// written. Detect only: there is no verdict to return. Fail-open.
+///
+/// # Safety
+/// Invoked by the C trampolines; `name` NUL-terminated or NULL, `url` valid
+/// for `url_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_ssrf_correlate_glue(
+    name: *const c_char,
+    url: *const c_char,
+    url_len: usize,
+    bare_host_ok: c_int,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if module::CTX.is_null()
+            || core::howdah_correlate_url_probe(module::CTX, url, url_len, bare_host_ok) == 0
+        {
+            return;
+        }
+        module::maybe_begin();
+        let name_len = if name.is_null() { 0 } else { CStr::from_ptr(name).to_bytes().len() };
+        let script = origin::current_script();
+        let sha = origin::sha_for(&script);
+        let (sp, sl) = origin::sha_args(&sha);
+        core::howdah_correlate_url_at(
+            module::CTX,
+            name,
+            name_len,
+            url,
+            url_len,
+            bare_host_ok,
+            script.as_ptr() as *const c_char,
+            script.len(),
+            sp,
+            sl,
+        );
+        flush_log_line();
+    }));
+}

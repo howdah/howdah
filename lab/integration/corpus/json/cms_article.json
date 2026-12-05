@@ -1,0 +1,13 @@
+{
+  "title": "How to select your plan from the list (and update it later)",
+  "slug": "select-your-plan-from-the-list",
+  "author": { "id": 42, "display_name": "Support team" },
+  "summary": "Pick a plan, then change it whenever you like; nothing is deleted from your account when you downgrade.",
+  "body_markdown": "## Choosing a plan\n\nOpen **Settings > Billing** and select your plan from the list. If you are not sure, start with *Basic*; you can update your plan at any time, and we never drop data or delete from your history when you switch.\n\n### From the command line\n\nInstall the client, then run `plans list` to see what is on offer and `plans use basic` to pick one. The config lives in `~/.config/plans/config.toml`; a value such as `region = \"eu-west\"` selects where your data is kept.\n\n```\nplans list\nplans use basic --region eu-west\n```\n\n> Tip: \"Basic\" or \"Team\"? Team is Basic and shared folders; that's all.\n\n### Questions we get\n\n1. *Where is the invoice?* Under Billing > History; select a month, then \"Download\".\n2. *Can I insert a purchase order number into the invoice?* Yes: Billing > Details.\n3. *Is 1 = 1 seat?* One seat is one person. Tom & Jerry's two-person shop needs 2.\n4. *What does `plan_id` mean in the export?* It is the row number; `category` is the category column.\n\nSee also [the pricing page](https://www.example.test/pricing?ref=help&utm_source=kb) and the union of both lists in the appendix; select whichever fits.",
+  "tags": ["billing", "plans", "how-to"],
+  "seo": { "description": "Select your plan from the list, update it later; what happens to your data when you switch.", "canonical": "https://help.example.test/billing/select-your-plan-from-the-list" },
+  "revisions": [
+    { "at": "2026-11-02T09:14:00Z", "by": "anna", "note": "first draft; needs screenshots" },
+    { "at": "2026-11-20T16:40:00Z", "by": "piet", "note": "added the CLI section (`plans list`), fixed typos -- thanks Anna" }
+  ]
+}

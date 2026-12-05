@@ -32,4 +32,46 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "ssrf_url"
+path = "fuzz_targets/ssrf_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wrapper"
+path = "fuzz_targets/wrapper.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "soap_request"
+path = "fuzz_targets/soap_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phar_sig"
+path = "fuzz_targets/phar_sig.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unserialize_scan"
+path = "fuzz_targets/unserialize_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cgi_arg"
+path = "fuzz_targets/cgi_arg.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

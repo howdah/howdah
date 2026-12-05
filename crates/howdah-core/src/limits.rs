@@ -522,6 +522,13 @@ pub enum RuleId {
     /// the sink argument are compared in memory and never logged. See
     /// `crate::correlate`.
     InputReachesSink,
+    /// A request value of this request is in the text of a database query
+    /// verbatim AND changes the query's structure: it is not confined to one
+    /// string literal, one token or a plain list (SQL injection judged at
+    /// the final query). Standard, Layer 3; log-only by default
+    /// (`[sinks.sql_query] mode`). The value and the query are compared in
+    /// memory and never logged. See `crate::sqllex`.
+    SqlInjectionAtQuery,
     /// PHP ran out of memory while the engine was parsing/handling the request
     /// (the PHP2Shell out-of-memory backstop; see `crate::oom`). Critical,
     /// Layer 1. Not produced by any limit check: the glue's `zend_error_cb`
@@ -593,7 +600,8 @@ impl RuleId {
             | RuleId::TlsSchemeCase
             | RuleId::PharSignature
             | RuleId::SoapRequest
-            | RuleId::InputReachesSink => Severity::Standard,
+            | RuleId::InputReachesSink
+            | RuleId::SqlInjectionAtQuery => Severity::Standard,
             _ => Severity::Critical,
         }
     }
@@ -605,7 +613,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 52] = [
+    const ALL: [RuleId; 53] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -652,6 +660,7 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::PharSignature,
         RuleId::SoapRequest,
         RuleId::InputReachesSink,
+        RuleId::SqlInjectionAtQuery,
         RuleId::OutOfMemory,
         RuleId::StartupFatal,
         RuleId::PostTooLarge,
@@ -925,6 +934,7 @@ mod tests {
                 | RuleId::PharSignature
                 | RuleId::SoapRequest
                 | RuleId::InputReachesSink
+                | RuleId::SqlInjectionAtQuery
                 | RuleId::OutOfMemory
                 | RuleId::StartupFatal
                 | RuleId::PostTooLarge
@@ -933,7 +943,7 @@ mod tests {
                 | RuleId::FatalRecycle => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 52);
+        assert_eq!(rule_catalog().len(), 53);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -979,6 +989,7 @@ mod tests {
             RuleId::PharSignature,
             RuleId::SoapRequest,
             RuleId::InputReachesSink,
+            RuleId::SqlInjectionAtQuery,
         ] {
             assert_eq!(r.severity(), Severity::Standard, "{r:?}");
         }

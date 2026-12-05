@@ -145,9 +145,74 @@ struct Entry {
     len: u8,
     source: u8,
     flags: u8,
+    // ---- the SQL view (`find_sql`): the value without the whitespace
+    // around it (its "core"), so `trim()` in the application changes nothing.
+    /// Leading whitespace bytes in the stored prefix (the core starts here).
+    lead: u8,
+    /// Stored bytes of the core; 0 when the entry cannot take part (the core
+    /// is shorter than a gram, or the prefix is all whitespace).
+    core_len: u8,
+    /// First four bytes of the core.
+    core_key: u32,
+    /// The core's real length (saturating).
+    core_full: u32,
+    /// Keyed hash of the core's bytes past the stored prefix. Meaningful
+    /// only with [`F_TAIL`].
+    tail: u64,
 }
 
-const EMPTY: Entry = Entry { prio: 0, key: 0, full_len: 0, len: 0, source: 0, flags: 0 };
+const EMPTY: Entry = Entry {
+    prio: 0,
+    key: 0,
+    full_len: 0,
+    len: 0,
+    source: 0,
+    flags: 0,
+    lead: 0,
+    core_len: 0,
+    core_key: 0,
+    core_full: 0,
+    tail: 0,
+};
+
+/// `Entry::tail` holds the hash of everything past the stored prefix: the
+/// whole value was in hand when it was stored and is short enough to be found
+/// within [`CORR_MAX_SCAN_BYTES`].
+const F_TAIL: u8 = 128;
+
+/// PHP `trim()`'s default set.
+fn is_trim(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0 | 0x0B)
+}
+
+/// Keyed 64-bit hash of the bytes of a long value that are not stored. Not
+/// cryptographic and it need not be: a forged match only makes the judgment
+/// of that occurrence stricter (see `find_sql`).
+fn tail_hash(seed: u64, data: &[u8]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut h = seed ^ (data.len() as u64).wrapping_mul(K);
+    let (words, rest) = data.as_chunks::<8>();
+    for c in words {
+        h = (h ^ u64::from_le_bytes(*c)).wrapping_mul(K);
+        h ^= h >> 29;
+    }
+    let mut w = 0u64;
+    for (i, &b) in rest.iter().enumerate() {
+        w |= u64::from(b) << (8 * i);
+    }
+    h = (h ^ w).wrapping_mul(K);
+    h ^ (h >> 32)
+}
+
+/// Upper bound on tail bytes hashed while judging one query.
+const TAIL_BUDGET: usize = 256 * 1024;
+
+/// A `sql_injection_at_query` match. Carries nothing of the value or query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqlHit {
+    pub source: Source,
+    pub kind: crate::sqllex::SqlKind,
+}
 
 /// The per-request memory of request values. Fixed size, no heap.
 pub struct InputMemory {
@@ -166,6 +231,8 @@ pub struct InputMemory {
     /// Secret for `prio`, drawn from the OS when the context is created
     /// (forked php-fpm workers share it; no client can read it either way).
     secret: RandomState,
+    /// Seed of [`tail_hash`], drawn from `secret` once.
+    tail_seed: u64,
     /// Requests this table has been cleared after; mixed into `prio` so that
     /// each request is its own draw (not zeroed: it is not request data).
     epoch: u64,
@@ -240,6 +307,9 @@ fn key_of(v: &[u8]) -> u32 {
 
 impl InputMemory {
     pub fn new() -> Self {
+        let secret = RandomState::new();
+        let mut h = secret.build_hasher();
+        h.write_u64(0x7461_696c); // "tail"
         InputMemory {
             count: 0,
             src_count: [0; POOLED],
@@ -248,7 +318,8 @@ impl InputMemory {
             floor: 0,
             body_on: false,
             body_min: 0,
-            secret: RandomState::new(),
+            tail_seed: h.finish(),
+            secret,
             epoch: 0,
             entries: [EMPTY; SLOTS],
             filter: [0; FILTER_WORDS],
@@ -292,14 +363,38 @@ impl InputMemory {
         let key = key_of(val);
         let (w, bit) = filter_slot(key);
         self.filter[w] |= bit;
+        // An unread tail could hold anything: never quote-exempt.
+        let mut flags = classify(val) | if full > val.len() { F_SQUOTE | F_BSLASH } else { 0 };
+        // The SQL view: the core (the value trimmed), and for a long value
+        // held whole, the hash of what is not stored.
+        let whole = full == val.len();
+        let lead = val[..n].iter().take_while(|&&b| is_trim(b)).count();
+        let trail = if whole { val[lead..].iter().rev().take_while(|&&b| is_trim(b)).count() } else { 0 };
+        let core_end = val.len() - trail; // in `val`
+        let core_stored = core_end.min(n).saturating_sub(lead);
+        let (mut core_len, mut core_key, mut tail) = (0u8, 0u32, 0u64);
+        if core_stored >= GRAM {
+            core_len = core_stored as u8;
+            core_key = key_of(&val[lead..]);
+            let (w, bit) = filter_slot(core_key);
+            self.filter[w] |= bit;
+            if whole && core_end > n && core_end - lead <= CORR_MAX_SCAN_BYTES {
+                tail = tail_hash(self.tail_seed, &val[n..core_end]);
+                flags |= F_TAIL;
+            }
+        }
         self.entries[i] = Entry {
             prio,
             key,
             full_len: u32::try_from(full).unwrap_or(u32::MAX),
             len: n as u8,
             source: src,
-            // An unread tail could hold anything: never quote-exempt.
-            flags: classify(val) | if full > val.len() { F_SQUOTE | F_BSLASH } else { 0 },
+            flags,
+            lead: lead as u8,
+            core_len,
+            core_key,
+            core_full: u32::try_from(full - lead - trail).unwrap_or(u32::MAX),
+            tail,
         };
     }
 
@@ -481,6 +576,118 @@ impl InputMemory {
             // Path and serialized sinks only ever match at offset 0.
             if head_only {
                 return None;
+            }
+        }
+        None
+    }
+
+    /// The SQL view of entry `i`: where its core sits in the slot, how many
+    /// core bytes are stored, the core's real length, and its key. `None`
+    /// when the entry takes no part.
+    fn sql_view(&self, i: usize) -> Option<(usize, usize, usize, u32)> {
+        let e = &self.entries[i];
+        if i == BODY_SLOT {
+            // The raw body is matched as it is (it grows chunk by chunk, so
+            // nothing about its end is known when it is stored).
+            return Some((0, e.len as usize, e.full_len as usize, e.key));
+        }
+        (e.core_len != 0).then_some((e.lead as usize, e.core_len as usize, e.core_full as usize, e.core_key))
+    }
+
+    /// Is a remembered value (ignoring the whitespace around it) anywhere in
+    /// the first [`CORR_MAX_SCAN_BYTES`] of `query`? The cheap first half of
+    /// [`InputMemory::find_sql`]: no lexing, no judgment, no allocation.
+    pub fn probe_sql(&self, query: &[u8]) -> bool {
+        if self.is_empty() || query.len() < GRAM {
+            return false;
+        }
+        let scan = &query[..query.len().min(CORR_MAX_SCAN_BYTES)];
+        let mut budget = VERIFY_BUDGET;
+        for (p, w) in scan.windows(GRAM).enumerate() {
+            let key = key_of(w);
+            let (fw, bit) = filter_slot(key);
+            if self.filter[fw] & bit == 0 {
+                continue;
+            }
+            for i in self.live() {
+                let Some((lead, l, _, ckey)) = self.sql_view(i) else { continue };
+                if ckey != key || p + l > scan.len() {
+                    continue;
+                }
+                if budget < l {
+                    return false;
+                }
+                budget -= l;
+                if scan[p..p + l] == self.slot(i)[lead..lead + l] {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `sql_injection_at_query`: is a remembered value in `query` verbatim
+    /// (ignoring the whitespace around the value) in a way that changes the
+    /// query's structure? See `crate::sqllex` for what counts.
+    ///
+    /// Every occurrence in the first [`CORR_MAX_SCAN_BYTES`] is judged; the
+    /// first event wins. A value of at most [`CORR_MAX_VALUE_BYTES`] bytes is
+    /// compared in full. A longer one is compared by its stored prefix; the
+    /// prefix alone can be an event, and the whole value's span is an event
+    /// only when the hash of its unstored bytes confirms the whole value is
+    /// there (so neither padding in front of a payload nor an application
+    /// that cut the value short changes the answer). Linear, no allocation;
+    /// when a work budget runs out the answer is `None` (fail open).
+    pub fn find_sql(&self, query: &[u8], dialect: crate::sqllex::Dialect) -> Option<SqlHit> {
+        if self.is_empty() || query.len() < GRAM {
+            return None;
+        }
+        let scan = &query[..query.len().min(CORR_MAX_SCAN_BYTES)];
+        let mut judge: Option<crate::sqllex::QueryJudge> = None;
+        let mut budget = VERIFY_BUDGET;
+        let mut tail_budget = TAIL_BUDGET;
+        for (p, w) in scan.windows(GRAM).enumerate() {
+            let key = key_of(w);
+            let (fw, bit) = filter_slot(key);
+            if self.filter[fw] & bit == 0 {
+                continue;
+            }
+            for i in self.live() {
+                let Some((lead, l, full, ckey)) = self.sql_view(i) else { continue };
+                if ckey != key || p + l > scan.len() {
+                    continue;
+                }
+                if budget < l {
+                    return None;
+                }
+                budget -= l;
+                if scan[p..p + l] != self.slot(i)[lead..lead + l] {
+                    continue;
+                }
+                let e = &self.entries[i];
+                // Lex only now that a value is really there.
+                let j = judge.get_or_insert_with(|| {
+                    crate::sqllex::QueryJudge::new(scan, dialect, query.len() > scan.len())
+                });
+                let bslash = e.flags & F_BSLASH != 0;
+                let hit = |kind| Some(SqlHit { source: source_from(e.source), kind });
+                if let Some(kind) = j.judge(p, p + l, bslash) {
+                    return hit(kind);
+                }
+                if full > l && e.flags & F_TAIL != 0 && i != BODY_SLOT && p + full <= scan.len() {
+                    if let Some(kind) = j.judge(p, p + full, bslash) {
+                        let rest = &scan[p + l..p + full];
+                        if tail_budget >= rest.len() {
+                            tail_budget -= rest.len();
+                            if tail_hash(self.tail_seed, rest) == e.tail {
+                                return hit(kind);
+                            }
+                        }
+                    }
+                }
+                if j.exhausted() {
+                    return None;
+                }
             }
         }
         None
@@ -1199,5 +1406,170 @@ mod tests {
             let _ = url(&m, junk, false);
             let _ = url(&m, junk, true);
         }
+    }
+
+    // ---- sql_injection_at_query -------------------------------------------
+
+    use crate::sqllex::{Dialect, SqlKind};
+
+    fn sql(m: &InputMemory, q: &str) -> Option<SqlKind> {
+        m.find_sql(q.as_bytes(), Dialect::MySql).map(|h| h.kind)
+    }
+
+    #[test]
+    fn sql_event_names_the_source_and_the_kind() {
+        let m = mem(&[(Source::Cookie, "1 OR 1=1"), (Source::Json, "x' OR '1'='1")]);
+        let h = m.find_sql(b"SELECT * FROM t WHERE id = 1 OR 1=1", Dialect::MySql).unwrap();
+        assert_eq!((h.source, h.kind), (Source::Cookie, SqlKind::NumericTokens));
+        let h = m.find_sql(b"SELECT * FROM t WHERE n = 'x' OR '1'='1'", Dialect::Ansi).unwrap();
+        assert_eq!((h.source, h.kind), (Source::Json, SqlKind::BreaksString));
+        assert!(m.probe_sql(b"SELECT * FROM t WHERE id = 1 OR 1=1"));
+        assert!(!m.probe_sql(b"SELECT * FROM t WHERE id = 1"));
+        assert_eq!(sql(&m, "SELECT * FROM t WHERE id = 1"), None);
+        assert_eq!(sql(&InputMemory::new(), "SELECT * FROM t WHERE id = 1 OR 1=1"), None);
+        assert!(!InputMemory::new().probe_sql(b"SELECT 1 OR 1=1"));
+    }
+
+    #[test]
+    fn sql_escaped_values_are_not_found_or_are_contained() {
+        let m = mem(&[
+            (Source::Post, "it's a test"),
+            (Source::Post, "SELECT name FROM users"),
+            (Source::Get, "created_at"),
+            (Source::Get, "1,2,3,4,5"),
+        ]);
+        // addslashes changed the value: not there verbatim.
+        assert_eq!(sql(&m, r"INSERT INTO c (body) VALUES ('it\'s a test')"), None);
+        assert!(!m.probe_sql(br"INSERT INTO c (body) VALUES ('it\'s a test')"));
+        assert_eq!(sql(&m, "SELECT * FROM p WHERE t LIKE '%SELECT name FROM users%' ORDER BY created_at"), None);
+        assert_eq!(sql(&m, "SELECT * FROM p WHERE id IN (1,2,3,4,5)"), None);
+        // The same words outside the literal are an event.
+        assert_eq!(sql(&m, "SELECT 1 UNION SELECT name FROM users"), Some(SqlKind::Tokens));
+    }
+
+    #[test]
+    fn sql_every_occurrence_is_judged() {
+        // Harmless in a literal first, structure later.
+        let m = mem(&[(Source::Get, "1 OR 1=1")]);
+        assert_eq!(
+            sql(&m, "SELECT * FROM t WHERE note = '1 OR 1=1' AND id = 1 OR 1=1"),
+            Some(SqlKind::NumericTokens)
+        );
+    }
+
+    #[test]
+    fn sql_match_ignores_whitespace_around_the_value() {
+        // The application trimmed the value; the request padded it.
+        let m = mem(&[(Source::Get, "  \t1 OR 1=1 \n"), (Source::Get, "   created_at   ")]);
+        assert_eq!(sql(&m, "SELECT * FROM t WHERE id=1 OR 1=1"), Some(SqlKind::NumericTokens));
+        assert_eq!(sql(&m, "SELECT * FROM t ORDER BY created_at"), None);
+        // Untrimmed: the same answers.
+        assert_eq!(sql(&m, "SELECT * FROM t WHERE id=  \t1 OR 1=1 \n"), Some(SqlKind::NumericTokens));
+        // Whitespace only, or a core shorter than a gram: not matchable.
+        let m = mem(&[(Source::Get, "          "), (Source::Get, "    ab    ")]);
+        assert_eq!(m.len(), 2);
+        assert!(!m.probe_sql(b"SELECT            ab    FROM t"));
+        // The other sinks still see the value as it was sent.
+        let m = mem(&[(Source::Get, "  echo MARKER_1")]);
+        assert_eq!(kind(&m, "  echo MARKER_1", SinkClass::Command), Some(MatchKind::Whole));
+        assert_eq!(kind(&m, "echo MARKER_1", SinkClass::Command), None);
+    }
+
+    #[test]
+    fn sql_long_value_padding_does_not_hide_the_payload() {
+        // 200 bytes of padding, then the breakout: the stored prefix is all
+        // padding, the tail hash confirms the rest.
+        let v = format!("{}' OR '1'='1", "a".repeat(200));
+        let mut m = InputMemory::new();
+        m.remember(Source::Post, v.as_bytes(), 8);
+        let q = format!("SELECT * FROM t WHERE n = '{v}'");
+        assert_eq!(sql(&m, &q), Some(SqlKind::BreaksString));
+        // Numeric context, zero padded.
+        let v = format!("{}1 OR 1=1", "0".repeat(300));
+        let mut m = InputMemory::new();
+        m.remember(Source::Get, v.as_bytes(), 8);
+        assert_eq!(sql(&m, &format!("SELECT * FROM t WHERE id = {v}")), Some(SqlKind::NumericTokens));
+        // Trailing whitespace on a long value is trimmed too.
+        let mut m = InputMemory::new();
+        m.remember(Source::Get, format!("{v}  \n").as_bytes(), 8);
+        assert_eq!(sql(&m, &format!("SELECT * FROM t WHERE id = {v}")), Some(SqlKind::NumericTokens));
+    }
+
+    #[test]
+    fn sql_long_value_changed_by_the_application_is_not_an_event() {
+        // A 300-byte comment with an apostrophe at byte 250, escaped: the
+        // first 128 bytes are there verbatim, the rest is not.
+        let v = format!("{}it's{}", "word ".repeat(50), " more".repeat(10));
+        let mut m = InputMemory::new();
+        m.remember(Source::Post, v.as_bytes(), 8);
+        let q = format!("INSERT INTO c (body) VALUES ('{}')", v.replace('\'', "\\'"));
+        assert_eq!(sql(&m, &q), None);
+        // Cut short by the application inside a literal (substr): the span
+        // the whole value would cover crosses the closing quote, but the
+        // tail is not the value's, so nothing is reported.
+        let v = "u".repeat(300);
+        let mut m = InputMemory::new();
+        m.remember(Source::Header, v.as_bytes(), 8);
+        let q = format!("INSERT INTO c (agent, ip) VALUES ('{}', '203.0.113.7'), ('x', 'y'){}", &v[..254], " ".repeat(60));
+        assert_eq!(sql(&m, &q), None);
+        // A long value wholly inside a literal: no hash needed, no event.
+        let q = format!("INSERT INTO c (agent) VALUES ('{v}')");
+        assert_eq!(sql(&m, &q), None);
+    }
+
+    #[test]
+    fn sql_long_value_without_a_tail_hash_is_judged_on_its_prefix() {
+        // Only the prefix was in hand (a JSON string over the extractor's cap).
+        let v = format!("{}' OR '1'='1", "a".repeat(200));
+        let mut m = InputMemory::new();
+        m.remember_len(Source::Json, &v.as_bytes()[..150], v.len(), 8);
+        assert_eq!(sql(&m, &format!("SELECT * FROM t WHERE n = '{v}'")), None, "documented gap");
+        // A prefix that is itself structure is still an event.
+        let v = format!("1 OR 1=1 OR {}", "1=1 OR ".repeat(40));
+        let mut m = InputMemory::new();
+        m.remember_len(Source::Json, &v.as_bytes()[..150], v.len(), 8);
+        assert_eq!(sql(&m, &format!("SELECT * FROM t WHERE id = {v}")), Some(SqlKind::NumericTokens));
+        // The raw body: prefix only.
+        let mut m = InputMemory::new();
+        m.remember_body(b"1 OR 1=1 OR 2=2", 8);
+        let h = m.find_sql(b"SELECT * FROM t WHERE id = 1 OR 1=1 OR 2=2", Dialect::MySql).unwrap();
+        assert_eq!((h.source, h.kind), (Source::Body, SqlKind::NumericTokens));
+    }
+
+    #[test]
+    fn sql_scan_is_capped_and_adversarial_input_is_bounded() {
+        let m = mem(&[(Source::Get, "1 OR 1=1"), (Source::Get, "aaaaaaaa"), (Source::Get, "1,1,1,1,1,1,1,1")]);
+        // Past the cap: not seen.
+        let q = format!("SELECT '{}' FROM t WHERE id = 1 OR 1=1", "x".repeat(CORR_MAX_SCAN_BYTES));
+        assert_eq!(sql(&m, &q), None);
+        // A filter hit at every position inside one huge literal, a huge word
+        // and a huge list: bounded, no event, no panic.
+        let t = std::time::Instant::now();
+        for q in [
+            format!("SELECT '{}'", "a".repeat(200_000)),
+            format!("SELECT {}", "a".repeat(200_000)),
+            format!("SELECT {}", "1,".repeat(100_000)),
+        ] {
+            for d in [Dialect::MySql, Dialect::Ansi, Dialect::Unknown] {
+                assert_eq!(m.find_sql(q.as_bytes(), d), None);
+            }
+            assert!(m.probe_sql(q.as_bytes()));
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        // Binary and tiny inputs.
+        for q in [&b""[..], b"abc", &[0u8; 64], &[0xFFu8; 64], b"'", b"/*", b"\\"] {
+            for d in [Dialect::MySql, Dialect::Ansi, Dialect::Unknown] {
+                let _ = m.find_sql(q, d);
+            }
+        }
+    }
+
+    #[test]
+    fn sql_view_is_wiped_with_the_table() {
+        let mut m = mem(&[(Source::Get, "  1 OR 1=1  ")]);
+        assert!(m.probe_sql(b"x = 1 OR 1=1"));
+        m.clear();
+        assert!(!m.probe_sql(b"x = 1 OR 1=1"));
+        assert_eq!(sql(&m, "x = 1 OR 1=1"), None);
     }
 }

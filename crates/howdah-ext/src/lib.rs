@@ -50,6 +50,8 @@ mod sink_filter;
 mod ssrf_filter;
 #[cfg(any(feature = "php5", feature = "php7", feature = "php8"))]
 mod soap_filter;
+#[cfg(any(feature = "php5", feature = "php7", feature = "php8"))]
+mod sql_filter;
 
 /// Belt-and-suspenders (carry-forward #2): confirm at runtime that this binary
 /// actually catches panics (i.e. was built `panic = "unwind"`). Returns true

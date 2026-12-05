@@ -28,6 +28,19 @@
 #define HOWDAH_ARGV_MAX_BYTES       8192
 #define HOWDAH_ARGV_FLAG_TRUNCATED  1
 
+/* sql_injection_at_query (sql_hook.c). Dialect codes MUST mirror
+ * HOWDAH_SQL_DIALECT_* in howdah-core/src/ffi.rs; the family bits are the
+ * install mask howdah_install_sql_hooks returns (mirrored as HOWDAH_SQL_FAM_*
+ * in howdah-sys/src/lib.rs). */
+#define HOWDAH_SQL_DIALECT_UNKNOWN 0
+#define HOWDAH_SQL_DIALECT_MYSQL   1
+#define HOWDAH_SQL_DIALECT_ANSI    2
+#define HOWDAH_SQL_FAM_MYSQLI   1
+#define HOWDAH_SQL_FAM_PDO      2
+#define HOWDAH_SQL_FAM_MYSQL    4
+#define HOWDAH_SQL_FAM_SQLITE3  8
+#define HOWDAH_SQL_FAM_PGSQL    16
+
 #define HOWDAH_ACTION_BLOCK      2
 /* howdah_sink_check_xml only: neutralize by rewriting the options argument
  * (clear HOWDAH_XML_DANGEROUS_FLAGS) and running the original call. Mirrors

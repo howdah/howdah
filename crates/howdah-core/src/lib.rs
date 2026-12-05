@@ -15,6 +15,7 @@ pub mod multipart;
 pub mod oom;
 pub mod rules;
 pub mod sinks;
+pub mod sqllex;
 
 pub use config::{Config, ConfigError, LoadOutcome, LogConfig, LogDestination, Mode, OnInvalidConfig, SyslogFacility};
 pub use limits::{Limits, RuleId, Severity};

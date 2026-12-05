@@ -59,6 +59,34 @@ jobs:
         working-directory: fuzz
         run: cargo fuzz run post_scan_diff -- -runs=20000 -max_total_time=60
 
+  # The Layer-2/3 parsers that read attacker-influenced bytes (URLs, include
+  # targets, SOAP bodies, phar archives, serialized payloads, query strings).
+  # Each target asserts its guard's invariant, not just "no panic"; see the
+  # header of each file in fuzz/fuzz_targets. Non-blocking like `bench`: red
+  # means "look", and a real finding gets its own fix and regression test.
+  fuzz-smoke-parsers:
+    name: fuzz smoke (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ssrf_url, wrapper, soap_request, phar_sig, unserialize_scan, cgi_arg]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Run the target briefly
+        working-directory: fuzz
+        run: cargo fuzz run ${{ matrix.target }} -- -max_len=4096 -max_total_time=60
+      - name: Keep the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifact-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+
   # Per-PR arm64 build smoke on the native arm64 runner (ubuntu-24.04-arm; QEMU
   # not used). Spans generations incl. PHP 5.x, the key open question for
   # aarch64; 5.4 is included because its 2008 config.guess needs the explicit

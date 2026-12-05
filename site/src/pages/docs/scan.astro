@@ -1,0 +1,106 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { REPO, RELEASES } from '../../lib/site';
+
+// Source of truth: docs/scan.md. Code blocks are raw strings so $, quotes and
+// braces reach the page unchanged.
+const SCAN_MD = `${REPO}/blob/main/docs/scan.md`;
+
+const scan = String.raw`howdah-check scan /var/www/html
+howdah-check scan /var/www/html --since 14d
+howdah-check scan /srv/app/public --upload-dir storage/uploads --upload-dir cache
+howdah-check scan /var/www/html --json > scan.json`;
+
+const finding = String.raw`/var/www/html/wp-content/uploads/2026/11/x.php
+  check: php-in-upload-dir  reason: php
+  size: 21  mtime: 2026-11-28T03:14:07Z  owner: www-data (33)  mode: 644
+  sha256: 122f05f14ec8baf76bb27bbd55b5fc5d495fd825444798f50a4280ce68fd8e7c`;
+
+const quarantine = String.raw`# what would happen (the default: nothing is changed)
+howdah-check quarantine --docroot /var/www/html --to /root/quarantine \
+    /var/www/html/wp-content/uploads/2026/11/x.php
+
+# do it
+howdah-check quarantine --docroot /var/www/html --to /root/quarantine --apply \
+    /var/www/html/wp-content/uploads/2026/11/x.php
+
+# everything a scan listed (review scan.json first)
+howdah-check quarantine --docroot /var/www/html --to /root/quarantine --apply --from-scan scan.json
+
+howdah-check quarantine --to /root/quarantine --list
+howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1 --apply`;
+---
+<Layout
+  title="Scan and quarantine after a compromise"
+  description="howdah-check scan is a read-only report of files worth a look after a compromise; howdah-check quarantine moves the ones you choose out of the document root, restorably. What each checks, and what neither can tell you."
+  path="/docs/scan/"
+>
+  <div class="pagehead">
+    <div class="wrap">
+      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Scan and quarantine</span></p>
+      <h1>Scan and quarantine after a compromise</h1>
+      <p class="lede">The extension protects a running PHP. It does not tell you what an attacker already left on disk. Two <code>howdah-check</code> subcommands, new in 1.8, help with that.</p>
+    </div>
+  </div>
+
+  <section>
+    <div class="wrap prose">
+      <p><code>howdah-check scan</code> is a read-only report of files in a document root that are worth a look. <code>howdah-check quarantine</code> moves the ones you choose out of the document root in a way you can undo. Both are part of the single <a href={`${RELEASES}/latest/download/howdah-check`}><code>howdah-check</code></a> script (POSIX <code>sh</code>; tested on Debian, Alpine/busybox and CentOS 7) and work whether or not the extension is installed.</p>
+      <p class="legend"><strong><code>scan</code> is not a malware scanner.</strong> It has no signatures and gives no verdicts. It reports structure, flags legitimate files and misses well-hidden code. A clean scan is not proof of a clean site. Read <a href="#limits">the limits</a> before you rely on it.</p>
+
+      <h2 id="scan">scan</h2>
+      <pre tabindex="0"><code>{scan}</code></pre>
+      <p><code>scan</code> never changes anything, never runs or includes a scanned file, never prints file content, and makes no network call. Run it as a user that can read the whole tree, usually root: a directory it cannot read is skipped, and the report says how many were. Exit code <code>0</code> means nothing was flagged, <code>1</code> findings, <code>2</code> a usage or other error.</p>
+      <p>Upload directories are the ones the application profiles suggest for <code>deny_exec_dirs</code> (WordPress, Drupal 7, Joomla, Magento 1 and 2, PrestaShop 1.6), detected from the document root. Add your own with <code>--upload-dir</code>. If none is known, the two upload-directory checks do not run and the report says so.</p>
+
+      <h3>The checks</h3>
+      <p>&ldquo;PHP-named&rdquo; means the last extension is one Layer 4 treats as executable (<code>php</code>, <code>php3</code> to <code>php8</code>, <code>phtml</code>, <code>pht</code>, <code>phar</code>, <code>inc</code>), in any letter case.</p>
+      <div class="tablewrap" tabindex="0" role="region" aria-label="Scan checks (scrolls sideways on narrow screens)">
+        <table>
+          <caption class="sr-only">The checks howdah-check scan runs</caption>
+          <thead><tr><th scope="col">Check</th><th scope="col">What it reports</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>php-in-upload-dir</code></th><td>A PHP-named file under an upload directory. An <code>index.php</code> gets its own label, because many applications drop empty ones there, but it is still listed.</td></tr>
+            <tr><th scope="row"><code>handler-config</code></th><td>An <code>.htaccess</code>, <code>.user.ini</code> or <code>web.config</code> under an upload directory; and, anywhere in the document root, a directive that makes non-PHP files run as PHP or adds a script to every request (<code>AddHandler</code>, <code>AddType</code>, <code>SetHandler</code>, <code>ForceType</code>, <code>Action</code>, <code>auto_prepend_file</code>, <code>auto_append_file</code>, <code>scriptProcessor</code>). Only the directive name and line number are shown, never its value.</td></tr>
+            <tr><th scope="row"><code>recent-change</code></th><td>With <code>--since</code>: a PHP-named file changed after the cutoff, labelled by whether its neighbours are older or the whole directory is recent.</td></tr>
+            <tr><th scope="row"><code>owner-mode</code></th><td>A PHP-named file anyone can write, or one not owned by the user who owns at least 90% of the PHP files.</td></tr>
+            <tr><th scope="row"><code>content-shape</code></th><td>A PHP-named file with a line of 5000 bytes or more, or mostly long runs of encoded-looking text; a <code>&lt;?php</code> tag inside a file named like an image or a text file.</td></tr>
+            <tr><th scope="row"><code>wp-core-checksums</code></th><td>Only with <code>--wp-checksums</code>, on WordPress with WP-CLI installed: relays <code>wp core verify-checksums</code>. It is opt-in because WP-CLI contacts api.wordpress.org; <code>howdah-check</code> itself stays offline.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>What a finding looks like</h3>
+      <pre tabindex="0"><code>{finding}</code></pre>
+      <p>The report ends with a count per check, any notes (a check that could not run says why) and the limits. Paths are printed escaped, so a file name cannot fake a report line. <code>--json</code> prints the same findings as one object, one finding per line.</p>
+
+      <h2 id="quarantine">quarantine</h2>
+      <pre tabindex="0"><code>{quarantine}</code></pre>
+      <ul class="facts">
+        <li><strong>It never deletes.</strong> Each file is moved to <code>&lt;to&gt;/files/&lt;id&gt;</code> and set to mode <code>000</code>.</li>
+        <li><strong>It is a dry run unless you add <code>--apply</code>.</strong> A dry run creates nothing.</li>
+        <li><strong>It acts only on the paths you give it:</strong> arguments, or the findings of a <code>scan --json</code> file passed with <code>--from-scan</code>. Since a scan flags legitimate files too, read the list before you apply it.</li>
+        <li><strong><code>--to</code> must be outside the document root</strong>, so the web server cannot serve the quarantine. If the directory exists it must be yours and not group- or world-writable.</li>
+        <li><strong>Refused:</strong> symlinks, directories, and any path whose directory resolves outside the document root.</li>
+        <li><strong><code>--restore</code></strong> checks the stored file still matches the SHA-256 in the manifest, refuses to overwrite anything at the original path, then moves the file back and reapplies its owner, mode and modification time.</li>
+      </ul>
+      <p>Before you quarantine on a live site: an attacker who can still write to the tree can race a shell script. <code>quarantine</code> resolves the directory, works from inside it and checks what it moved, but it cannot be fully race-free. Stop the web server, or close the hole first.</p>
+
+      <h2 id="limits">Limits</h2>
+      <ul class="facts">
+        <li><strong>A clean scan is not proof of a clean site.</strong></li>
+        <li><strong>It misses well-hidden code:</strong> a backdoor added to an existing, legitimate PHP file in ordinary-looking lines; a file with an old modification time and the right owner outside the upload directories; a double extension made executable by server configuration that lives outside the document root.</li>
+        <li><strong>It flags legitimate files:</strong> placeholder <code>index.php</code> files and deny-all <code>.htaccess</code> files that applications put in upload directories (Magento and PrestaShop ship several), compiled templates and plugin caches, bundled minified or base64 data, a security plugin's <code>auto_prepend_file</code>.</li>
+        <li><strong>Not covered:</strong> anything in the database, cron jobs and other persistence outside the document root, server configuration, plugin and theme integrity.</li>
+        <li>Symlinked directories are not scanned through; scan the target separately.</li>
+        <li>The thresholds are fixed in this version and have not been calibrated against a real WordPress, Magento or PrestaShop tree. The WordPress checksum relay was tested against a stand-in for WP-CLI, not the real tool.</li>
+      </ul>
+      <p>A scan is a starting list for a person, and one input among several: the web server access log, the Howdah <a href="/docs/configuration/">event log</a>, the application's own integrity tools, and a known-good backup to compare against. The full reference, including every option, the JSON format and the manifest format, is <a href={SCAN_MD}>docs/scan.md</a>.</p>
+    </div>
+  </section>
+</Layout>
+
+<style>
+  .prose h2 { margin-top: 2.25rem; }
+  .prose h3 { margin-top: 1.5rem; }
+</style>

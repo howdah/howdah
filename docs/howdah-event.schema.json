@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Howdah event line, schema 2",
-  "description": "One Howdah security event: one JSON object per line. Keys may appear in any order. New keys can be added without changing `schema`; removing, renaming or retyping a key increments it. See docs/log-schema.md.",
+  "description": "One Howdah security event: one JSON object per line. Keys may appear in any order. New keys can be added without changing `schema`; removing, renaming or retyping a key increments it. Keys not listed in `required` are optional: a line may or may not carry them. See docs/log-schema.md.",
   "type": "object",
   "required": ["schema", "version", "ts", "request_id", "layer", "rule", "action", "client_ip", "method", "uri", "reason"],
   "properties": {
@@ -56,6 +56,22 @@
     "reason": {
       "description": "Human-readable explanation. It may name a variable, function, class, host or port; it never contains a request body, cookie, Authorization header, matched value or sink argument. Its wording is not part of the contract: match on `rule`, not `reason`.",
       "type": "string"
+    },
+    "script_sha256": {
+      "description": "Optional; Layer 4 lines only. SHA-256 of the script file the finding is attributed to, 64 lowercase hex characters, as the file was on disk when the line was written. Absent when the file could not be read or is larger than 4 MiB.",
+      "type": "string",
+      "pattern": "^[0-9a-f]+$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "script_mtime": {
+      "description": "Optional; Layer 4 lines only. Modification time of that script file, Unix epoch seconds (a JSON integer, unlike `ts`).",
+      "type": "integer"
+    },
+    "script_uid": {
+      "description": "Optional; Layer 4 lines only. Numeric user id that owns that script file.",
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

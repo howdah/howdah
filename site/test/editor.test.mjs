@@ -158,6 +158,7 @@ test('load refuses any non-default [behavior] key: the form cannot write Layer 4
     '[behavior]\ndelete_guard = "off"',
     '[behavior]\nupload_write = "detect"',
     '[behavior]\nsecret_read = "detect"',
+    '[behavior]\nscript_identity = false',
   ]) {
     const v = validate(toml);
     assert.equal(v.ok, true, toml + ': ' + v.error);
@@ -167,7 +168,7 @@ test('load refuses any non-default [behavior] key: the form cannot write Layer 4
   assert.ok(E.loadFromCanonical(validate('[behavior]\nmode = "detect"\n').config, catalog).state);
   // ... including the T5 guard defaults (delete/upload-write block, secret-read off).
   assert.ok(E.loadFromCanonical(
-    validate('[behavior]\ndelete_guard = "block"\nupload_write = "block"\nsecret_read = "off"\n').config, catalog).state);
+    validate('[behavior]\ndelete_guard = "block"\nupload_write = "block"\nsecret_read = "off"\nscript_identity = true\n').config, catalog).state);
   assert.ok(E.loadFromCanonical(validate('').config, catalog).state);
   assert.deepEqual(E.loadFromCanonical(validate('[log]\npath = "/x"\n[behavior]\nobserve = true').config, catalog),
     { unsupported: ['log', 'behavior'] });

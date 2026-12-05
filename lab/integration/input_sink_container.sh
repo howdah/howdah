@@ -19,6 +19,10 @@
 #     eval, a fixed command beside unrelated request values, and the benign
 #     request corpora replayed against an app that uses every sink
 #   - documented limits stay limits: a transformed value and php://input
+#   - a value handed to a sink inside a Stringable object is seen like a string
+#   - proc_open's array form (PHP 7.4+): a value that IS the program is an
+#     event, a value that is a later argument is not (no shell reads it), and a
+#     value inside the command line of `sh -c` is
 #
 # Arg 1: cargo feature for this image's PHP generation (php5|php7|php8).
 set -eu
@@ -45,7 +49,24 @@ printf '<?php echo "INC_TARGET_RAN\\n";' > "$WORK/app/included_file.php"
 cat > "$WORK/app/index.php" <<'PHP'
 <?php
 $t = isset($_GET['t']) ? $_GET['t'] : '';
+class Str {
+    public $v;
+    function __construct($v) { $this->v = $v; }
+    function __toString() { return $this->v; }
+}
+function argv_run($argv) {
+    $p = proc_open($argv, array(1 => array('pipe', 'w')), $pipes);
+    if (!is_resource($p)) { echo "\nRET[" . var_export($p, true) . "]"; return; }
+    echo stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    proc_close($p);
+}
 switch ($t) {
+    // --- a Stringable carrying the value; proc_open's array form (7.4+) ---
+    case 'sys_obj':    system(new Str($_POST['c'])); break;
+    case 'argv0':      argv_run(array($_GET['c'], 'ISC_MARKER_ARGV0')); break;
+    case 'argv_arg':   argv_run(array('/bin/echo', $_GET['q'])); break;
+    case 'argv_sh':    argv_run(array('/bin/sh', '-c', 'echo host ' . $_GET['h'])); break;
     // --- request value reaches a sink verbatim ---
     case 'sys_post':   $r = system($_POST['c']); echo "\nRET[" . var_export($r, true) . "]"; break;
     case 'sys_start':  system($_GET['c'] . ' 2>&1'); break;
@@ -259,6 +280,32 @@ grep -q 'ISC_MARKER_12345' "$WORK/r.txt" || fail "25: excepted command did not r
 if grep '"rule":"input_reaches_sink"' "$LOG" | grep -q '"action":"log"'; then fail "25: exception did not silence the rule"; fi
 grep '"rule":"input_reaches_sink"' "$LOG" | grep -q '"action":"excepted"' || fail "25: no excepted line with exceptions_log"
 echo "  ok   - 25 [[exceptions]] by script: silenced, logged as excepted"
+
+# ---------------------------------------------------------------- non-string arguments
+start ''
+req --data-urlencode 'c=echo ISC_MARKER_OBJ' "$U?t=sys_obj"
+hit "26 system(Stringable carrying \$_POST) whole" 'post value reached system verbatim (whole argument)' 'ISC_MARKER_OBJ'
+
+if [ "$(php -r 'echo PHP_VERSION_ID;')" -ge 70400 ]; then
+  req -G --data-urlencode 't=argv0' --data-urlencode 'c=/bin/echo' "$U"
+  hit "27 proc_open([\$_GET, ..]): the request chose the program" 'get value reached proc_open verbatim (whole argument)' 'ISC_MARKER_ARGV0'
+
+  req -G --data-urlencode 't=argv_arg' --data-urlencode 'q=needle; echo ISC_NOT_RUN | cat' "$U"
+  grep -qF 'needle; echo ISC_NOT_RUN | cat' "$WORK/r.txt" || fail "28: the array command did not run with the value as one argument"
+  quiet "28 proc_open(['/bin/echo', \$_GET]): a value as an argument is data (no shell)"
+
+  req -G --data-urlencode 't=argv_sh' --data-urlencode 'h=example.test; echo ISC_MARKER_SH' "$U"
+  hit "29 proc_open(['/bin/sh','-c', .. \$_GET]) inside" 'get value reached proc_open verbatim (inside argument)' 'ISC_MARKER_SH'
+
+  start '[sinks.input_correlation]\nmode = "block"\n'
+  req -G --data-urlencode 't=argv0' --data-urlencode 'c=/bin/echo' "$U"
+  if grep -q 'ISC_MARKER_ARGV0' "$WORK/r.txt"; then fail "30: the array command ran despite block"; fi
+  grep -q 'RET\[false\]' "$WORK/r.txt" || fail "30: proc_open did not return false"
+  grep '"rule":"input_reaches_sink"' "$LOG" | grep -q '"action":"block"' || fail "30: no block event"
+  echo "  ok   - 30 block: proc_open([\$_GET, ..]) refused (false), script continued"
+else
+  echo "  skip - 27-30 proc_open array command: PHP 7.4+"
+fi
 
 kill "$SRV" 2>/dev/null || true
 echo "PASS"

@@ -395,6 +395,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
                     crate::behavior_filter::php_write,
                     swap,
                 );
+                sys::howdah_set_behavior_binary_argv0(crate::behavior_filter::binary_argv0);
             }
             // Legacy-era sinks (mail, preg_eval, create_function, assert,
             // callback, xml, tls): swap only the armed ones, and only the

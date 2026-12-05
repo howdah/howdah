@@ -75,6 +75,113 @@ pub fn command_allowed(cmd: &[u8], allow: &[String]) -> bool {
     })
 }
 
+/// Most elements of a `proc_open` array command that are looked at.
+pub const ARGV_MAX_ELEMS: usize = 64;
+/// Most bytes of a packed array command (flag byte, elements, separators).
+pub const ARGV_MAX_BYTES: usize = 8192;
+/// Flag bit in a packed array command: elements or bytes were left out.
+pub const ARGV_FLAG_TRUNCATED: u8 = 1;
+
+/// A `proc_open` array command (PHP 7.4+): PHP runs `elems[0]` directly with
+/// the rest as its arguments, no shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Argv<'a> {
+    /// At least one element, at most [`ARGV_MAX_ELEMS`]. Never logged.
+    pub elems: Vec<&'a [u8]>,
+    /// The command has more elements or bytes than were packed.
+    pub truncated: bool,
+}
+
+/// Parse the form `sink_hook.c` packs an array command into: one flag byte
+/// ([`ARGV_FLAG_TRUNCATED`]), then each element followed by a NUL. `None` when
+/// there is no element. An unterminated tail is kept and marks the command
+/// truncated; elements past [`ARGV_MAX_ELEMS`] are dropped the same way.
+pub fn parse_argv(packed: &[u8]) -> Option<Argv<'_>> {
+    let (&flags, body) = packed.split_first()?;
+    let mut truncated = flags & ARGV_FLAG_TRUNCATED != 0;
+    let body = match body.split_last() {
+        None => return None,
+        Some((0, rest)) => rest,
+        Some(_) => {
+            truncated = true;
+            body
+        }
+    };
+    let mut elems = Vec::new();
+    for e in body.split(|&b| b == 0) {
+        if elems.len() == ARGV_MAX_ELEMS {
+            truncated = true;
+            break;
+        }
+        elems.push(e);
+    }
+    Some(Argv { elems, truncated })
+}
+
+fn is_plain_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b)
+}
+
+/// The command line an operator would type for `argv`: elements joined by one
+/// space, an element that is empty or holds a byte outside
+/// `[A-Za-z0-9_@%+=:,./-]` wrapped in single quotes (`'` written `'\''`). The
+/// quoting keeps the join unambiguous: a program called `git status` joins as
+/// `'git status'` and cannot pass for `git` with an argument.
+pub fn argv_command_line(argv: &Argv<'_>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(argv.elems.iter().map(|e| e.len() + 3).sum());
+    for (i, e) in argv.elems.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        if !e.is_empty() && e.iter().all(|&b| is_plain_word_byte(b)) {
+            out.extend_from_slice(e);
+            continue;
+        }
+        out.push(b'\'');
+        for &b in e.iter() {
+            if b == b'\'' {
+                out.extend_from_slice(b"'\\''");
+            } else {
+                out.push(b);
+            }
+        }
+        out.push(b'\'');
+    }
+    out
+}
+
+/// [`command_allowed`] for an array command, on its [`argv_command_line`].
+/// Patterns are anchored at the start, so the program PHP will run (`argv[0]`)
+/// is what every pattern is matched against first. A truncated command can
+/// only be allowed by a `*` pattern whose prefix lies inside the part that was
+/// seen: an exact pattern cannot be shown to match the whole command.
+pub fn argv_allowed(argv: &Argv<'_>, allow: &[String]) -> bool {
+    let line = argv_command_line(argv);
+    allow.iter().any(|pat| {
+        let p = pat.as_bytes();
+        match p.split_last() {
+            None => false,
+            Some((b'*', prefix)) => line.starts_with(prefix),
+            _ => !argv.truncated && line == p,
+        }
+    })
+}
+
+/// When an array command runs a shell with `-c` (`['sh', '-c', CMD]`), the
+/// command line that shell will parse; else `None`. Only the plain form is
+/// recognised: `argv[0]` named `sh`, `bash`, `dash`, `ash`, `ksh` or `zsh`
+/// (any directory) and `argv[1]` exactly `-c`.
+pub fn argv_shell_command<'a>(argv: &Argv<'a>) -> Option<&'a [u8]> {
+    let prog = argv.elems.first()?;
+    let base = prog.rsplit(|&b| b == b'/').next().unwrap_or(prog);
+    let shell = [&b"sh"[..], b"bash", b"dash", b"ash", b"ksh", b"zsh"].contains(&base);
+    if shell && argv.elems.get(1) == Some(&&b"-c"[..]) {
+        argv.elems.get(2).copied()
+    } else {
+        None
+    }
+}
+
 /// Lexically normalize an absolute path into components (`.` and empty
 /// components dropped, `..` pops, clamped at root). Returns `None` for
 /// relative paths.
@@ -213,6 +320,75 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn argv(packed: &[u8]) -> Argv<'_> {
+        parse_argv(packed).expect("argv")
+    }
+
+    #[test]
+    fn parse_argv_splits_elements_and_keeps_empty_ones() {
+        let a = argv(b"\0/bin/echo\0MARKER\0\0");
+        assert_eq!(a.elems, vec![&b"/bin/echo"[..], b"MARKER", b""]);
+        assert!(!a.truncated);
+        assert!(parse_argv(b"").is_none());
+        assert!(parse_argv(b"\0").is_none(), "no element");
+        // One empty element is still an element (PHP would try to run "").
+        assert_eq!(argv(b"\0\0").elems, vec![&b""[..]]);
+    }
+
+    #[test]
+    fn parse_argv_marks_truncation() {
+        assert!(argv(b"\x01true\0").truncated, "flag byte");
+        let a = argv(b"\0true\0unterminated");
+        assert!(a.truncated, "unterminated tail");
+        assert_eq!(a.elems.len(), 2);
+        let mut many = vec![0u8];
+        for _ in 0..(ARGV_MAX_ELEMS + 5) {
+            many.extend_from_slice(b"a\0");
+        }
+        let a = argv(&many);
+        assert_eq!(a.elems.len(), ARGV_MAX_ELEMS);
+        assert!(a.truncated);
+    }
+
+    #[test]
+    fn argv_command_line_quotes_only_what_needs_it() {
+        assert_eq!(argv_command_line(&argv(b"\0true\0")), b"true");
+        assert_eq!(argv_command_line(&argv(b"\0/bin/echo\0MARKER\0")), b"/bin/echo MARKER");
+        assert_eq!(
+            argv_command_line(&argv(b"\0convert\0a b.png\0\0it's\0")),
+            b"convert 'a b.png' '' 'it'\\''s'"
+        );
+    }
+
+    #[test]
+    fn argv_allowed_judges_the_program_first() {
+        let allow = s(&["true", "/usr/bin/convert *"]);
+        assert!(argv_allowed(&argv(b"\0true\0"), &allow));
+        assert!(!argv_allowed(&argv(b"\0true\0--version\0"), &allow), "exact pattern, extra argument");
+        assert!(argv_allowed(&argv(b"\0/usr/bin/convert\0a b.png\0out.png\0"), &allow));
+        assert!(!argv_allowed(&argv(b"\0/bin/echo\0MARKER\0"), &allow));
+        assert!(!argv_allowed(&argv(b"\0/bin/echo\0true\0"), &allow), "a later element is not the program");
+        // A program whose NAME holds a space cannot pass for program + argument.
+        assert!(!argv_allowed(&argv(b"\0/usr/bin/convert x\0"), &allow));
+        assert!(!argv_allowed(&argv(b"\0true\0"), &[]));
+        assert!(!argv_allowed(&argv(b"\0true\0"), &s(&[""])));
+    }
+
+    #[test]
+    fn argv_allowed_truncated_needs_a_prefix_pattern() {
+        assert!(!argv_allowed(&argv(b"\x01true\0"), &s(&["true"])));
+        assert!(argv_allowed(&argv(b"\x01true\0"), &s(&["true*"])));
+    }
+
+    #[test]
+    fn argv_shell_command_only_for_plain_dash_c() {
+        assert_eq!(argv_shell_command(&argv(b"\0/bin/sh\0-c\0echo hi\0")), Some(&b"echo hi"[..]));
+        assert_eq!(argv_shell_command(&argv(b"\0bash\0-c\0x\0")), Some(&b"x"[..]));
+        assert_eq!(argv_shell_command(&argv(b"\0sh\0-c\0")), None);
+        assert_eq!(argv_shell_command(&argv(b"\0/bin/echo\0-c\0x\0")), None);
+        assert_eq!(argv_shell_command(&argv(b"\0bash\0-lc\0x\0")), None);
     }
 
     #[test]

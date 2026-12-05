@@ -130,6 +130,14 @@
  */
 #define HOWDAH_SINK_PHAR_SIG 14
 
+/**
+ * A `proc_open` array command (PHP 7.4+; no shell, `argv[0]` is run). Judged
+ * as `command_exec`. `arg` is not a command line but the packed array: one
+ * flag byte (bit 0: truncated) then each element followed by a NUL (see
+ * `sinks::parse_argv`). Mirrored in howdah_sink.h.
+ */
+#define HOWDAH_SINK_COMMAND_ARGV 15
+
 #define HOWDAH_SSRF_KIND_RANGE 0
 
 #define HOWDAH_SSRF_KIND_REBIND 1
@@ -336,6 +344,21 @@
  * Maximum bytes of a single reported class name.
  */
 #define MAX_CLASS_NAME 256
+
+/**
+ * Most elements of a `proc_open` array command that are looked at.
+ */
+#define ARGV_MAX_ELEMS 64
+
+/**
+ * Most bytes of a packed array command (flag byte, elements, separators).
+ */
+#define ARGV_MAX_BYTES 8192
+
+/**
+ * Flag bit in a packed array command: elements or bytes were left out.
+ */
+#define ARGV_FLAG_TRUNCATED 1
 
 /**
  * Longest prefix of an XML document the external-entity scan looks at. The
@@ -1116,6 +1139,22 @@ int32_t howdah_behavior_check_binary_at(struct howdah_ctx *ctx,
                                         size_t prog_len,
                                         const uint8_t *sha256,
                                         size_t sha256_len);
+
+/**
+ * `howdah_behavior_check_binary_at` for a `proc_open` array command:
+ * `argv0` is the program PHP runs directly, taken whole (it is not split on
+ * whitespace, because no shell will split it).
+ *
+ * # Safety
+ * `ctx` NULL or live; pointers NULL or valid for their lengths.
+ */
+int32_t howdah_behavior_check_binary_argv0_at(struct howdah_ctx *ctx,
+                                              const char *caller,
+                                              size_t caller_len,
+                                              const char *argv0,
+                                              size_t argv0_len,
+                                              const uint8_t *sha256,
+                                              size_t sha256_len);
 
 /**
  * `howdah_behavior_check_egress` plus an optional SHA-256 of `caller`.

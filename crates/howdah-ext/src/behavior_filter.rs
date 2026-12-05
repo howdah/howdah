@@ -109,6 +109,36 @@ pub(crate) unsafe extern "C" fn binary(
     .unwrap_or(core::HOWDAH_ALLOW)
 }
 
+/// `binary` for a `proc_open` array command (PHP 7.4+): `argv0` is the program
+/// PHP runs directly, judged whole (the core does not split it on whitespace).
+/// 0 ALLOW / 1 LOG / 2 BLOCK; fail-open ALLOW.
+///
+/// # Safety
+/// Invoked by the C trampoline; pointers valid for their lengths.
+pub(crate) unsafe extern "C" fn binary_argv0(
+    _ctx: *mut c_void,
+    caller: *const c_char,
+    caller_len: usize,
+    argv0: *const c_char,
+    argv0_len: usize,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if module::CTX.is_null() {
+            return core::HOWDAH_ALLOW;
+        }
+        module::maybe_begin();
+        let sha = origin::sha_for(bytes(caller, caller_len));
+        let (sp, sl) = origin::sha_args(&sha);
+        let action = core::howdah_behavior_check_binary_argv0_at(
+            module::CTX, caller, caller_len, argv0, argv0_len, sp, sl,
+        );
+        origin::attach_identity(bytes(caller, caller_len));
+        flush_log_line();
+        action
+    }))
+    .unwrap_or(core::HOWDAH_ALLOW)
+}
+
 /// `howdah_behavior_egress_t`: `caller` is connecting out to `host`. Invoked by
 /// C on every resolved URL whenever the egress callback pointer is set; the core
 /// gates on the behavior effective mode and returns ALLOW cheaply when the facet

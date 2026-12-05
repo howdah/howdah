@@ -24,6 +24,7 @@
 #include <stddef.h>
 
 #include "howdah_sink.h"
+#include "howdah_arg.h"
 
 /* Same type as sink_hook.c. */
 typedef int (*howdah_sink_decide_t)(int sink, const char *name, size_t name_len,
@@ -236,6 +237,15 @@ static void howdah_phar_##cname(INTERNAL_FUNCTION_PARAMETERS) {                 
         ok = a != NULL;                                                               \
     } else {                                                                          \
         HP_ARG1_STR(a, ok);                                                           \
+        if (!ok) { /* a non-string archive path: PHP coerces it once */               \
+            int _co = HOWDAH_COERCE(1);                                               \
+            if (_co == HOWDAH_COERCE_ABORT) {                                         \
+                return;                                                               \
+            }                                                                         \
+            if (_co == HOWDAH_COERCE_STR) {                                           \
+                HP_ARG1_STR(a, ok);                                                   \
+            }                                                                         \
+        }                                                                             \
     }                                                                                 \
     if (ok && hp_sig_check_archive(a)) {                                              \
         if ((kind) == 0) {                                                            \

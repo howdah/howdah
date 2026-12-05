@@ -76,8 +76,12 @@ It has its own `sinks.mode`, which defaults to `detect` and is independent of
 the global `howdah.mode`: `howdah.mode = block` does not arm sinks. The sink
 argument (the command line, the serialized payload, the URL) is never logged.
 This is not XSS or output inspection. It is best-effort virtual patching and can
-be bypassed; one known gap is that `proc_open` with an array command (PHP 7.4+)
-is not inspected.
+be bypassed. A sink is judged on the string PHP will actually use: an argument
+PHP converts to a string (an int, a float, an object with `__toString`) is
+converted once and that result is what both the guard and PHP see, and
+`proc_open` with an array command (PHP 7.4+) is judged by the program it runs
+(`argv[0]`). The limits that remain are under "Known limitations" in
+[`docs/config.md`](docs/config.md).
 
 - `command_exec`, `unserialize` (off by default), `include`/`require` (inert
   until `allow_paths` is set) and `eval`. As of 1.3, include and eval are active

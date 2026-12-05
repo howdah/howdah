@@ -19,6 +19,14 @@
 #define HOWDAH_SINK_TLS             12
 #define HOWDAH_SINK_SCHEME_CASE     13
 #define HOWDAH_SINK_PHAR_SIG        14
+/* A proc_open array command (PHP 7.4+): judged as command_exec, but `arg` is
+ * the packed array, not a command line: one flag byte (bit 0 = truncated),
+ * then each element followed by a NUL. See sinks::parse_argv in howdah-core. */
+#define HOWDAH_SINK_COMMAND_ARGV    15
+/* Bounds on what is packed (mirror ARGV_MAX_* in howdah-core/src/sinks.rs). */
+#define HOWDAH_ARGV_MAX_ELEMS       64
+#define HOWDAH_ARGV_MAX_BYTES       8192
+#define HOWDAH_ARGV_FLAG_TRUNCATED  1
 
 #define HOWDAH_ACTION_BLOCK      2
 /* howdah_sink_check_xml only: neutralize by rewriting the options argument
@@ -124,6 +132,12 @@ extern howdah_behavior_exec_dir_t  howdah_g_behavior_exec_dir;
 extern howdah_behavior_binary_t    howdah_g_behavior_binary;
 extern howdah_behavior_egress_t    howdah_g_behavior_egress;
 extern howdah_behavior_php_write_t howdah_g_behavior_php_write;
+
+/* The Layer-4 binary callback for a proc_open array command: same shape as
+ * howdah_behavior_binary_t, but `prog` is argv[0] taken whole (the core does
+ * not split it on whitespace). Optional: while it is NULL the array form falls
+ * back to the plain binary callback. Defined in sink_hook.c. */
+void howdah_set_behavior_binary_argv0(howdah_behavior_binary_t cb);
 
 /* howdah_install_behavior_hooks `swap` mask: which write/rename sinks to swap.
  * Mirrored in howdah-sys/src/lib.rs. Purely a perf gate (the Rust side

@@ -5,6 +5,46 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Sink guards no longer skip an argument that is not already a string. Until
+  now a guarded call was inspected only when its argument was a plain string:
+  `system(new Wrapper($cmd))`, `exec(7)` or `unlink($stringable)` ran
+  unguarded, so a sink armed with `block` could be walked past by wrapping the
+  value in an object with `__toString`. Howdah now has PHP convert such an
+  argument first (once, in the call's own argument slot, with PHP's own
+  conversion) and judges the resulting string; PHP then uses that same string.
+  `__toString` runs exactly as often as it does without Howdah, and nothing
+  changes for a plain string argument. This covers `system`, `exec`,
+  `shell_exec`, `passthru`, `popen`, `proc_open`, `unserialize`,
+  `create_function`, `mail`, the XML string parsers, the PHP 5.x `/e`
+  pattern, the stream SSRF sinks (`fopen`, `file_get_contents`,
+  `get_headers`, `fsockopen`, `pfsockopen`, `stream_socket_client`), the
+  file guards (`unlink`, `rmdir`, `rename`, `readfile`, `file`,
+  `file_put_contents`, `copy`, `move_uploaded_file`, `fopen` including a
+  non-string mode), the `Phar` constructors and `SoapServer::handle`. A
+  `strict_types` caller is left to PHP, which throws a `TypeError`. Still not
+  inspected: a `Stringable` handed to curl.
+- `proc_open` with an array command (PHP 7.4+) is now inspected. PHP runs the
+  first element directly, with no shell. `[sinks.command_exec] allow` is
+  matched against the array written as a command line (elements joined by
+  spaces, quoted where needed), so existing patterns such as
+  `"/usr/bin/convert *"` cover both forms and the program is always what a
+  pattern meets first. The Layer 4 `allow_exec_binaries` facet judges the first
+  element, taken whole. `input_reaches_sink` reports a request value that is
+  the program, or that sits in the command line of a plain `sh -c`; a value
+  passed as an ordinary argument is not an event. The first 64 elements and
+  8192 bytes are looked at; a longer command can only be allowed by a `*`
+  pattern. **If you run `command_exec` in `block` and your application uses
+  the array form, its commands are now subject to your allowlist**: check the
+  log in `detect` first.
+- `include` / `require` through a reference to a string (`global $path;
+  include $path;`, `include $ref;`) was not inspected by the PHP 7.0+ opcode
+  handler. It is now. `include` and `eval` of a non-string operand (an object
+  with `__toString`) are judged too, on the string PHP produces; for
+  `include` of such an object the warm-opcache limit of `hook = "compile"`
+  applies.
+
 ## [1.8.0] - 2026-12-05
 
 ### Added

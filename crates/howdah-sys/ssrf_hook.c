@@ -89,6 +89,7 @@
 #include <netinet/in.h>
 
 #include "howdah_sink.h"
+#include "howdah_arg.h"
 
 /* SSRF event kinds / armed-mask bits / scheme contexts. MUST mirror
  * HOWDAH_SSRF_* in howdah-core/src/ffi.rs. */
@@ -181,6 +182,27 @@ static const char *howdah_current_script(void) {
 #endif
 
 #define HOWDAH_IS_STR(z) ((z) && Z_TYPE_P(z) == IS_STRING)
+
+/* HOWDAH_ARG_S(n, var): HOWDAH_ARG for an argument the PHP function parses as
+ * a string. A non-string there (an int, a Stringable object) is first coerced
+ * by PHP itself, once, in the call frame (howdah_arg.h), so the guard reads the
+ * string PHP will use. RETURNS from the (void) trampoline when that conversion
+ * failed in user code: PHP would not run the function either. What the coercion
+ * leaves alone (NULL, an array, a strict_types caller) stays a non-string and
+ * is skipped by HOWDAH_IS_STR as before. */
+#define HOWDAH_ARG_S(n, var)                                                   \
+    do {                                                                       \
+        HOWDAH_ARG((n), (var));                                                \
+        if ((var) && Z_TYPE_P(var) != IS_STRING) {                             \
+            int _co = HOWDAH_COERCE(n);                                        \
+            if (_co == HOWDAH_COERCE_ABORT) {                                  \
+                return;                                                        \
+            }                                                                  \
+            if (_co == HOWDAH_COERCE_STR) {                                    \
+                HOWDAH_ARG((n), (var));                                        \
+            }                                                                  \
+        }                                                                      \
+    } while (0)
 
 /* ---- per-request resolution cache -------------------------------------- */
 #define HOWDAH_HOST_MAX   256
@@ -509,7 +531,7 @@ static void ssrf_peer_guard(zval *rv, const char *arg, size_t arglen, int scheme
     static howdah_zif howdah_orig_##cname = NULL;                              \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {            \
         zval *a;                                                               \
-        HOWDAH_ARG(1, a);                                                      \
+        HOWDAH_ARG_S(1, a);                                                    \
         if (HOWDAH_IS_STR(a)) {                                                \
             const char *_org = howdah_current_script();                        \
             if (((scheme_required)                                             \
@@ -530,7 +552,7 @@ static void ssrf_peer_guard(zval *rv, const char *arg, size_t arglen, int scheme
     static howdah_zif howdah_orig_##cname = NULL;                              \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {            \
         zval *a;                                                               \
-        HOWDAH_ARG(1, a);                                                      \
+        HOWDAH_ARG_S(1, a);                                                    \
         if (HOWDAH_IS_STR(a)) {                                                \
             const char *_org = howdah_current_script();                        \
             if (ssrf_should_block(Z_STRVAL_P(a), Z_STRLEN_P(a), 0,             \
@@ -558,7 +580,7 @@ static howdah_zif howdah_orig_file_get_contents = NULL;
 static void howdah_hook_file_get_contents(INTERNAL_FUNCTION_PARAMETERS) {
     zval *a;
     int block = 0;
-    HOWDAH_ARG(1, a);
+    HOWDAH_ARG_S(1, a);
     if (HOWDAH_IS_STR(a)) {
         const char *org = howdah_current_script();
         if (ssrf_scheme_blocked(Z_STRVAL_P(a), Z_STRLEN_P(a), HOWDAH_SSRF_VIA_STREAM)
@@ -608,7 +630,7 @@ static howdah_zif howdah_orig_fopen = NULL;
 static void howdah_hook_fopen(INTERNAL_FUNCTION_PARAMETERS) {
     zval *a;
     int block = 0;
-    HOWDAH_ARG(1, a);
+    HOWDAH_ARG_S(1, a);
     if (HOWDAH_IS_STR(a)) {
         const char *org = howdah_current_script();
         size_t orglen = org ? strlen(org) : 0;
@@ -619,7 +641,8 @@ static void howdah_hook_fopen(INTERNAL_FUNCTION_PARAMETERS) {
         if (!block && howdah_g_behavior_php_write && howdah_g_bhv_generic) {
             zval *m;
             int is_write = HOWDAH_WRITE_READ;
-            HOWDAH_ARG(2, m);
+            HOWDAH_ARG_S(2, m); /* a Stringable mode still selects a write */
+            HOWDAH_ARG(1, a);
             if (HOWDAH_IS_STR(m)
                 && howdah_mode_is_write(Z_STRVAL_P(m), Z_STRLEN_P(m))) {
                 is_write = HOWDAH_WRITE_PLAIN;
@@ -635,7 +658,8 @@ static void howdah_hook_fopen(INTERNAL_FUNCTION_PARAMETERS) {
         if (!block) {
             zval *m2;
             int op = HOWDAH_FILE_OP_READ;
-            HOWDAH_ARG(2, m2);
+            HOWDAH_ARG_S(2, m2);
+            HOWDAH_ARG(1, a);
             if (HOWDAH_IS_STR(m2) && howdah_mode_is_write(Z_STRVAL_P(m2), Z_STRLEN_P(m2))) {
                 op = HOWDAH_FILE_OP_WRITE;
             }
@@ -675,7 +699,11 @@ static int howdah_write_blocked(zval *t, int wmode) {
     static howdah_zif howdah_orig_##cname = NULL;                              \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {            \
         zval *t;                                                               \
-        HOWDAH_ARG((argn), t);                                                 \
+        if ((argn) > 1) {                                                      \
+            /* PHP converts argument 1 first: keep that order. */             \
+            HOWDAH_ARG_S(1, t);                                                \
+        }                                                                      \
+        HOWDAH_ARG_S((argn), t);                                               \
         if (howdah_write_blocked(t, (wmode))) {                                \
             RETVAL_FALSE;                                                      \
             return; /* neutralize: do not call the original */                 \
@@ -694,9 +722,9 @@ HOWDAH_DEFINE_PHP_WRITE_SINK(move_uploaded_file, 2, HOWDAH_WRITE_UPLOAD)
 static howdah_zif howdah_orig_rename = NULL;
 static void howdah_hook_rename(INTERNAL_FUNCTION_PARAMETERS) {
     zval *a;
-    if (howdah_g_bhv_rename_src) {
-        HOWDAH_ARG(1, a);
-        if (HOWDAH_IS_STR(a)
+    if (howdah_g_bhv_rename_src || howdah_g_bhv_generic) {
+        HOWDAH_ARG_S(1, a);
+        if (howdah_g_bhv_rename_src && HOWDAH_IS_STR(a)
             && howdah_file_firewall_check("rename", sizeof("rename") - 1,
                                           Z_STRVAL_P(a), Z_STRLEN_P(a),
                                           HOWDAH_FILE_OP_MOVE_SRC)) {
@@ -705,7 +733,7 @@ static void howdah_hook_rename(INTERNAL_FUNCTION_PARAMETERS) {
         }
     }
     if (howdah_g_bhv_generic) {
-        HOWDAH_ARG(2, a);
+        HOWDAH_ARG_S(2, a);
         if (howdah_write_blocked(a, HOWDAH_WRITE_PLAIN)) {
             RETVAL_FALSE;
             return;

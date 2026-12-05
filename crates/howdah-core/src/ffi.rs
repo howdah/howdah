@@ -98,6 +98,11 @@ pub const HOWDAH_SINK_SCHEME_CASE: i32 = 13;
 /// Phar signature downgrade with a pinned `.pubkey` (CVE-2026-128090). `arg` is
 /// the glue-computed verdict token `downgrade` / `indeterminate`.
 pub const HOWDAH_SINK_PHAR_SIG: i32 = 14;
+/// A `proc_open` array command (PHP 7.4+; no shell, `argv[0]` is run). Judged
+/// as `command_exec`. `arg` is not a command line but the packed array: one
+/// flag byte (bit 0: truncated) then each element followed by a NUL (see
+/// `sinks::parse_argv`). Mirrored in howdah_sink.h.
+pub const HOWDAH_SINK_COMMAND_ARGV: i32 = 15;
 
 // SSRF event kinds (`howdah_sink_check_ssrf_kind_at`). RANGE is the original
 // check-time reserved-range verdict; REBIND judges the address a connection
@@ -862,6 +867,18 @@ impl howdah_ctx {
         let Some(hit) = self.inputs.find(arg, class) else {
             return Action::Allow;
         };
+        self.correlate_hit(hit, name, script, sha)
+    }
+
+    /// Record one correlation match (exception, mode, line). Shared by the
+    /// string sinks and the `proc_open` array form.
+    fn correlate_hit(
+        &mut self,
+        hit: crate::correlate::Hit,
+        name: &[u8],
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
         let rule = RuleId::InputReachesSink;
         if let Some(m) = self.excepted(rule, script, sha, None) {
             if self.exceptions_log {
@@ -900,6 +917,72 @@ impl howdah_ctx {
         } else {
             a
         }
+    }
+
+    /// `sink_check` for a `proc_open` array command (`packed`: see
+    /// `sinks::parse_argv`). PHP runs `argv[0]` directly, with no shell.
+    ///
+    /// * `command_exec`: the allowlist is matched against the array written as
+    ///   a command line (`sinks::argv_command_line`), so the same `allow`
+    ///   patterns cover both forms and every pattern starts at the program.
+    /// * `input_reaches_sink`: an event when a request value IS `argv[0]` (the
+    ///   request chose the program), or, when the program is a shell run with
+    ///   `-c`, when a value sits in that shell's command line the way it would
+    ///   in `system()`'s. A value passed as any other argument is not an
+    ///   event: with no shell it is data.
+    ///
+    /// Nothing of the array is logged.
+    fn sink_check_argv(
+        &mut self,
+        name: &[u8],
+        packed: &[u8],
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        use crate::correlate::SinkClass;
+        let Some(argv) = crate::sinks::parse_argv(packed) else {
+            return Action::Allow;
+        };
+        let a = self.argv_policy_check(name, &argv, script, sha);
+        let b = if self.inputs.is_empty() {
+            Action::Allow
+        } else {
+            // Path class: a whole-argument match only.
+            let hit = self.inputs.find(argv.elems[0], SinkClass::Path).or_else(|| {
+                crate::sinks::argv_shell_command(&argv).and_then(|c| self.inputs.find(c, SinkClass::Command))
+            });
+            match hit {
+                Some(h) => self.correlate_hit(h, name, script, sha),
+                None => Action::Allow,
+            }
+        };
+        if rank(b) > rank(a) {
+            b
+        } else {
+            a
+        }
+    }
+
+    fn argv_policy_check(
+        &mut self,
+        name: &[u8],
+        argv: &crate::sinks::Argv<'_>,
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        let mode = self.config.sinks.effective_mode(SinkId::CommandExec, self.config.mode);
+        if mode == Mode::Off || crate::sinks::argv_allowed(argv, &self.config.sinks.command_exec.allow) {
+            return Action::Allow;
+        }
+        let rule = RuleId::CommandExec;
+        if let Some(m) = self.excepted(rule, script, sha, None) {
+            self.note_excepted_sink(rule, &m);
+            return Action::Allow;
+        }
+        let action = if mode == Mode::Block { Action::Block } else { Action::Log };
+        let n = String::from_utf8_lossy(&name[..name.len().min(64)]).into_owned();
+        self.sink_log = Some(self.record(rule, action, format!("non-allowlisted command via {n}")));
+        action
     }
 
     /// The sink's own policy. `arg` is scanned, never logged. Independent of
@@ -2097,7 +2180,7 @@ pub unsafe extern "C" fn howdah_sink_check(
         return HOWDAH_ALLOW;
     }
     let id = match sink {
-        HOWDAH_SINK_COMMAND_EXEC => SinkId::CommandExec,
+        HOWDAH_SINK_COMMAND_EXEC | HOWDAH_SINK_COMMAND_ARGV => SinkId::CommandExec,
         HOWDAH_SINK_INCLUDE => SinkId::Include,
         HOWDAH_SINK_EVAL => SinkId::Eval,
         HOWDAH_SINK_UNSERIALIZE => SinkId::Unserialize,
@@ -2123,6 +2206,9 @@ pub unsafe extern "C" fn howdah_sink_check(
         } else {
             std::slice::from_raw_parts(arg as *const u8, arg_len)
         };
+        if sink == HOWDAH_SINK_COMMAND_ARGV {
+            return code((*ctx).sink_check_argv(n, a, None, None));
+        }
         code((*ctx).sink_check(id, n, a, None, None))
     }));
     r.unwrap_or_else(|_| {
@@ -2369,7 +2455,7 @@ pub unsafe extern "C" fn howdah_sink_armed(ctx: *mut howdah_ctx, sink: i32) -> i
         return 0;
     }
     let id = match sink {
-        HOWDAH_SINK_COMMAND_EXEC => SinkId::CommandExec,
+        HOWDAH_SINK_COMMAND_EXEC | HOWDAH_SINK_COMMAND_ARGV => SinkId::CommandExec,
         HOWDAH_SINK_INCLUDE => SinkId::Include,
         HOWDAH_SINK_EVAL => SinkId::Eval,
         HOWDAH_SINK_UNSERIALIZE => SinkId::Unserialize,
@@ -2849,7 +2935,7 @@ pub unsafe extern "C" fn howdah_sink_check_at(
         return HOWDAH_ALLOW;
     }
     let id = match sink {
-        HOWDAH_SINK_COMMAND_EXEC => SinkId::CommandExec,
+        HOWDAH_SINK_COMMAND_EXEC | HOWDAH_SINK_COMMAND_ARGV => SinkId::CommandExec,
         HOWDAH_SINK_INCLUDE => SinkId::Include,
         HOWDAH_SINK_EVAL => SinkId::Eval,
         HOWDAH_SINK_UNSERIALIZE => SinkId::Unserialize,
@@ -2879,6 +2965,9 @@ pub unsafe extern "C" fn howdah_sink_check_at(
         };
         let s = copy_script(script, script_len);
         let h = copy_sha(sha256, sha256_len);
+        if sink == HOWDAH_SINK_COMMAND_ARGV {
+            return code((*ctx).sink_check_argv(n, a, s.as_deref(), h.as_ref()));
+        }
         code((*ctx).sink_check(id, n, a, s.as_deref(), h.as_ref()))
     }));
     r.unwrap_or_else(|_| {
@@ -3330,6 +3419,39 @@ pub unsafe extern "C" fn howdah_behavior_check_binary_at(
         let h = copy_sha(sha256, sha256_len);
         let s = (!c.is_empty()).then_some(c.as_str());
         code((*ctx).behavior_check(|cfg| crate::behavior::binary_hit(&c, &p, cfg), s, h.as_ref()))
+    }))
+    .unwrap_or_else(|_| {
+        report_panic(ctx);
+        HOWDAH_ALLOW
+    })
+}
+
+/// `howdah_behavior_check_binary_at` for a `proc_open` array command:
+/// `argv0` is the program PHP runs directly, taken whole (it is not split on
+/// whitespace, because no shell will split it).
+///
+/// # Safety
+/// `ctx` NULL or live; pointers NULL or valid for their lengths.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn howdah_behavior_check_binary_argv0_at(
+    ctx: *mut howdah_ctx,
+    caller: *const c_char,
+    caller_len: usize,
+    argv0: *const c_char,
+    argv0_len: usize,
+    sha256: *const u8,
+    sha256_len: usize,
+) -> i32 {
+    if ctx.is_null() {
+        return HOWDAH_ALLOW;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let c = copy_str(caller, caller_len);
+        let p = copy_str(argv0, argv0_len);
+        let h = copy_sha(sha256, sha256_len);
+        let s = (!c.is_empty()).then_some(c.as_str());
+        code((*ctx).behavior_check(|cfg| crate::behavior::binary_hit_argv0(&c, &p, cfg), s, h.as_ref()))
     }))
     .unwrap_or_else(|_| {
         report_panic(ctx);
@@ -6769,6 +6891,101 @@ mod tests {
         assert!(lines[0].contains("input_reaches_sink") && lines[0].contains("\"action\":\"excepted\""), "{lines:?}");
         assert_eq!(at("/srv/app/other.php"), HOWDAH_LOG);
         assert!(sink_lines(c).iter().any(|l| l.contains("\"action\":\"log\"")));
+        unsafe { howdah_free(c) };
+    }
+    // ---- proc_open array command (HOWDAH_SINK_COMMAND_ARGV) ----
+
+    fn argv_sink(c: *mut howdah_ctx, packed: &[u8]) -> i32 {
+        sink(c, HOWDAH_SINK_COMMAND_ARGV, "proc_open", packed)
+    }
+
+    #[test]
+    fn argv_command_is_judged_like_a_command() {
+        // Default detect: every non-allowlisted command is an event.
+        let c = init("");
+        assert_eq!(unsafe { howdah_sink_armed(c, HOWDAH_SINK_COMMAND_ARGV) }, 1);
+        assert_eq!(argv_sink(c, b"\0/bin/echo\0MARKER_ARG\0"), HOWDAH_LOG);
+        let l = take_sink(c).unwrap();
+        assert!(l.contains("\"rule\":\"command_exec\"") && l.contains("via proc_open"), "{l}");
+        assert!(!l.contains("echo") && !l.contains("MARKER_ARG"), "the array is never logged: {l}");
+        unsafe { howdah_free(c) };
+
+        let c = init("[sinks.command_exec]\nmode = \"block\"\nallow = [\"true\", \"/usr/bin/convert *\"]");
+        assert_eq!(argv_sink(c, b"\0true\0"), HOWDAH_ALLOW);
+        assert!(take_sink(c).is_none());
+        assert_eq!(argv_sink(c, b"\0/usr/bin/convert\0a b.png\0o.png\0"), HOWDAH_ALLOW);
+        assert_eq!(argv_sink(c, b"\0/bin/echo\0true\0"), HOWDAH_BLOCK, "argv[0] is judged, not a later element");
+        assert!(take_sink(c).unwrap().contains("\"action\":\"block\""));
+        assert_eq!(argv_sink(c, b"\x01true\0"), HOWDAH_BLOCK, "truncated: an exact pattern cannot allow it");
+        unsafe { howdah_free(c) };
+
+        let c = init("[sinks.command_exec]\nmode = \"off\"");
+        assert_eq!(argv_sink(c, b"\0/bin/echo\0x\0"), HOWDAH_ALLOW);
+        assert!(take_sink(c).is_none());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn argv_malformed_packing_never_panics_and_fails_open() {
+        let c = init("[sinks.command_exec]\nmode = \"block\"");
+        for p in [&b""[..], b"\0", b"\x01"] {
+            assert_eq!(argv_sink(c, p), HOWDAH_ALLOW, "{p:?}");
+        }
+        // No terminator, a huge element count, embedded high bytes: judged, no panic.
+        assert_eq!(argv_sink(c, b"\0true"), HOWDAH_BLOCK);
+        assert_eq!(argv_sink(c, &[0u8; 5000]), HOWDAH_BLOCK);
+        assert_eq!(argv_sink(c, b"\0\xff\xfe\0\x80\0"), HOWDAH_BLOCK);
+        assert_eq!(unsafe { howdah_sink_check(c, HOWDAH_SINK_COMMAND_ARGV, std::ptr::null(), 0, std::ptr::null(), 0) }, HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn argv_correlation_sees_the_program_and_a_shell_command_line() {
+        let toml = "[sinks.command_exec]\nallow = [\"*\"]";
+        let c = init(toml);
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "tool", b"/opt/tools/runner");
+        inspect(c, HOWDAH_SRC_POST, "q", b"needle; with | syntax");
+        // The request chose the program.
+        assert_eq!(argv_sink(c, b"\0/opt/tools/runner\0-v\0"), HOWDAH_LOG);
+        let lines = sink_lines(c);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("input_reaches_sink") && lines[0].contains("get value reached proc_open verbatim (whole argument)"), "{lines:?}");
+        assert!(!lines[0].contains("runner"), "{lines:?}");
+        // A value as a plain argument is data: no shell reads it.
+        assert_eq!(argv_sink(c, b"\0grep\0needle; with | syntax\0file.txt\0"), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        // A longer program path that merely starts with the value is not an event.
+        assert_eq!(argv_sink(c, b"\0/opt/tools/runner-helper\0"), HOWDAH_ALLOW);
+        // sh -c: the third element is a shell command line, judged like system()'s.
+        assert_eq!(argv_sink(c, b"\0/bin/sh\0-c\0grep needle; with | syntax f\0"), HOWDAH_LOG);
+        let lines = sink_lines(c);
+        assert!(lines.iter().any(|l| l.contains("post value reached proc_open verbatim (inside argument)")), "{lines:?}");
+        unsafe { howdah_free(c) };
+
+        // Its own block mode refuses the call.
+        let c = init(&format!("{toml}\n[sinks.input_correlation]\nmode = \"block\""));
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "tool", b"/opt/tools/runner");
+        assert_eq!(argv_sink(c, b"\0/opt/tools/runner\0"), HOWDAH_BLOCK);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn behavior_binary_argv0_is_not_split_on_whitespace() {
+        let c = init("[behavior]\nmode = \"block\"\nallow_exec_binaries = [\"convert\"]");
+        let caller = "/var/www/app/i.php";
+        let call = |prog: &str| unsafe {
+            howdah_behavior_check_binary_argv0_at(c, caller.as_ptr() as _, caller.len(), prog.as_ptr() as _, prog.len(), std::ptr::null(), 0)
+        };
+        assert_eq!(call("/opt/my tools/convert"), HOWDAH_ALLOW);
+        assert_eq!(call("convert evil"), HOWDAH_BLOCK);
+        assert!(take_sink(c).unwrap().contains("unexpected_binary"));
+        assert_eq!(call("/usr/bin/xmrig"), HOWDAH_BLOCK);
+        assert_eq!(
+            unsafe { howdah_behavior_check_binary_argv0_at(std::ptr::null_mut(), std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0) },
+            HOWDAH_ALLOW
+        );
         unsafe { howdah_free(c) };
     }
 }

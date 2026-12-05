@@ -73,6 +73,9 @@ pub(crate) unsafe extern "C" fn decide(
             sl,
             line,
         );
+        // A Layer-4 guard finding (never a Layer-3 file_open line) gets the
+        // calling script's identity.
+        origin::attach_identity(script);
         let p = core::howdah_take_sink_log_line(module::CTX);
         if !p.is_null() {
             let line = CStr::from_ptr(p).to_string_lossy().into_owned();

@@ -9,6 +9,8 @@
 //! The caller path the C side passes IS the executing script (the Layer-4
 //! origin); for `[[exceptions]]` hash facets the glue adds its SHA-256 when
 //! the core asks for it (`origin::sha_for`) and uses the `_at` entry points.
+//! When a check produced a finding, `origin::attach_identity` adds that
+//! script's SHA-256, mtime and owner uid to the line before it is written.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -71,6 +73,7 @@ pub(crate) unsafe extern "C" fn exec_dir(
         let sha = origin::sha_for(bytes(path, path_len));
         let (sp, sl) = origin::sha_args(&sha);
         let action = core::howdah_behavior_check_exec_dir_at(module::CTX, path, path_len, sp, sl);
+        origin::attach_identity(bytes(path, path_len));
         flush_log_line();
         action
     }))
@@ -99,6 +102,7 @@ pub(crate) unsafe extern "C" fn binary(
         let action = core::howdah_behavior_check_binary_at(
             module::CTX, caller, caller_len, prog, prog_len, sp, sl,
         );
+        origin::attach_identity(bytes(caller, caller_len));
         flush_log_line();
         action
     }))
@@ -130,6 +134,7 @@ pub(crate) unsafe extern "C" fn egress(
         let action = core::howdah_behavior_check_egress_at(
             module::CTX, caller, caller_len, host, host_len, sp, sl,
         );
+        origin::attach_identity(bytes(caller, caller_len));
         flush_log_line();
         action
     }))
@@ -171,6 +176,7 @@ pub(crate) unsafe extern "C" fn php_write(
             sl,
             line,
         );
+        origin::attach_identity(bytes(caller, caller_len));
         flush_log_line();
         action
     }))

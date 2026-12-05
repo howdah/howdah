@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  formBody, multipartBody, MULTIPART_BOUNDARY, median, aggregate, baselineOf, cpuBaselineOf, gate,
+  formBody, multipartBody, jsonBody, MULTIPART_BOUNDARY, median, aggregate, baselineOf, cpuBaselineOf, gate,
   groupEvents, splitByEncoder, howdahClass, inScope, summarizeCorpus, gotestwafSent, markdown,
 } from './bench.mjs';
 
@@ -232,4 +232,12 @@ test('gotestwafSent reads the per-test-case sent count from either summary', () 
   const rep = { summary: { true_negative_tests: { test_sets: { 'false-pos': { 'texts~URL': { sent: 141 } } } } } };
   assert.equal(gotestwafSent(rep, 'false-pos', 'texts~URL'), 141);
   assert.equal(gotestwafSent(rep, 'owasp', 'x'), 0);
+});
+
+test('jsonBody is 4096 bytes of valid JSON and deterministic', () => {
+  const b = jsonBody();
+  assert.equal(b.length, 4096);
+  const doc = JSON.parse(b.toString('utf8'));
+  assert.ok(doc.items.length > 5 && typeof doc.customer.address.city === 'string');
+  assert.deepEqual(jsonBody(), jsonBody(), 'deterministic');
 });

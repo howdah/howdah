@@ -1,0 +1,38 @@
+# Benchmark config "l123_nocorr": l123 with the input-to-sink correlation
+# (input_reaches_sink) switched off. Opt-in: CONFIGS="noext l123_nocorr l123".
+# The difference between this and l123 is what the correlation costs.
+mode = "detect"
+
+[inspect]
+enabled = true
+mode = "detect"
+
+[sinks]
+enabled = true
+mode = "detect"
+
+[sinks.command_exec]
+allow = ["true"]
+
+[sinks.unserialize]
+mode = "detect"
+allow_classes = []
+
+[sinks.include]
+allow_paths = ["/var/www/html"]
+
+[sinks.eval]
+
+[sinks.phar]
+mode = "detect"
+allow_paths = []
+
+[sinks.ssrf]
+mode = "detect"
+allow_hosts = []
+
+[sinks.input_correlation]
+mode = "off"
+
+[behavior]
+enabled = false

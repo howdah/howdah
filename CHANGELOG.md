@@ -5,6 +5,8 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-06
+
 ### Added
 
 - Observe-and-propose for Layer 3: `[sinks] observe = true` (default
@@ -66,9 +68,11 @@ All notable changes to Howdah are documented here. The format follows
   `input_reaches_sink` already keeps, which is now filled when either rule is
   on. Verified against SQLite through `pdo_sqlite` and `sqlite3` on PHP 5.6,
   7.4, 8.3, 8.4 and 8.6, with a benign-query corpus that must write no event.
-  **The mysqli, mysql and pgsql hooks have not been exercised against a live
-  server**: mysqli was checked on an unconnected handle only (the right
-  argument is read, a refused call returns `false`). Limits are listed in
+  mysqli, `pdo_mysql` and (on PHP 5.6) `mysql_query` were run against a live
+  MariaDB 10.11 server on PHP 5.6, 7.4, 8.3 and 8.4
+  (`lab/integration/sql_mariadb.sh`): in block, a refused `UPDATE` changes no
+  row. **Not run: MySQL itself, MariaDB 11, PostgreSQL** (the pgsql hooks and
+  `pdo_pgsql` are hooked and unexercised). Limits are listed in
   `docs/config.md`: transformed and second-order input, values under 8
   bytes, single words and plain lists, a value that ends on its own quote.
 - A fuzz target for the SQL lexer and judgment (`sql_judge`): never panics,

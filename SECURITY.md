@@ -24,8 +24,8 @@ enough for us to reproduce and fix it.
 
 | Version | Supported |
 | ------- | --------- |
-| 1.8.x | Yes. Current release; fixes ship here first. |
-| 1.7.x and earlier | No. Upgrade to the latest 1.8.x release. |
+| 1.9.x | Yes. Current release; fixes ship here first. |
+| 1.8.x and earlier | No. Upgrade to the latest 1.9.x release. |
 
 Fixes land on `main` and ship in the next patch release of the current minor
 line. Releases and packages are available from the GitHub releases page and

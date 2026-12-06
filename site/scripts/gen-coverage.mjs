@@ -613,21 +613,24 @@ The query and the value are compared in memory and never logged. From
 |---|---|---|---|
 | \`PDO::query\`, \`exec\`, \`prepare\` (and subclasses; \`Pdo\\Sqlite\` on 8.4+) through \`pdo_sqlite\` | detect + block | detect + block | detect + block |
 | \`SQLite3::query\`, \`exec\`, \`prepare\`, \`querySingle\` | detect + block | detect + block | detect + block |
-| \`mysqli_query\`, \`real_query\`, \`multi_query\`, \`prepare\`, \`execute_query\` (8.2+) and the \`mysqli\` methods | argument reading and refusal only, **no live server** | argument reading and refusal only, **no live server** | argument reading and refusal only, **no live server** |
-| \`mysqli_stmt_prepare\`, \`mysqli_stmt::prepare\` | hooked, **not exercised** | hooked, **not exercised** | hooked, **not exercised** |
-| \`mysql_query\`, \`mysql_unbuffered_query\`, \`mysql_db_query\` | hooked, **not exercised** | **not covered** (removed in 7.0) | **not covered** |
+| \`mysqli_query\`, \`real_query\`, \`multi_query\`, \`prepare\`, \`execute_query\` (8.2+) and the \`mysqli\` methods | detect + block (live MariaDB) | detect + block (live MariaDB) | detect + block (live MariaDB) |
+| \`mysqli_stmt_prepare\`, \`mysqli_stmt::prepare\` | detect + block (live MariaDB) | detect + block (live MariaDB) | detect + block (live MariaDB) |
+| \`mysql_query\` (\`mysql_unbuffered_query\`, \`mysql_db_query\`: hooked, **not exercised**) | detect + block (live MariaDB) | **not covered** (removed in 7.0) | **not covered** |
 | \`pg_query\`, \`pg_query_params\`, \`pg_prepare\` | hooked, **not exercised** | hooked, **not exercised** | hooked, **not exercised** |
-| PDO through \`pdo_mysql\`, \`pdo_pgsql\` | same hook as \`pdo_sqlite\`, driver **not exercised** | same hook, **not exercised** | same hook, **not exercised** |
+| PDO through \`pdo_mysql\` | detect + block (live MariaDB) | detect + block (live MariaDB) | detect + block (live MariaDB) |
+| PDO through \`pdo_pgsql\` | same hook as \`pdo_sqlite\`, driver **not exercised** | same hook, **not exercised** | same hook, **not exercised** |
 
 Verified on PHP 5.6, 7.4, 8.3, 8.4 and 8.6 (cli-server; PDO and SQLite3 rows),
 with a benign-query false-positive gate at two levels: a corpus of
 application-shaped queries in the core's tests, and the request corpora
 replayed against an application that puts every request value into queries
 the correct way (escaped, cast, whitelisted, bound). Both must write no
-event. The mysqli row was run on 5.6, 7.4, 8.3 and 8.4 against an
-**unconnected** handle: it shows that each form reads the query argument (and
-not a bound parameter) and that a refused call returns \`false\`. It is not a
-test against a MySQL server, and the lab has none. PHP 5.4's lab image has no
+event. The mysqli, \`mysql_query\` and \`pdo_mysql\` rows were run on 5.6, 7.4,
+8.3 and 8.4 against a live MariaDB 10.11 server
+(\`lab/integration/sql_mariadb.sh\`; \`mysql_query\` on 5.6 only): in detect the
+query runs and one event is written, escaped, cast and bound values write
+none, and in block a refused \`UPDATE\` changes no row. MySQL itself, MariaDB
+11 and PostgreSQL were **not** run. PHP 5.4's lab image has no
 database extension: there the rule arms, hooks nothing, and requests are
 served. Other minors build and are expected to work but are **not
 independently verified**. Limitations, stated plainly:

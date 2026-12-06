@@ -13,7 +13,7 @@
 # (official php images: docker-php-ext-install, offline), mysqli is added and
 # its hooks are exercised against an UNCONNECTED handle: that proves which
 # argument each form reads and what a refused call returns, not behaviour
-# against a live MySQL server. Harmless fixtures only (`... WHERE id = 1 OR
+# against a live server (sql_mariadb.sh does that). Harmless fixtures only (`... WHERE id = 1 OR
 # 1=1` against a three-row toy table).
 #
 # Usage (repo root):

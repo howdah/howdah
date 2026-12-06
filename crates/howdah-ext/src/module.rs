@@ -79,6 +79,8 @@ static mut DISP_SQL: Option<CString> = None;
 static mut DISP_OOM: Option<CString> = None;
 /// The §4.7 recycle-facet state decided at MINIT (phpinfo row).
 static mut DISP_RECYCLE: Option<CString> = None;
+/// `[sinks] observe = true` in force (decided once at MINIT; phpinfo row).
+static mut SINKS_OBSERVE: bool = false;
 /// `[sinks.xml] external_entities = "deny"` in force (decided once).
 static mut XML_DENY: bool = false;
 
@@ -946,8 +948,10 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
     // exceptions are otherwise silent unless `exceptions_log = true`).
     let active = core::howdah_exceptions_count(ctx).max(0) as usize;
     // Zero-cost when unused: the glue consults the origin/hash paths only
-    // when at least one exception is loaded (see `origin::ACTIVE`).
-    crate::origin::ACTIVE = active > 0;
+    // when at least one exception is loaded, or when `[sinks] observe` is on
+    // (its Layer 3 lines carry the executing script; see `origin::ACTIVE`).
+    SINKS_OBSERVE = core::howdah_sinks_observe(ctx) != 0;
+    crate::origin::ACTIVE = active > 0 || SINKS_OBSERVE;
     DISP_EXCEPTIONS = Some(cstring(&match exc_report {
         Some((_, rejected)) => format!("{active} configured, {rejected} rejected"),
         None => format!("{active} configured, n/a rejected (config does not parse)"),
@@ -1298,6 +1302,12 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     }
     if let Some(r) = (*ptr::addr_of!(DISP_RECYCLE)).as_ref() {
         row(b"Recycle after fatal (recycle_on_fatal)\0", r.as_bytes_with_nul());
+    }
+    if *ptr::addr_of!(SINKS_OBSERVE) {
+        row(
+            b"Layer 3 observe ([sinks] observe)\0",
+            b"on: the log-first sinks propose and do not block; turn it off before arming\0",
+        );
     }
     if *ptr::addr_of!(XML_DENY) {
         row(b"XML external entities\0", b"denied ([sinks.xml] external_entities)\0");

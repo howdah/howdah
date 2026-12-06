@@ -364,6 +364,12 @@
  */
 #define SCHEMA_VERSION 2
 
+/**
+ * Longest `script` path written; a longer one is left out (a cut path is
+ * not a path an exception could be written from).
+ */
+#define MAX_SCRIPT_FIELD 1024
+
 #define E_ERROR 1
 
 #define E_WARNING 2
@@ -420,6 +426,36 @@
  * prefilter for callers that want to skip longer strings.
  */
 #define MAX_DANGEROUS_CALLBACK_LEN 16
+
+/**
+ * Most bytes of a proposed program token.
+ */
+#define MAX_PROGRAM 128
+
+/**
+ * Most bytes of a proposed directory.
+ */
+#define MAX_DIR 255
+
+/**
+ * Most class names listed in one proposal.
+ */
+#define MAX_CLASSES_SHOWN 8
+
+/**
+ * Most bytes of one proposed class name.
+ */
+#define MAX_CLASS 128
+
+/**
+ * Most bytes of a proposed host.
+ */
+#define MAX_HOST 253
+
+/**
+ * Directories remembered per worker by [`SeenTable`].
+ */
+#define SEEN_SLOTS 256
 
 /**
  * Bytes of token walking (outside literals) one [`SpanJudge`] will do before
@@ -1515,5 +1551,16 @@ void howdah_sink_log_set_script(struct howdah_ctx *ctx,
                                 size_t sha256_len,
                                 int64_t mtime,
                                 uint32_t uid);
+
+/**
+ * 1 iff `[sinks] observe = true` is in force (set, Layer 3 not off). The glue
+ * then hands the executing script to every Layer 3 check, so the line can
+ * carry it (`script`), and shows a `Layer 3 observe` info row. NULL / panic
+ * is 0.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_sinks_observe(struct howdah_ctx *ctx);
 
 #endif  /* HOWDAH_CORE_H */

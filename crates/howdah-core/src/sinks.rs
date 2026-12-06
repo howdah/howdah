@@ -6,6 +6,7 @@
 
 pub mod legacy;
 pub mod phar_sig;
+pub mod propose;
 pub mod scheme;
 pub mod soap;
 pub mod ssrf;

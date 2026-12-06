@@ -329,6 +329,13 @@ pub struct howdah_ctx {
     /// Runtime `error_log` for the poisonable-local-target firewall (empty when
     /// unset / logging to SAPI). Scanned, never logged.
     error_log: String,
+    /// `[sinks] observe` in force (`SinkConfig::observes`), resolved once.
+    observe: bool,
+    /// Observe: the include directories already proposed by this worker
+    /// (only used while `[sinks.include] allow_paths` is empty). Fixed size.
+    observe_seen: crate::sinks::propose::SeenTable,
+    /// Observe: the "table full" line was written.
+    observe_full_noted: bool,
 }
 
 fn describe(r: RuleId) -> &'static str {
@@ -426,6 +433,7 @@ impl howdah_ctx {
         let exceptions_log = config.exceptions_log;
         let correlate_mode = config.sinks.input_correlation_mode(config.mode);
         let sql_mode = config.sinks.sql_query_mode(config.mode);
+        let observe = config.sinks.observes(config.mode);
         howdah_ctx {
             config,
             state: None,
@@ -456,7 +464,67 @@ impl howdah_ctx {
             exceptions_log,
             session_save_path: String::new(),
             error_log: String::new(),
+            observe,
+            observe_seen: crate::sinks::propose::SeenTable::new(),
+            observe_full_noted: false,
         }
+    }
+
+    /// A Layer 3 event line: [`Self::record`], plus the executing `script`
+    /// when `[sinks] observe` is on (and the entry point knows it).
+    fn sink_record(&self, rule: RuleId, action: Action, reason: String, script: Option<&str>) -> String {
+        if !self.observe {
+            return self.record(rule, action, reason);
+        }
+        crate::log::log_line_with(
+            &EventRecord {
+                ts: now(),
+                request_id: self.request_id.clone(),
+                rule,
+                action,
+                client_ip: self.meta.client_ip.clone(),
+                method: self.meta.method.clone(),
+                uri: self.meta.uri.clone(),
+                reason,
+            },
+            None,
+            script,
+        )
+    }
+
+    /// The action of a log-first Layer 3 rule in `mode` (never `Off` here):
+    /// `block` blocks, unless `[sinks] observe` is on. Observe is
+    /// propose-only, like Layer 4's.
+    fn observed_action(&self, mode: Mode) -> Action {
+        if mode == Mode::Block && !self.observe {
+            Action::Block
+        } else {
+            Action::Log
+        }
+    }
+
+    /// The `reason` of a log-first Layer 3 rule's line. Unchanged with
+    /// observe off. With it on: `proposed: <reason>; <what would cover it>`,
+    /// where the cover is `entry` (an allowlist entry built by
+    /// `sinks::propose`, already filtered) or, without one, the scoped
+    /// exception. Nothing from the sink argument is added here.
+    fn proposed(&self, rule: RuleId, reason: String, entry: Option<String>, script: Option<&str>) -> String {
+        if !self.observe {
+            return reason;
+        }
+        if let Some(e) = entry {
+            return format!("proposed: {reason}; {e} would cover it");
+        }
+        // The mail check does not consult [[exceptions]]: nothing to propose.
+        if rule == RuleId::MailInjection {
+            return format!("proposed: {reason}");
+        }
+        let sel = crate::exceptions::rule_name(rule);
+        let scope = match script {
+            Some(s) if !s.is_empty() && s.len() <= crate::log::MAX_SCRIPT_FIELD => "script = this line's script",
+            _ => "a uri_prefix or client_cidr",
+        };
+        format!("proposed: {reason}; [[exceptions]] rule = 'sinks.{sel}' with {scope} would cover it")
     }
 
     /// Build a log record for `rule`/`action` with this request's metadata.
@@ -708,7 +776,58 @@ impl howdah_ctx {
             return Action::Allow;
         }
         let action = if mode == Mode::Block { Action::Block } else { Action::Log };
-        self.sink_log = Some(self.record(rule, action, reason));
+        self.sink_log = Some(self.sink_record(rule, action, reason, script));
+        action
+    }
+
+    /// The `include` allowlist finding (a log-first rule, so observe applies):
+    /// `listed` says `allow_paths` is set and the target is outside it;
+    /// otherwise the list is empty and this call exists only because observe
+    /// is on, so it is written once per directory per worker.
+    fn emit_include_allowlist(
+        &mut self,
+        mode: Mode,
+        n: &str,
+        arg: &[u8],
+        listed: bool,
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        use crate::sinks::propose::{include_dir, Seen, SEEN_SLOTS};
+        let rule = RuleId::Include;
+        let dir = if self.observe { include_dir(arg) } else { None };
+        if !listed {
+            match self.observe_seen.note(dir.as_deref().unwrap_or("").as_bytes()) {
+                Seen::New => {}
+                Seen::Again => return Action::Allow,
+                Seen::Full => {
+                    if !self.observe_full_noted {
+                        self.observe_full_noted = true;
+                        self.sink_log = Some(self.sink_record(
+                            rule,
+                            Action::Log,
+                            format!("proposed: include directory table is full ({SEEN_SLOTS} directories); no further include directories are proposed by this worker"),
+                            None,
+                        ));
+                        return Action::Log;
+                    }
+                    return Action::Allow;
+                }
+            }
+        }
+        if let Some(m) = self.excepted(rule, script, sha, None) {
+            self.note_excepted_sink(rule, &m);
+            return Action::Allow;
+        }
+        let action = self.observed_action(mode);
+        let reason = if listed {
+            format!("include path outside allowlist via {n}")
+        } else {
+            format!("include via {n} with an empty allow_paths")
+        };
+        let entry = dir.map(|d| format!("[sinks.include] allow_paths = ['{d}']"));
+        let reason = self.proposed(rule, reason, entry, script);
+        self.sink_log = Some(self.sink_record(rule, action, reason, script));
         action
     }
 
@@ -727,6 +846,10 @@ impl howdah_ctx {
         use crate::sinks::wrapper::{classify_poison, classify_scheme};
         let global = self.config.mode;
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]).into_owned();
+        let observe = self.observe;
+        // `Some(listed)`: the allowlist check has a finding (see
+        // `emit_include_allowlist`).
+        let mut allowlist: Option<(Mode, bool)> = None;
         let decision: Option<(RuleId, Mode, String)> = (|| {
             let sinks = &self.config.sinks;
             let wmode = sinks.include_wrapper_mode(global);
@@ -743,17 +866,18 @@ impl howdah_ctx {
                     return Some((RuleId::IncludeWrapper, pmode, format!("include of poisonable local target ({}) via {n}", kind.as_label())));
                 }
             }
-            if imode != Mode::Off
-                && !sinks.include.allow_paths.is_empty()
-                && !include_allowed(arg, &sinks.include.allow_paths)
-            {
-                return Some((RuleId::Include, imode, format!("include path outside allowlist via {n}")));
+            if imode != Mode::Off {
+                let listed = !sinks.include.allow_paths.is_empty();
+                if (listed && !include_allowed(arg, &sinks.include.allow_paths)) || (!listed && observe) {
+                    allowlist = Some((imode, listed));
+                }
             }
             None
         })();
-        match decision {
-            Some((rule, mode, reason)) => self.emit_firewall(rule, mode, reason, script, sha),
-            None => Action::Allow,
+        match (decision, allowlist) {
+            (Some((rule, mode, reason)), _) => self.emit_firewall(rule, mode, reason, script, sha),
+            (None, Some((mode, listed))) => self.emit_include_allowlist(mode, &n, arg, listed, script, sha),
+            (None, None) => Action::Allow,
         }
     }
 
@@ -1003,7 +1127,8 @@ impl howdah_ctx {
         }
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
         let reason = format!("{} value reached {n} verbatim ({})", source.label(), kind.label());
-        self.sink_log_extra = Some(self.record(rule, Action::Log, reason));
+        let reason = self.proposed(rule, reason, None, script);
+        self.sink_log_extra = Some(self.sink_record(rule, Action::Log, reason, script));
         Action::Log
     }
 
@@ -1067,10 +1192,11 @@ impl howdah_ctx {
             }
             return Action::Allow;
         }
-        let action = if self.correlate_mode == Mode::Block { Action::Block } else { Action::Log };
+        let action = self.observed_action(self.correlate_mode);
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
         let reason = format!("{} value reached {n} verbatim ({what})", hit.source.label());
-        self.sink_log_extra = Some(self.record(rule, action, reason));
+        let reason = self.proposed(rule, reason, None, script);
+        self.sink_log_extra = Some(self.sink_record(rule, action, reason, script));
         action
     }
 
@@ -1108,14 +1234,15 @@ impl howdah_ctx {
             }
             return Action::Allow;
         }
-        let action = if self.sql_mode == Mode::Block { Action::Block } else { Action::Log };
+        let action = self.observed_action(self.sql_mode);
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
         let reason = format!(
             "{} value changes the structure of the query passed to {n} ({})",
             hit.source.label(),
             hit.kind.label()
         );
-        self.sink_log = Some(self.record(rule, action, reason));
+        let reason = self.proposed(rule, reason, None, script);
+        self.sink_log = Some(self.sink_record(rule, action, reason, script));
         self.sink_script_rec = None;
         action
     }
@@ -1200,9 +1327,15 @@ impl howdah_ctx {
             self.note_excepted_sink(rule, &m);
             return Action::Allow;
         }
-        let action = if mode == Mode::Block { Action::Block } else { Action::Log };
+        let action = self.observed_action(mode);
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]).into_owned();
-        self.sink_log = Some(self.record(rule, action, format!("non-allowlisted command via {n}")));
+        let entry = if self.observe {
+            crate::sinks::propose::argv_entry(argv).map(|p| format!("[sinks.command_exec] allow = ['{p}']"))
+        } else {
+            None
+        };
+        let reason = self.proposed(rule, format!("non-allowlisted command via {n}"), entry, script);
+        self.sink_log = Some(self.sink_record(rule, action, reason, script));
         action
     }
 
@@ -1327,12 +1460,36 @@ impl howdah_ctx {
             self.note_excepted_sink(rule, &m);
             return Action::Allow;
         }
+        // Observe covers the log-first sinks; the two guards with their own
+        // enforced-by-default mode keep it.
+        let observed = self.observe && !matches!(sink, SinkId::PharSig | SinkId::SchemeCase);
         // tls is detect-only in this release: a block mode is logged as log.
         let action = match mode {
-            Mode::Block if sink != SinkId::Tls && !(sink == SinkId::PharSig && arg == b"indeterminate") => Action::Block,
+            Mode::Block
+                if sink != SinkId::Tls && !(sink == SinkId::PharSig && arg == b"indeterminate") && !observed =>
+            {
+                Action::Block
+            }
             _ => Action::Log,
         };
-        self.sink_log = Some(self.record(rule, action, reason));
+        let reason = if observed {
+            use crate::sinks::propose;
+            let entry = match sink {
+                SinkId::CommandExec => {
+                    propose::command_entry(arg).map(|p| format!("[sinks.command_exec] allow = ['{p}']"))
+                }
+                SinkId::Phar => propose::phar_dir(arg).map(|d| format!("[sinks.phar] allow_paths = ['{d}']")),
+                SinkId::Unserialize => {
+                    propose::class_list(&unserialize_classes(arg), &self.config.sinks.unserialize.allow_classes)
+                        .map(|l| format!("[sinks.unserialize] allow_classes = {l}"))
+                }
+                _ => None,
+            };
+            self.proposed(rule, reason, entry, script)
+        } else {
+            reason
+        };
+        self.sink_log = Some(self.sink_record(rule, action, reason, script));
         action
     }
 
@@ -1385,7 +1542,7 @@ impl howdah_ctx {
             }
             _ => (Action::Log, false, what),
         };
-        self.sink_log = Some(self.record(rule, action, reason));
+        self.sink_log = Some(self.sink_record(rule, action, reason, script));
         (action, strip)
     }
 
@@ -1404,10 +1561,7 @@ impl howdah_ctx {
             (Some(r), _) | (None, Some(r)) => r,
             (None, None) => return Action::Allow,
         };
-        let action = match mode {
-            Mode::Block => Action::Block,
-            _ => Action::Log,
-        };
+        let action = self.observed_action(mode);
         let rec = EventRecord {
             ts: now(),
             request_id: self.request_id.clone(),
@@ -1416,7 +1570,7 @@ impl howdah_ctx {
             client_ip: self.meta.client_ip.clone(),
             method: self.meta.method.clone(),
             uri: self.meta.uri.clone(),
-            reason: reason.to_string(),
+            reason: self.proposed(RuleId::MailInjection, reason.to_string(), None, None),
         };
         self.sink_log = Some(log_line(&rec));
         action
@@ -1622,8 +1776,14 @@ impl howdah_ctx {
             self.note_excepted_sink(RuleId::Ssrf, &m);
             return Action::Allow;
         }
-        let action = if mode == Mode::Block { Action::Block } else { Action::Log };
-        self.sink_log = Some(self.record(RuleId::Ssrf, action, reason));
+        let action = self.observed_action(mode);
+        let entry = if self.observe {
+            crate::sinks::propose::host_entry(&bare_host).map(|h| format!("[sinks.ssrf] allow_hosts = ['{h}']"))
+        } else {
+            None
+        };
+        let reason = self.proposed(RuleId::Ssrf, reason, entry, script);
+        self.sink_log = Some(self.sink_record(RuleId::Ssrf, action, reason, script));
         action
     }
 
@@ -1650,13 +1810,15 @@ impl howdah_ctx {
             self.note_excepted_sink(RuleId::Ssrf, &m);
             return Action::Allow;
         }
-        let action = if mode == Mode::Block { Action::Block } else { Action::Log };
+        let action = self.observed_action(mode);
         let lead = if kind == HOWDAH_SSRF_KIND_REDIRECT { "ssrf redirect" } else { "ssrf" };
-        self.sink_log = Some(self.record(
+        let reason = self.proposed(
             RuleId::Ssrf,
-            action,
             format!("{lead}: oversize host (>256 bytes) or more than 32 resolved addresses - treated as suspicious"),
-        ));
+            None,
+            script,
+        );
+        self.sink_log = Some(self.sink_record(RuleId::Ssrf, action, reason, script));
         action
     }
 
@@ -1691,12 +1853,14 @@ impl howdah_ctx {
             self.note_excepted_sink(RuleId::Ssrf, &m);
             return Action::Allow;
         }
-        let action = if mode == Mode::Block { Action::Block } else { Action::Log };
-        self.sink_log = Some(self.record(
+        let action = self.observed_action(mode);
+        let reason = self.proposed(
             RuleId::Ssrf,
-            action,
             format!("ssrf scheme via {name}: scheme={label} is not http/https"),
-        ));
+            None,
+            script,
+        );
+        self.sink_log = Some(self.sink_record(RuleId::Ssrf, action, reason, script));
         action
     }
 
@@ -4319,6 +4483,23 @@ pub unsafe extern "C" fn howdah_sink_log_set_script(
             c.sink_log = Some(log_line_with_script(&rec, Some(&id)));
         }
     }));
+}
+
+// ---- observe-and-propose for Layer 3 (`[sinks] observe`) ------------------
+
+/// 1 iff `[sinks] observe = true` is in force (set, Layer 3 not off). The glue
+/// then hands the executing script to every Layer 3 check, so the line can
+/// carry it (`script`), and shows a `Layer 3 observe` info row. NULL / panic
+/// is 0.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sinks_observe(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| i32::from((*ctx).observe))).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -8012,5 +8193,370 @@ mod tests {
             assert_eq!(howdah_correlate_url_probe(c, std::ptr::null(), 4, 0), 0);
             howdah_free(c);
         }
+    }
+
+    // ---- [sinks] observe: observe-and-propose for Layer 3 ---------------------
+
+    fn jl(line: &str) -> serde_json::Value {
+        serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"))
+    }
+    fn obs_line(c: *mut howdah_ctx) -> serde_json::Value {
+        let lines = sink_lines(c);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        jl(&lines[0])
+    }
+
+    #[test]
+    fn observe_is_off_by_default_and_then_nothing_changes() {
+        let c = init("");
+        assert_eq!(unsafe { howdah_sinks_observe(c) }, 0);
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_EXEC, "exec", b"/usr/bin/convert a b", "/srv/app/x.php", None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(v["reason"], "non-allowlisted command via exec");
+        assert!(v.get("script").is_none(), "{v}");
+        // An empty include allowlist stays inert.
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"/srv/app/lib/a.php", "/srv/app/x.php", None), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+        // Block still blocks.
+        let c = init("[sinks]\nmode = \"block\"");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_EXEC, "exec", b"id", "/srv/app/x.php", None), HOWDAH_BLOCK);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_getter_follows_the_layer_switches() {
+        for (toml, want) in [
+            ("[sinks]\nobserve = true", 1),
+            ("[sinks]\nobserve = false", 0),
+            ("[sinks]\nobserve = true\nenabled = false", 0),
+            ("mode = \"off\"\n[sinks]\nobserve = true", 0),
+        ] {
+            let c = init(toml);
+            assert_eq!(unsafe { howdah_sinks_observe(c) }, want, "{toml}");
+            unsafe { howdah_free(c) };
+        }
+        assert_eq!(unsafe { howdah_sinks_observe(std::ptr::null_mut()) }, 0);
+        // Not a mode value, not a Layer 2 key, not a string.
+        assert!(Config::from_toml("[sinks]\nobserve = \"true\"").is_err());
+        assert!(Config::from_toml("[sinks]\nobserve = 1").is_err());
+        assert!(Config::from_toml("[inspect]\nobserve = true").is_err());
+        assert!(Config::from_toml("[sinks.command_exec]\nobserve = true").is_err());
+        assert!(!Config::from_toml("").unwrap().sinks.observe);
+    }
+
+    #[test]
+    fn observe_command_exec_proposes_the_program_and_never_blocks() {
+        let c = init("[sinks]\nobserve = true\nmode = \"block\"");
+        begin(c);
+        let cmd = b"/usr/bin/convert in.png -comment HUNTER2SECRET out.png";
+        assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_EXEC, "exec", cmd, "/srv/app/cron.php", None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(v["action"], "log");
+        assert_eq!(v["rule"], "command_exec");
+        assert_eq!(
+            v["reason"],
+            "proposed: non-allowlisted command via exec; [sinks.command_exec] allow = ['/usr/bin/convert *'] would cover it"
+        );
+        assert_eq!(v["script"], "/srv/app/cron.php");
+        let raw = v.to_string();
+        for leak in ["HUNTER2", "in.png", "-comment", "out.png"] {
+            assert!(!raw.contains(leak), "{leak} in {raw}");
+        }
+        unsafe { howdah_free(c) };
+        // The proposed entry, pasted into the config, covers the call.
+        let c = init("[sinks]\nobserve = true\nmode = \"block\"\n[sinks.command_exec]\nallow = ['/usr/bin/convert *']");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_EXEC, "exec", cmd, "/srv/app/cron.php", None), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_command_exec_withholds_a_program_that_is_not_plain() {
+        let c = init("[sinks]\nobserve = true");
+        begin(c);
+        for cmd in [&b"DB_PASSWORD=HUNTER2SECRET /usr/bin/backup"[..], b"$(HUNTER2SECRET)", b"'HUNTER2SECRET' x"] {
+            assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_EXEC, "system", cmd, "/srv/app/b.php", None), HOWDAH_LOG);
+            let v = obs_line(c);
+            assert_eq!(
+                v["reason"],
+                "proposed: non-allowlisted command via system; [[exceptions]] rule = 'sinks.command_exec' with script = this line's script would cover it"
+            );
+            assert!(!v.to_string().contains("HUNTER2"), "{v}");
+        }
+        // No script known (the plain entry point): the other facets are named.
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"a|b"), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert!(v["reason"].as_str().unwrap().ends_with("with a uri_prefix or client_cidr would cover it"), "{v}");
+        assert!(v.get("script").is_none());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_proc_open_array_proposes_argv0() {
+        let c = init("[sinks]\nobserve = true\nmode = \"block\"");
+        begin(c);
+        let packed = b"\0/usr/bin/gs\0-sOutputFile=HUNTER2SECRET\0";
+        assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_ARGV, "proc_open", packed, "/srv/app/pdf.php", None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(
+            v["reason"],
+            "proposed: non-allowlisted command via proc_open; [sinks.command_exec] allow = ['/usr/bin/gs *'] would cover it"
+        );
+        assert!(!v.to_string().contains("HUNTER2"));
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_include_with_an_empty_list_proposes_each_directory_once() {
+        let c = init("[sinks]\nobserve = true");
+        begin(c);
+        let at = "/srv/app/index.php";
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "require_once", b"/srv/app/lib/sess_HUNTER2SECRET.php", at, None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(v["rule"], "include");
+        assert_eq!(v["action"], "log");
+        assert_eq!(
+            v["reason"],
+            "proposed: include via require_once with an empty allow_paths; [sinks.include] allow_paths = ['/srv/app/lib'] would cover it"
+        );
+        assert_eq!(v["script"], at);
+        assert!(!v.to_string().contains("HUNTER2"));
+        // Same directory again, any file: silent. A new directory: one line.
+        for f in [&b"/srv/app/lib/b.php"[..], b"/srv/app/lib/./c.php", b"/srv/app/x/../lib/d.php"] {
+            assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", f, at, None), HOWDAH_ALLOW);
+            assert!(sink_lines(c).is_empty());
+        }
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"/srv/app/tpl/a.php", at, None), HOWDAH_LOG);
+        assert!(obs_line(c)["reason"].as_str().unwrap().contains("['/srv/app/tpl']"));
+        // A target no list entry can cover is noted once, with the exception.
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"relative/HUNTER2SECRET.php", at, None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert!(v["reason"].as_str().unwrap().contains("[[exceptions]] rule = 'sinks.include'"), "{v}");
+        assert!(!v.to_string().contains("HUNTER2"));
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"other/rel.php", at, None), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_include_table_is_bounded_and_says_so_once() {
+        use crate::sinks::propose::SEEN_SLOTS;
+        let c = init("[sinks]\nobserve = true");
+        begin(c);
+        let mut lines = 0;
+        for i in 0..SEEN_SLOTS * 3 {
+            let t = format!("/srv/d{i}/a.php");
+            sink_at(c, HOWDAH_SINK_INCLUDE, "include", t.as_bytes(), "/srv/app/i.php", None);
+            lines += sink_lines(c).len();
+        }
+        // One per remembered directory, plus the one "table is full" line.
+        assert_eq!(lines, SEEN_SLOTS + 1);
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"/srv/new/a.php", "/srv/app/i.php", None), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+        let c = init("[sinks]\nobserve = true");
+        begin(c);
+        let mut last = String::new();
+        for i in 0..=SEEN_SLOTS {
+            let t = format!("/srv/d{i}/a.php");
+            sink_at(c, HOWDAH_SINK_INCLUDE, "include", t.as_bytes(), "/srv/app/i.php", None);
+            if let Some(l) = take_sink(c) {
+                last = l;
+            }
+        }
+        let v = jl(&last);
+        assert_eq!(v["action"], "log");
+        assert!(v["reason"].as_str().unwrap().starts_with("proposed: include directory table is full (256 directories)"), "{v}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_include_with_a_list_is_a_finding_every_time_and_never_blocks() {
+        let c = init("[sinks]\nobserve = true\n[sinks.include]\nmode = \"block\"\nallow_paths = [\"/srv/app\"]");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"/srv/app/lib/a.php", "/srv/app/i.php", None), HOWDAH_ALLOW);
+        for _ in 0..3 {
+            assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"/opt/shared/a.php", "/srv/app/i.php", None), HOWDAH_LOG);
+            assert_eq!(
+                obs_line(c)["reason"],
+                "proposed: include path outside allowlist via include; [sinks.include] allow_paths = ['/opt/shared'] would cover it"
+            );
+        }
+        unsafe { howdah_free(c) };
+        // Without observe the same config blocks, with the reason it always had.
+        let c = init("[sinks.include]\nmode = \"block\"\nallow_paths = [\"/srv/app\"]");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"/opt/shared/a.php", "/srv/app/i.php", None), HOWDAH_BLOCK);
+        assert_eq!(obs_line(c)["reason"], "include path outside allowlist via include");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_leaves_the_enforced_guards_enforcing() {
+        let c = init("[sinks]\nobserve = true");
+        begin(c);
+        // The include wrapper firewall: still a block, its own reason, plus script.
+        assert_eq!(
+            sink_at(c, HOWDAH_SINK_INCLUDE, "include", b"php://filter/resource=x", "/srv/app/i.php", None),
+            HOWDAH_BLOCK
+        );
+        let v = obs_line(c);
+        assert_eq!(v["rule"], "include_wrapper");
+        assert_eq!(v["action"], "block");
+        assert!(!v["reason"].as_str().unwrap().contains("proposed"), "{v}");
+        assert_eq!(v["script"], "/srv/app/i.php");
+        // xxe: still strips (a block line).
+        assert_eq!(xml_check(c, "simplexml_load_string", XXE_DOC, 2, HOWDAH_XML_CAN_STRIP), HOWDAH_STRIP);
+        let v = obs_line(c);
+        assert_eq!(v["action"], "block");
+        assert!(!v["reason"].as_str().unwrap().contains("proposed"), "{v}");
+        // phar signature downgrade: still a block.
+        assert_eq!(sink_at(c, HOWDAH_SINK_PHAR_SIG, "phar", b"downgrade", "/srv/app/i.php", None), HOWDAH_BLOCK);
+        let v = obs_line(c);
+        assert_eq!(v["action"], "block");
+        assert!(!v["reason"].as_str().unwrap().contains("proposed"), "{v}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_does_not_arm_a_sink_that_is_off() {
+        let c = init("[sinks]\nobserve = true");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", b"O:3:\"Foo\":0:{}", "/srv/a.php", None), HOWDAH_ALLOW);
+        assert_eq!(sink_at(c, HOWDAH_SINK_PHAR, "file_exists", b"phar:///srv/a.phar", "/srv/a.php", None), HOWDAH_ALLOW);
+        assert_eq!(ssrf(c, "internal.example", &[rec4([127, 0, 0, 1])]), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_unserialize_proposes_class_names_only() {
+        let c = init("[sinks]\nobserve = true\n[sinks.unserialize]\nmode = \"block\"\nallow_classes = [\"Known\"]");
+        begin(c);
+        let p = b"a:3:{i:0;O:5:\"Known\":0:{}i:1;O:8:\"App\\Cart\":1:{s:7:\"zzfield\";s:13:\"HUNTER2SECRET\";}i:2;O:4:\"Item\":0:{}}";
+        assert_eq!(sink_at(c, HOWDAH_SINK_UNSERIALIZE, "unserialize", p, "/srv/app/cart.php", None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(
+            v["reason"],
+            "proposed: unserialize via unserialize: class 'App\\Cart' not allowlisted; [sinks.unserialize] allow_classes = ['App\\Cart', 'Item'] would cover it"
+        );
+        let raw = v.to_string();
+        assert!(!raw.contains("HUNTER2") && !raw.contains("zzfield"), "{raw}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_phar_and_ssrf_propose_directory_and_host() {
+        let c = init("[sinks]\nobserve = true\n[sinks.phar]\nmode = \"block\"\n[sinks.ssrf]\nmode = \"block\"");
+        begin(c);
+        assert_eq!(
+            sink_at(c, HOWDAH_SINK_PHAR, "file_exists", b"phar:///srv/app/vendor/tool.phar/src/HUNTER2SECRET.php", "/srv/app/a.php", None),
+            HOWDAH_LOG
+        );
+        let v = obs_line(c);
+        assert_eq!(
+            v["reason"],
+            "proposed: phar stream access outside allowlist via file_exists; [sinks.phar] allow_paths = ['/srv/app/vendor'] would cover it"
+        );
+        assert!(!v.to_string().contains("HUNTER2") && !v.to_string().contains("tool.phar"));
+        assert_eq!(ssrf(c, "internal.example", &[rec4([127, 0, 0, 1])]), HOWDAH_LOG);
+        let v = obs_line(c);
+        let r = v["reason"].as_str().unwrap();
+        assert!(r.starts_with("proposed: ssrf via http: host=internal.example port=80 ip=127.0.0.1 class=loopback; "), "{r}");
+        assert!(r.ends_with("[sinks.ssrf] allow_hosts = ['internal.example'] would cover it"), "{r}");
+        unsafe { howdah_free(c) };
+        // And that entry does cover it.
+        let c = init("[sinks]\nobserve = true\n[sinks.ssrf]\nmode = \"block\"\nallow_hosts = ['internal.example']");
+        begin(c);
+        assert_eq!(ssrf(c, "internal.example", &[rec4([127, 0, 0, 1])]), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_rules_without_a_list_propose_the_scoped_exception() {
+        let c = init("[sinks]\nobserve = true\nmode = \"block\"");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_EVAL, "eval", b"echo 'HUNTER2SECRET';", "/srv/app/tpl.php", None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(
+            v["reason"],
+            "proposed: dynamic code evaluation via eval; [[exceptions]] rule = 'sinks.eval' with script = this line's script would cover it"
+        );
+        assert_eq!(v["script"], "/srv/app/tpl.php");
+        assert!(!v.to_string().contains("HUNTER2"));
+        unsafe { howdah_free(c) };
+        // The exception it names is accepted by the config and silences the rule.
+        let c = init("[sinks]\nobserve = true\n[[exceptions]]\nrule = 'sinks.eval'\nscript = '/srv/app/tpl.php'\nreason = 'template engine'");
+        begin(c);
+        assert_eq!(sink_at(c, HOWDAH_SINK_EVAL, "eval", b"echo 1;", "/srv/app/tpl.php", None), HOWDAH_ALLOW);
+        assert_eq!(sink_at(c, HOWDAH_SINK_EVAL, "eval", b"echo 1;", "/srv/app/other.php", None), HOWDAH_LOG);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_correlation_and_sql_rules_never_block_and_propose() {
+        let c = init("[sinks]\nobserve = true\n[sinks.input_correlation]\nmode = \"block\"\n[sinks.sql_query]\nmode = \"block\"\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "c", b"echo MARKER_12345");
+        assert_eq!(sink_at(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345", "/srv/app/run.php", None), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(v["rule"], "input_reaches_sink");
+        assert_eq!(
+            v["reason"],
+            "proposed: post value reached system verbatim (whole argument); [[exceptions]] rule = 'sinks.input_reaches_sink' with script = this line's script would cover it"
+        );
+        assert!(!v.to_string().contains("MARKER_12345"));
+        inspect(c, HOWDAH_SRC_GET, "user_id", b"1 OR 1=1");
+        assert_eq!(sql(c, "mysqli_query", b"SELECT secret_col FROM accounts_tbl WHERE id = 1 OR 1=1"), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(v["rule"], "sql_injection_at_query");
+        let r = v["reason"].as_str().unwrap();
+        assert!(r.starts_with("proposed: get value changes the structure of the query passed to mysqli_query"), "{r}");
+        assert!(r.ends_with("[[exceptions]] rule = 'sinks.sql_injection_at_query' with script = this line's script would cover it"), "{r}");
+        assert_eq!(v["script"], "/srv/app/index.php");
+        for leak in ["OR 1=1", "user_id", "accounts_tbl", "secret_col"] {
+            assert!(!v.to_string().contains(leak), "{leak}");
+        }
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn observe_mail_never_blocks_and_proposes_nothing_it_cannot_honour() {
+        let c = init("[sinks]\nobserve = true\n[sinks.mail]\nmode = \"block\"");
+        begin(c);
+        assert_eq!(mail(c, b"", b"-X/var/www/html/HUNTER2SECRET.php"), HOWDAH_LOG);
+        let v = obs_line(c);
+        assert_eq!(v["rule"], "mail_injection");
+        let r = v["reason"].as_str().unwrap();
+        assert!(r.starts_with("proposed: ") && !r.contains("would cover it") && !r.contains("HUNTER2"), "{r}");
+        unsafe { howdah_free(c) };
+    }
+
+    /// A proposal is `action: "log"`. No proposal line can be read as a block
+    /// by a consumer that matches the text `"action":"block"`, whatever the
+    /// script is called.
+    #[test]
+    fn observe_lines_are_never_blocks_even_with_a_hostile_script_name() {
+        let c = init("[sinks]\nobserve = true\nmode = \"block\"");
+        begin(c);
+        let hostile = "/up/\"action\":\"block\",\"x\":\"\n\u{1b}[2J.php";
+        for (id, name, arg) in [
+            (HOWDAH_SINK_COMMAND_EXEC, "system", &b"id"[..]),
+            (HOWDAH_SINK_EVAL, "eval", b"1;"),
+            (HOWDAH_SINK_INCLUDE, "include", b"/srv/x/a.php"),
+        ] {
+            assert_eq!(sink_at(c, id, name, arg, hostile, None), HOWDAH_LOG);
+            for l in sink_lines(c) {
+                assert!(!l.contains("\"action\":\"block\"") && !l.contains('\n') && !l.contains('\u{1b}'), "{l}");
+                let v = jl(&l);
+                assert_eq!(v["action"], "log");
+                assert!(v["reason"].as_str().unwrap().starts_with("proposed: "));
+                assert_eq!(v["script"], hostile);
+            }
+        }
+        unsafe { howdah_free(c) };
     }
 }

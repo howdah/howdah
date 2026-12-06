@@ -72,6 +72,9 @@ static mut DISP_HOOK: Option<CString> = None;
 static mut DISP_INCLUDE_HOOK: Option<CString> = None;
 /// The legacy sinks actually installed at first RINIT (phpinfo row).
 static mut DISP_LEGACY: Option<CString> = None;
+/// The database families whose query functions were swapped at first RINIT
+/// for `sql_injection_at_query` (phpinfo row). `None` while the rule is off.
+static mut DISP_SQL: Option<CString> = None;
 /// The out-of-memory backstop state decided at MINIT (phpinfo row).
 static mut DISP_OOM: Option<CString> = None;
 /// The §4.7 recycle-facet state decided at MINIT (phpinfo row).
@@ -423,6 +426,14 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
             // not loaded. First RINIT, like the other shared-ext hooks.
             if core::howdah_soap_armed(CTX) != 0 {
                 sys::howdah_install_soap_hook(crate::soap_filter::decide);
+            }
+            // sql_injection_at_query: swap the query functions and methods of
+            // the database extensions this PHP has loaded (mysqli, PDO, mysql,
+            // SQLite3, pgsql). On by default in detect; a no-op when none is
+            // loaded. First RINIT, like the other shared-ext hooks.
+            if core::howdah_sql_armed(CTX) != 0 {
+                let fam = sys::howdah_install_sql_hooks(crate::sql_filter::probe, crate::sql_filter::decide);
+                DISP_SQL = Some(cstring(&crate::sql_filter::describe(fam)));
             }
         }));
     }
@@ -1278,6 +1289,9 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     }
     if let Some(l) = (*ptr::addr_of!(DISP_LEGACY)).as_ref() {
         row(b"Layer-3 legacy sinks\0", l.as_bytes_with_nul());
+    }
+    if let Some(s) = (*ptr::addr_of!(DISP_SQL)).as_ref() {
+        row(b"SQL query guard (sql_injection_at_query)\0", s.as_bytes_with_nul());
     }
     if let Some(o) = (*ptr::addr_of!(DISP_OOM)).as_ref() {
         row(b"OOM backstop (oom_exit)\0", o.as_bytes_with_nul());

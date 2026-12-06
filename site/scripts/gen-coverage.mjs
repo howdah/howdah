@@ -598,6 +598,57 @@ verified**. Limitations, stated plainly:
   syntax and is not inert inside a single-quoted literal; option injection
   without metacharacters is missed. Include matches are whole-argument only.
 
+### SQL injection at the final query (\`sql_injection_at_query\`)
+
+A request value of 8 or more bytes that is in the text of a database query
+**verbatim and changes the query's structure** (it ends the string literal it
+was put in, or adds tokens where one value was meant) is logged
+(\`[sinks.sql_query] mode\`, default \`detect\`; \`block\` refuses the call before
+the database sees it). A value that stays inside its literal, one number, one
+word or a plain list is not an event; bound parameters are never query text.
+The query and the value are compared in memory and never logged. From
+\`lab/integration/sql_query.sh\`, against a throwaway SQLite database.
+
+| calls | PHP 5.x | PHP 7.x | PHP 8.x |
+|---|---|---|---|
+| \`PDO::query\`, \`exec\`, \`prepare\` (and subclasses; \`Pdo\\Sqlite\` on 8.4+) through \`pdo_sqlite\` | detect + block | detect + block | detect + block |
+| \`SQLite3::query\`, \`exec\`, \`prepare\`, \`querySingle\` | detect + block | detect + block | detect + block |
+| \`mysqli_query\`, \`real_query\`, \`multi_query\`, \`prepare\`, \`execute_query\` (8.2+) and the \`mysqli\` methods | argument reading and refusal only, **no live server** | argument reading and refusal only, **no live server** | argument reading and refusal only, **no live server** |
+| \`mysqli_stmt_prepare\`, \`mysqli_stmt::prepare\` | hooked, **not exercised** | hooked, **not exercised** | hooked, **not exercised** |
+| \`mysql_query\`, \`mysql_unbuffered_query\`, \`mysql_db_query\` | hooked, **not exercised** | **not covered** (removed in 7.0) | **not covered** |
+| \`pg_query\`, \`pg_query_params\`, \`pg_prepare\` | hooked, **not exercised** | hooked, **not exercised** | hooked, **not exercised** |
+| PDO through \`pdo_mysql\`, \`pdo_pgsql\` | same hook as \`pdo_sqlite\`, driver **not exercised** | same hook, **not exercised** | same hook, **not exercised** |
+
+Verified on PHP 5.6, 7.4, 8.3, 8.4 and 8.6 (cli-server; PDO and SQLite3 rows),
+with a benign-query false-positive gate at two levels: a corpus of
+application-shaped queries in the core's tests, and the request corpora
+replayed against an application that puts every request value into queries
+the correct way (escaped, cast, whitelisted, bound). Both must write no
+event. The mysqli row was run on 5.6, 7.4, 8.3 and 8.4 against an
+**unconnected** handle: it shows that each form reads the query argument (and
+not a bound parameter) and that a refused call returns \`false\`. It is not a
+test against a MySQL server, and the lab has none. PHP 5.4's lab image has no
+database extension: there the rule arms, hooks nothing, and requests are
+served. Other minors build and are expected to work but are **not
+independently verified**. Limitations, stated plainly:
+
+- **Transformed and second-order input is not seen**: only a byte-for-byte
+  copy of a value of this request (whitespace around it aside) matches.
+- Values under 8 bytes (\`min_value_bytes\`) are not remembered, so \`1 or 1\` is
+  missed. The table is the one \`input_reaches_sink\` uses (128 values, a keyed
+  sample past that).
+- **One word, or a plain comma-separated list, is never an event**, because
+  that is what a sort column and an \`IN (...)\` list look like. A value that is
+  exactly one column name where a number was meant is missed.
+- A value that ends exactly on its own quote, and a value that stays inside
+  its literal (\`LIKE\` wildcards), are not events.
+- PostgreSQL dollar-quoting, nested comments and multi-byte connection
+  character sets are not modelled. \`pg_send_query\`, \`odbc_*\`, \`sqlsrv_*\`,
+  \`oci_*\` and pure-PHP database clients are not watched. A subclass loaded by
+  \`opcache.preload\` is not covered.
+- A fixed query fragment that happens to equal a request value and is more
+  than a plain list is an event. That is why the default is \`detect\`.
+
 ### Legacy-era sinks (1.5 additions)
 
 Seven cheaper sinks for functions and behaviours that mostly matter on the PHP

@@ -274,7 +274,41 @@ extern "C" {
     /// shared ext often loaded after howdah). Returns 1 if swapped (or already
     /// ours), 0 if the soapserver class is absent (honest no-op). NTS only.
     pub fn howdah_install_soap_hook(cb: HowdahSoapDecide) -> ::std::ffi::c_int;
+
+    /// Swap the database query functions and methods this PHP has loaded
+    /// (mysqli, PDO, mysql, SQLite3, pgsql; see `sql_hook.c`) for
+    /// `sql_injection_at_query`. Each trampoline reads the SQL text argument,
+    /// asks `probe` whether a remembered request value is in it, and only then
+    /// `decide`; on BLOCK the original is not called and the call returns its
+    /// failure value. Call once at first RINIT when the rule is armed. Returns
+    /// the `HOWDAH_SQL_FAM_*` mask of the families found (0: no database
+    /// extension loaded, an honest no-op). NTS only.
+    pub fn howdah_install_sql_hooks(probe: HowdahSqlProbe, decide: HowdahSqlDecide) -> ::std::ffi::c_int;
 }
+
+/// `howdah_install_sql_hooks` result bits (mirror `HOWDAH_SQL_FAM_*` in
+/// `howdah_sink.h`).
+pub const HOWDAH_SQL_FAM_MYSQLI: ::std::ffi::c_int = 1;
+pub const HOWDAH_SQL_FAM_PDO: ::std::ffi::c_int = 2;
+pub const HOWDAH_SQL_FAM_MYSQL: ::std::ffi::c_int = 4;
+pub const HOWDAH_SQL_FAM_SQLITE3: ::std::ffi::c_int = 8;
+pub const HOWDAH_SQL_FAM_PGSQL: ::std::ffi::c_int = 16;
+
+/// The cheap first half of the SQL guard: 1 iff a remembered request value is
+/// somewhere in `query` (compared, never logged).
+pub type HowdahSqlProbe =
+    unsafe extern "C" fn(query: *const ::std::ffi::c_char, query_len: usize) -> ::std::ffi::c_int;
+
+/// The SQL guard's verdict: `name` the database function or method, `query`
+/// the SQL text it was given (never logged), `dialect` a
+/// `HOWDAH_SQL_DIALECT_*` code. Returns 0 ALLOW / 1 LOG / 2 BLOCK.
+pub type HowdahSqlDecide = unsafe extern "C" fn(
+    name: *const ::std::ffi::c_char,
+    name_len: usize,
+    query: *const ::std::ffi::c_char,
+    query_len: usize,
+    dialect: ::std::ffi::c_int,
+) -> ::std::ffi::c_int;
 
 extern "C" {
     /// Verdict for an oversize SSRF host (`howdah_ssrf_prepare` returned 2); used

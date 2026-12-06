@@ -435,6 +435,9 @@ allow_paths = []          # directories include/require may load from
 # unserialize = true      # also flag a request value with object tokens reaching unserialize() whole
 # outbound_url = false    # opt-in: also flag a request value that is the URL or host of an outbound call (log only, always)
 
+[sinks.sql_query]         # sql_injection_at_query: a request value changes the structure of a database query. See below.
+# mode = "detect"         # detect (default, log only) | block | off. Its OWN mode: not inherited from sinks.mode.
+
 # New in 1.3. Both are OFF by default and are armed only by an explicit
 # per-sink mode (neither sinks.mode nor howdah.mode arms them).
 [sinks.phar]              # phar:// guard
@@ -994,6 +997,175 @@ the table, `unserialize` and outbound calls, and a benign JSON corpus) on PHP
 behind nginx. Design:
 `docs/superpowers/specs/2026-12-05-howdah-input-sink-correlation-design.md` and
 `docs/superpowers/specs/2026-12-06-howdah-correlation-sources-design.md`.
+
+### SQL injection at the final query (`sql_injection_at_query`)
+
+Layer 2 looks at a request value and asks whether it resembles SQL. This rule
+asks the question where the answer is known: at the call that hands the query
+to the database. It writes one `sql_injection_at_query` event when **a value
+that arrived in this request is in the query text byte for byte and changes
+the query's structure**: it ends the string literal it was put in, or it adds
+tokens where the application meant one value. A value that stays inside its
+literal, or is one number, one word, or a plain list of them, is not an event,
+however much it looks like SQL. Bound parameters are never query text and are
+never an event.
+
+```toml
+[sinks.sql_query]
+mode = "detect"        # detect (default, log only) | block | off
+```
+
+`mode` is its own. It is not inherited from `[sinks] mode` and a global
+`mode = "block"` does not arm it; only `[sinks.sql_query] mode = "block"`
+does. A global `mode = "off"` or `[sinks] enabled = false` silences it. With
+`mode = "off"` no database function is hooked. There is no new `php.ini`
+directive.
+
+The rule reads the same table of request values as `input_reaches_sink`
+(GET, POST and cookie values, JSON body strings, the raw body, request
+headers), so `min_value_bytes`, `headers` and `body` under
+`[sinks.input_correlation]` apply to both, and the table is filled when either
+rule is on. Unlike `input_reaches_sink`, this rule ignores the whitespace
+around a value (an application that calls `trim()` first is still seen), and
+a value longer than 128 bytes is recognised whole by its first 128 bytes plus
+a keyed hash of the rest.
+
+**Calls watched.** Only the extensions that are loaded are hooked; the
+`SQL query guard` row of `php --ri howdah` names them.
+
+| Extension | Functions and methods | Query text read as |
+|---|---|---|
+| mysqli | `mysqli_query`, `mysqli_real_query`, `mysqli_multi_query`, `mysqli_prepare`, `mysqli_stmt_prepare`, `mysqli_execute_query` (8.2+) and the `mysqli::` / `mysqli_stmt::` methods of the same names | MySQL |
+| PDO | `PDO::query`, `PDO::exec`, `PDO::prepare`, on `PDO`, on classes that extend it, and on the driver classes of PHP 8.4+ (`Pdo\Mysql`, `Pdo\Sqlite`, ...) | by driver: `mysql` as MySQL; `sqlite`, `pgsql` and the others as standard SQL |
+| mysql (PHP 5.x) | `mysql_query`, `mysql_unbuffered_query`, `mysql_db_query` | MySQL |
+| SQLite3 | `SQLite3::query`, `SQLite3::exec`, `SQLite3::prepare`, `SQLite3::querySingle` | standard SQL |
+| pgsql | `pg_query`, `pg_query_params`, `pg_prepare` | standard SQL |
+
+For the prepare calls the text judged is the statement template. A value that
+was concatenated into the template is seen; a value passed to `execute()`,
+`bindValue()`, `bind_param()`, `pg_query_params()`'s array or
+`mysqli_execute_query()`'s array is not query text and is not looked at.
+
+**What counts.** The query is split into tokens (string literals, quoted
+identifiers, comments, numbers, words, punctuation) by a small lexer that
+knows the two dialect families, and each place the value sits is judged:
+
+| The value | Event | `reason` ends with |
+|---|---|---|
+| is the entire statement | yes | `(is the whole query)` |
+| starts inside a `'...'` or `"..."` literal and ends it | yes | `(breaks out of a string literal)` |
+| starts inside a `` `...` `` identifier and ends it | yes | `(breaks out of a quoted identifier)` |
+| starts or ends a comment (`--`, `#`, `/* */`) | yes | `(spans a comment boundary)` |
+| outside a literal, starts with a number and is more than a plain list | yes | `(adds tokens in a numeric context)` |
+| outside a literal, anything else that is more than a plain list | yes | `(adds tokens outside a literal)` |
+| stays inside one string literal, whatever it contains | no | |
+| stays inside one comment | no | |
+| outside a literal: one number, one word or dotted name (`created_at`, `t.col`) | no | |
+| outside a literal: a comma-separated list of those, each optionally followed by `ASC` or `DESC` (`1,2,3`, `name asc, created_at desc`) | no | |
+
+So `intval()`, a column name checked against a whitelist, an `IN (...)` list
+of integers, an escaped search term full of SQL words and apostrophes, and a
+JSON document stored in a column are all silent. `WHERE id = 1 OR 1=1`,
+`' OR '1'='1`, `0 UNION SELECT ...`, `1; DELETE ...` and `1 -- ` are events.
+
+**MySQL or standard SQL.** The two families disagree about the backslash
+(MySQL: `\'` is an escaped quote; standard SQL: the backslash is a byte and the
+quote ends the literal), about `#` (a MySQL comment) and about `--` (MySQL
+needs whitespace after it). The reading follows the extension, as the table
+above says. When the PDO driver's name cannot be read, both readings are
+tried and the query is an event only when both say so. On a MySQL connection a value
+whose own `\'` is all that keeps it inside its literal is also an event: a
+server running with `NO_BACKSLASH_ESCAPES` would read that quote as the end of
+the literal. A value ending in a backslash that swallows the application's
+closing quote is an event for the same family.
+
+**Block.** With `mode = "block"` the database function is not called and the
+query never reaches the server. What the caller sees:
+
+| Call | Result of a refused query |
+|---|---|
+| mysqli, mysql, pgsql functions and methods | returns `false`. No exception, even under `MYSQLI_REPORT_STRICT`; `mysqli_error()` and `mysqli_errno()` are unchanged, because the driver was never entered |
+| `SQLite3::query`, `exec`, `prepare`, `querySingle` | returns `false`; `lastErrorCode()` is unchanged |
+| `PDO::query`, `exec`, `prepare` with `ERRMODE_EXCEPTION` (the default since PHP 8.0) | throws `PDOException` with the message `Howdah: query refused (sql_injection_at_query)`, code `0`, `errorInfo` unset |
+| the same with `ERRMODE_WARNING` | an `E_WARNING` with that message, then `false` |
+| the same with `ERRMODE_SILENT` | `false`; `errorCode()` and `errorInfo()` are unchanged |
+
+Howdah does not invent a driver error code or SQLSTATE. Code that checks only
+the driver's error state after a `false` will find none; code that calls a
+method on the `false` (`->fetch()`) fails as it does for any failed query.
+
+**What is logged.** The source of the value (`get`, `post`, `cookie`, `json`,
+`body`, `header`), the function called and the kind of match. Never the query,
+the value, a parameter, key or header name, or a table or column name:
+
+```
+post value changes the structure of the query passed to PDO::query (breaks out of a string literal)
+```
+
+**Cost.** A request with no remembered value pays one branch per query call.
+Otherwise each query is first checked for the presence of any remembered
+value (a four-byte filter over the first 64 KiB, no allocation); only a query
+that holds one is lexed, once, with a fixed work budget. A query past the
+budget is let through unjudged.
+
+**Exceptions.** `rule = "sinks.sql_injection_at_query"` with the sink facets
+(`script`, `script_sha256`, `uri`, `client_cidr`): for phpMyAdmin, Adminer, a
+report builder or any console whose job is to run the SQL it is sent.
+
+**Limits.**
+
+- **Transformed input is not seen.** Only a byte-for-byte copy of the value
+  (whitespace around it aside) matches. A value that was URL-decoded again,
+  base64-decoded, `stripslashes`-ed, cut, or partly escaped before it was put
+  in the query is not recognised, and neither is a payload assembled from two
+  values. `addslashes` or `mysqli_real_escape_string` on a value used in a
+  **numeric** context changes nothing unless it holds a quote, so `1 OR 1=1`
+  is still seen there.
+- **Second-order injection is not seen**: a value stored by one request and
+  put into a query by another.
+- **Short values are not remembered.** `min_value_bytes` is 8 by default, so
+  `1 or 1` (6 bytes) is missed and `1 OR 1=1` (8 bytes) is seen. Lowering it
+  to 6 widens this rule and `input_reaches_sink` together.
+- **One word is never an event**, keyword or not. A value that is exactly
+  `password` where the application meant a number (`WHERE id = password`,
+  comparing a column with a column) is missed. So is a single function-free
+  identifier in `ORDER BY`, which is also what a legitimate sort parameter
+  looks like.
+- **A plain list is never an event.** `1,2,3` where one number was meant, or
+  `name, secret_column` in a column list, is missed for the same reason
+  `IN (1,2,3)` and `ORDER BY a, b DESC` are silent.
+- **A value that ends exactly on its own quote** (`abc'` with nothing after
+  it) is not an event: in the query it is indistinguishable from the same
+  value correctly escaped by doubling. It breaks the statement but carries no
+  SQL of its own.
+- **Values that stay inside a literal are not judged at all**, so injection
+  into a `LIKE` pattern (`%`, `_`) or into data later used as SQL is not seen.
+- **Coincidence.** A fixed query fragment that happens to equal a request
+  value of 8 or more bytes and is more than a plain list (`id = 5 AND x`) is
+  an event. That is why the default is `detect`.
+- The table is the one `input_reaches_sink` uses: at most 128 values per
+  request, a keyed random sample past that. A value over 128 bytes is judged
+  twice: its first 128 bytes by the token rules alone (so a long value the
+  application cut short is still seen), and the whole value, confirmed by
+  hash, by every rule.
+- Only the first 64 KiB of a query are read. A value past that is not seen.
+- **Dialect detail not modelled:** PostgreSQL dollar-quoted strings
+  (`$$...$$`), nested comments, and multi-byte character-set tricks on the
+  connection (GBK and similar). `"..."` is always read as a string literal;
+  where it is an identifier (standard SQL, MySQL's `ANSI_QUOTES`) a breakout
+  is still an event and is named as a string breakout.
+- **Calls not watched:** `pg_send_query` and the other asynchronous pgsql
+  calls, `pg_execute` (bound parameters only), `odbc_*`, `sqlsrv_*`, `oci_*`,
+  `dba_*`, and database client libraries written in PHP on top of sockets.
+  ORMs and query builders are covered through the PDO or mysqli call they end
+  in.
+- Classes that extend `PDO`, `mysqli` or `SQLite3` are covered when they are
+  declared while a request runs (the usual case); a subclass that overrides
+  `query()` is covered when it calls `parent::query()`. A subclass loaded by
+  `opcache.preload` took its copy of the inherited method before the hooks
+  were installed and is **not** covered.
+- **Not exercised against a live server:** the mysqli, mysql and pgsql hooks.
+  See [coverage](coverage.md).
 
 ### Legacy-era sinks
 

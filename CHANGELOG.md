@@ -7,6 +7,40 @@ All notable changes to Howdah are documented here. The format follows
 
 ### Added
 
+- SQL injection judged at the final query: a new rule,
+  `sql_injection_at_query` (Layer 3, catalog 52 to 53). Layer 2 guesses from
+  the shape of a request value; this rule looks at the query the application
+  actually sends. It writes an event when a value that arrived in the request
+  is in the query text byte for byte **and changes the query's structure**:
+  it ends the string literal it was put in, or adds tokens where one value
+  was meant. A value that stays inside its literal, a number, a single word,
+  or a plain list (`1,2,3`, `created_at DESC`) is not an event, and bound
+  parameters are never looked at. Watched: `mysqli_query` / `real_query` /
+  `multi_query` / `prepare` / `execute_query` and the `mysqli` methods,
+  `PDO::query` / `exec` / `prepare` (subclasses and the 8.4 driver classes
+  included), `mysql_query` on PHP 5.x, `SQLite3::query` / `exec` / `prepare`
+  / `querySingle`, `pg_query` / `pg_query_params` / `pg_prepare`; only the
+  extensions that are loaded are hooked. The query is read as MySQL or as
+  standard SQL according to the extension and PDO driver. Log only by default
+  (`[sinks.sql_query] mode = "detect"`, its own mode, not inherited from
+  `[sinks] mode`); `block` refuses the call before the database sees it
+  (`false`, or a `PDOException` under `ERRMODE_EXCEPTION`). The event names
+  the source, the function and the kind of match; never the query, the
+  value, a parameter name or a table. It reads the table of request values
+  `input_reaches_sink` already keeps, which is now filled when either rule is
+  on. Verified against SQLite through `pdo_sqlite` and `sqlite3` on PHP 5.6,
+  7.4, 8.3, 8.4 and 8.6, with a benign-query corpus that must write no event.
+  **The mysqli, mysql and pgsql hooks have not been exercised against a live
+  server**: mysqli was checked on an unconnected handle only (the right
+  argument is read, a refused call returns `false`). Limits are listed in
+  `docs/config.md`: transformed and second-order input, values under 8
+  bytes, single words and plain lists, a value that ends on its own quote.
+- A fuzz target for the SQL lexer and judgment (`sql_judge`): never panics,
+  and a value correctly escaped into a single-quoted literal is never an
+  event. It found, and this release fixes before shipping, three false
+  positives of the first draft (a value ending in its own doubled quote, a
+  value sitting inside its own backslash-escaped form, a value made only of
+  quotes).
 - `input_reaches_sink` sees more of the request. New sources, named in the
   event's `reason`: `json` (each string value of a JSON request body, decoded
   as `json_decode` decodes it, at any nesting depth; a body is read as JSON by

@@ -73,7 +73,8 @@ impl Layer {
             | RuleId::TlsSchemeCase
             | RuleId::PharSignature
             | RuleId::SoapRequest
-            | RuleId::InputReachesSink => Layer::Sinks,
+            | RuleId::InputReachesSink
+            | RuleId::SqlInjectionAtQuery => Layer::Sinks,
             RuleId::UploadExec
             | RuleId::UnexpectedBinary
             | RuleId::UnexpectedEgress

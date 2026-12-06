@@ -287,6 +287,22 @@
 #define HOWDAH_HOOK_WHY_INCLUDE_FIREWALL 4
 
 /**
+ * `howdah_sql_check_at` dialect codes (mirrored in `howdah_sink.h`).
+ * Unknown: report only what is an event under both readings.
+ */
+#define HOWDAH_SQL_DIALECT_UNKNOWN 0
+
+/**
+ * MySQL / MariaDB (mysqli, mysql, pdo_mysql).
+ */
+#define HOWDAH_SQL_DIALECT_MYSQL 1
+
+/**
+ * Everything else (SQLite, PostgreSQL, other PDO drivers).
+ */
+#define HOWDAH_SQL_DIALECT_ANSI 2
+
+/**
  * Per-file weight for the nesting budget (gap C / §4.4): PHP builds several
  * metadata arrays per file (`name`, `type`, `tmp_name`, `error`, `size` under
  * `$_FILES[name]`), so a file name's levels cost more than a field name's.
@@ -404,6 +420,12 @@
  * prefilter for callers that want to skip longer strings.
  */
 #define MAX_DANGEROUS_CALLBACK_LEN 16
+
+/**
+ * Bytes of token walking (outside literals) one [`SpanJudge`] will do before
+ * it gives up and answers [`Verdict::Clear`] for everything.
+ */
+#define SQL_WALK_BUDGET (1024 * 1024)
 
 /**
  * Opaque context: config plus per-request state.
@@ -1333,6 +1355,51 @@ int32_t howdah_inspect_status(struct howdah_ctx *ctx,
                               size_t script_len);
 
 /**
+ * 1 iff `sql_injection_at_query` is armed (`[sinks.sql_query]` effective
+ * mode not off); NULL ctx or panic is 0. Used by the glue to decide, once
+ * per process, whether to swap the database query functions.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_sql_armed(struct howdah_ctx *ctx);
+
+/**
+ * Cheap first half of `sql_injection_at_query`: 1 iff the rule is armed and
+ * a remembered request value (ignoring the whitespace around it) is anywhere
+ * in `query`. Allocates nothing and stashes no line. The PDO trampoline
+ * calls it before asking the object for its driver name. NULL ctx, NULL
+ * query or panic is 0.
+ *
+ * # Safety
+ * `ctx` NULL or live; `query` NULL or valid for `query_len` bytes.
+ */
+int32_t howdah_sql_probe(struct howdah_ctx *ctx, const char *query, size_t query_len);
+
+/**
+ * `sql_injection_at_query` for one database call: `name` is the function or
+ * method (`mysqli_query`, `PDO::prepare`), `query` the SQL text it was
+ * given (binary-safe; compared and lexed, never logged), `dialect` a
+ * `HOWDAH_SQL_DIALECT_*` code, `script` the executing script and `sha256`
+ * its optional hash (for `[[exceptions]]`). Returns 0 Allow / 1 Log / 2
+ * Block; on Block the caller must not run the query. NULL ctx or panic is 0
+ * (fail-open). A hit is retrievable with `howdah_take_sink_log_line`.
+ *
+ * # Safety
+ * `ctx` NULL or live; every pointer NULL or valid for its length.
+ */
+int32_t howdah_sql_check_at(struct howdah_ctx *ctx,
+                            const char *name,
+                            size_t name_len,
+                            const char *query,
+                            size_t query_len,
+                            int32_t dialect,
+                            const char *script,
+                            size_t script_len,
+                            const uint8_t *sha256,
+                            size_t sha256_len);
+
+/**
  * Forget (and zero) the request values remembered for input-to-sink
  * correlation. The glue calls it when the request is over; `howdah_request_begin`
  * does the same, so a skipped call only delays the wipe to the next request.
@@ -1377,7 +1444,7 @@ int32_t howdah_body_feed(struct howdah_ctx *ctx, const char *buf, size_t len);
 
 /**
  * 1 iff outbound-URL correlation is on (`[sinks.input_correlation]` mode not
- * off, `outbound_url = true`, sinks enabled). NULL ctx or panic is 0.
+ * off, `outbound_url = true` set by the operator, sinks enabled). NULL ctx or panic is 0.
  *
  * # Safety
  * `ctx` NULL or live.

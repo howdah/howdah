@@ -502,6 +502,31 @@ pub struct SinkConfig {
     pub soap: SoapConfig,
     /// Input-to-sink correlation (`input_reaches_sink`, default `detect`).
     pub input_correlation: CorrelationConfig,
+    /// SQL injection judged at the final query (`sql_injection_at_query`,
+    /// default `detect`).
+    pub sql_query: SqlQueryConfig,
+}
+
+/// `[sinks.sql_query]`: the `sql_injection_at_query` rule. A remembered
+/// request value that is in the text of a database query verbatim and changes
+/// the query's structure is logged (`detect`, the default) or the query call
+/// is refused before it reaches the database (`block`). Like
+/// `[sinks.input_correlation]`, its `mode` is its own: it does not inherit
+/// `sinks.mode` or the global `detect`/`block`. A global `off` or `[sinks]
+/// enabled = false` still silences it. Which request values are remembered
+/// (`min_value_bytes`, `headers`, `body`) is configured under
+/// `[sinks.input_correlation]`: the two rules share one table. See
+/// `crate::sqllex`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SqlQueryConfig {
+    pub mode: Mode,
+}
+
+impl Default for SqlQueryConfig {
+    fn default() -> Self {
+        SqlQueryConfig { mode: Mode::Detect }
+    }
 }
 
 /// `[sinks.input_correlation]`: the `input_reaches_sink` rule. A request
@@ -664,6 +689,7 @@ impl Default for SinkConfig {
             scheme_case: SchemeCaseConfig::default(),
             soap: SoapConfig::default(),
             input_correlation: CorrelationConfig::default(),
+            sql_query: SqlQueryConfig::default(),
         }
     }
 }
@@ -843,6 +869,17 @@ impl SinkConfig {
             Mode::Off
         } else {
             self.input_correlation.mode
+        }
+    }
+
+    /// Effective `[sinks.sql_query]` mode: off if the global mode is off or
+    /// sinks are disabled, else its own mode (default `detect`). Independent
+    /// of `sinks.mode` and the global `detect`/`block`.
+    pub fn sql_query_mode(&self, global: Mode) -> Mode {
+        if global == Mode::Off || !self.enabled {
+            Mode::Off
+        } else {
+            self.sql_query.mode
         }
     }
 
@@ -1540,6 +1577,31 @@ self_test = "off"
         assert!(Config::from_toml("[sinks.input_correlation]\noutbound_urls = false").is_err());
         assert_eq!(
             serde_json::to_value(Config::from_toml("").unwrap()).unwrap()["sinks"]["input_correlation"]["mode"],
+            "detect"
+        );
+    }
+
+    #[test]
+    fn sql_query_defaults_to_detect_and_is_its_own_mode() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.sinks.sql_query.mode, Mode::Detect);
+        for g in [Mode::Detect, Mode::Block] {
+            assert_eq!(c.sinks.sql_query_mode(g), Mode::Detect, "{g:?}");
+        }
+        assert_eq!(c.sinks.sql_query_mode(Mode::Off), Mode::Off);
+        // sinks.mode = block does not arm blocking here.
+        let c = Config::from_toml("[sinks]\nmode = \"block\"").unwrap();
+        assert_eq!(c.sinks.sql_query_mode(Mode::Block), Mode::Detect);
+        let c = Config::from_toml("[sinks]\nenabled = false").unwrap();
+        assert_eq!(c.sinks.sql_query_mode(Mode::Block), Mode::Off);
+        let c = Config::from_toml("[sinks.sql_query]\nmode = \"block\"").unwrap();
+        assert_eq!(c.sinks.sql_query_mode(Mode::Detect), Mode::Block);
+        let c = Config::from_toml("[sinks.sql_query]\nmode = \"off\"").unwrap();
+        assert_eq!(c.sinks.sql_query_mode(Mode::Block), Mode::Off);
+        assert!(Config::from_toml("[sinks.sql_query]\nnope = 1").is_err());
+        assert!(Config::from_toml("[sinks.sql_query]\nmode = \"fix\"").is_err());
+        assert_eq!(
+            serde_json::to_value(Config::from_toml("").unwrap()).unwrap()["sinks"]["sql_query"]["mode"],
             "detect"
         );
     }

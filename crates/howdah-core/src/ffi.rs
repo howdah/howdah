@@ -304,6 +304,9 @@ pub struct howdah_ctx {
     inputs: crate::correlate::InputMemory,
     /// Effective `[sinks.input_correlation]` mode, resolved once.
     correlate_mode: Mode,
+    /// Effective `[sinks.sql_query]` mode, resolved once. `inputs` is filled
+    /// when either this or `correlate_mode` is not off.
+    sql_mode: Mode,
     /// What `howdah_body_begin` decided about this request's body.
     body_kind: BodyKind,
     /// The JSON string extractor (about 16 KiB), allocated on the first body
@@ -376,6 +379,7 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::PharSignature => "phar archive signature downgraded to a keyless digest while an OpenSSL public key is pinned",
         RuleId::SoapRequest => "soap request with a prolog DTD or a malformed array dimension",
         RuleId::InputReachesSink => "request value reached a command, code or include sink verbatim",
+        RuleId::SqlInjectionAtQuery => "request value changes the structure of a database query",
         RuleId::OutOfMemory => "worker ended on out-of-memory",
         RuleId::StartupFatal => "fatal error during request startup",
         RuleId::FatalRecycle => "worker recycled after a poisoning-class fatal",
@@ -421,6 +425,7 @@ impl howdah_ctx {
         let exceptions = Exceptions::compile(&config.exceptions).unwrap_or_default();
         let exceptions_log = config.exceptions_log;
         let correlate_mode = config.sinks.input_correlation_mode(config.mode);
+        let sql_mode = config.sinks.sql_query_mode(config.mode);
         howdah_ctx {
             config,
             state: None,
@@ -442,6 +447,7 @@ impl howdah_ctx {
             sink_log_extra: None,
             inputs: crate::correlate::InputMemory::new(),
             correlate_mode,
+            sql_mode,
             body_kind: BodyKind::Unwanted,
             json: None,
             json_dirty: false,
@@ -859,21 +865,28 @@ impl howdah_ctx {
         }
     }
 
-    /// Remember one GET/POST/cookie value for input-to-sink correlation. A
-    /// no-op unless the rule is armed and the value is long enough. Never
-    /// allocates; the value is never logged.
+    /// True when something reads the table of remembered request values:
+    /// `input_reaches_sink` or `sql_injection_at_query`.
+    fn inputs_wanted(&self) -> bool {
+        self.correlate_mode != Mode::Off || self.sql_mode != Mode::Off
+    }
+
+    /// Remember one GET/POST/cookie/header value for the two rules that
+    /// compare request values with what the script does (`input_reaches_sink`
+    /// and `sql_injection_at_query`). A no-op unless one of them is armed and
+    /// the value is long enough. Never allocates; the value is never logged.
     fn remember_input(&mut self, source: Source, val: &[u8]) {
         let ic = &self.config.sinks.input_correlation;
-        if self.correlate_mode == Mode::Off || (source == Source::Header && !ic.headers) {
+        if !self.inputs_wanted() || (source == Source::Header && !ic.headers) {
             return;
         }
         // The table ignores the sources it does not hold (path, raw body).
         self.inputs.remember(source, val, ic.min_value_bytes);
     }
 
-    /// True when the request body feeds the correlation table.
+    /// True when the request body feeds the table of remembered values.
     fn body_correlated(&self) -> bool {
-        self.correlate_mode != Mode::Off && self.config.sinks.input_correlation.body
+        self.inputs_wanted() && self.config.sinks.input_correlation.body
     }
 
     /// Decide what to do with this request's body (called once, on its first
@@ -1016,8 +1029,8 @@ impl howdah_ctx {
             SinkId::Unserialize if self.config.sinks.input_correlation.unserialize => SinkClass::Serialized,
             _ => return Action::Allow,
         };
-        // `inputs` is only ever filled while the rule is armed.
-        if self.inputs.is_empty() {
+        // `inputs` is also filled for `sql_injection_at_query`.
+        if self.correlate_mode == Mode::Off || self.inputs.is_empty() {
             return Action::Allow;
         }
         let Some(hit) = self.inputs.find(arg, class) else {
@@ -1058,6 +1071,52 @@ impl howdah_ctx {
         let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
         let reason = format!("{} value reached {n} verbatim ({what})", hit.source.label());
         self.sink_log_extra = Some(self.record(rule, action, reason));
+        action
+    }
+
+    /// `sql_injection_at_query`: the cheap first half. True iff the rule is
+    /// armed and a remembered request value is in `query` at all. Allocates
+    /// nothing, logs nothing.
+    fn sql_probe(&self, query: &[u8]) -> bool {
+        self.sql_mode != Mode::Off && self.inputs.probe_sql(query)
+    }
+
+    /// `sql_injection_at_query`: `query` is the text `name` (a database
+    /// function or method) is about to send, read as `dialect`. An event when
+    /// a remembered request value is in it verbatim and changes its structure
+    /// (`crate::sqllex`). The no-match path allocates nothing. The line names
+    /// the function, the input source and the kind of change; never the
+    /// query, the value, a parameter name or a table name.
+    fn sql_check(
+        &mut self,
+        name: &[u8],
+        query: &[u8],
+        dialect: crate::sqllex::Dialect,
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        if self.sql_mode == Mode::Off || self.inputs.is_empty() {
+            return Action::Allow;
+        }
+        let Some(hit) = self.inputs.find_sql(query, dialect) else {
+            return Action::Allow;
+        };
+        let rule = RuleId::SqlInjectionAtQuery;
+        if let Some(m) = self.excepted(rule, script, sha, None) {
+            if self.exceptions_log {
+                self.sink_log = Some(self.record(rule, Action::Excepted, m.log_reason()));
+            }
+            return Action::Allow;
+        }
+        let action = if self.sql_mode == Mode::Block { Action::Block } else { Action::Log };
+        let n = String::from_utf8_lossy(&name[..name.len().min(64)]);
+        let reason = format!(
+            "{} value changes the structure of the query passed to {n} ({})",
+            hit.source.label(),
+            hit.kind.label()
+        );
+        self.sink_log = Some(self.record(rule, action, reason));
+        self.sink_script_rec = None;
         action
     }
 
@@ -1106,7 +1165,7 @@ impl howdah_ctx {
             return Action::Allow;
         };
         let a = self.argv_policy_check(name, &argv, script, sha);
-        let b = if self.inputs.is_empty() {
+        let b = if self.correlate_mode == Mode::Off || self.inputs.is_empty() {
             Action::Allow
         } else {
             // Path class: a whole-argument match only.
@@ -3946,6 +4005,98 @@ pub unsafe extern "C" fn howdah_inspect_status(
             }
         };
         code((*ctx).inspect_status(f(user, user_len), f(method, method_len), f(script, script_len)))
+    }));
+    r.unwrap_or_else(|_| {
+        report_panic(ctx);
+        HOWDAH_ALLOW
+    })
+}
+
+// ---- sql_injection_at_query -------------------------------------------------
+
+/// `howdah_sql_check_at` dialect codes (mirrored in `howdah_sink.h`).
+/// Unknown: report only what is an event under both readings.
+pub const HOWDAH_SQL_DIALECT_UNKNOWN: i32 = 0;
+/// MySQL / MariaDB (mysqli, mysql, pdo_mysql).
+pub const HOWDAH_SQL_DIALECT_MYSQL: i32 = 1;
+/// Everything else (SQLite, PostgreSQL, other PDO drivers).
+pub const HOWDAH_SQL_DIALECT_ANSI: i32 = 2;
+
+/// 1 iff `sql_injection_at_query` is armed (`[sinks.sql_query]` effective
+/// mode not off); NULL ctx or panic is 0. Used by the glue to decide, once
+/// per process, whether to swap the database query functions.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sql_armed(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| i32::from((*ctx).sql_mode != Mode::Off))).unwrap_or(0)
+}
+
+/// Cheap first half of `sql_injection_at_query`: 1 iff the rule is armed and
+/// a remembered request value (ignoring the whitespace around it) is anywhere
+/// in `query`. Allocates nothing and stashes no line. The PDO trampoline
+/// calls it before asking the object for its driver name. NULL ctx, NULL
+/// query or panic is 0.
+///
+/// # Safety
+/// `ctx` NULL or live; `query` NULL or valid for `query_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sql_probe(ctx: *mut howdah_ctx, query: *const c_char, query_len: usize) -> i32 {
+    if ctx.is_null() || query.is_null() || query_len == 0 {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let q = std::slice::from_raw_parts(query as *const u8, query_len);
+        i32::from((*ctx).sql_probe(q))
+    }))
+    .unwrap_or(0)
+}
+
+/// `sql_injection_at_query` for one database call: `name` is the function or
+/// method (`mysqli_query`, `PDO::prepare`), `query` the SQL text it was
+/// given (binary-safe; compared and lexed, never logged), `dialect` a
+/// `HOWDAH_SQL_DIALECT_*` code, `script` the executing script and `sha256`
+/// its optional hash (for `[[exceptions]]`). Returns 0 Allow / 1 Log / 2
+/// Block; on Block the caller must not run the query. NULL ctx or panic is 0
+/// (fail-open). A hit is retrievable with `howdah_take_sink_log_line`.
+///
+/// # Safety
+/// `ctx` NULL or live; every pointer NULL or valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_sql_check_at(
+    ctx: *mut howdah_ctx,
+    name: *const c_char,
+    name_len: usize,
+    query: *const c_char,
+    query_len: usize,
+    dialect: i32,
+    script: *const c_char,
+    script_len: usize,
+    sha256: *const u8,
+    sha256_len: usize,
+) -> i32 {
+    if ctx.is_null() || query.is_null() || query_len == 0 {
+        return HOWDAH_ALLOW;
+    }
+    let d = match dialect {
+        HOWDAH_SQL_DIALECT_MYSQL => crate::sqllex::Dialect::MySql,
+        HOWDAH_SQL_DIALECT_ANSI => crate::sqllex::Dialect::Ansi,
+        _ => crate::sqllex::Dialect::Unknown,
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let n: &[u8] = if name.is_null() || name_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(name as *const u8, name_len)
+        };
+        let q = std::slice::from_raw_parts(query as *const u8, query_len);
+        let s = copy_script(script, script_len);
+        let h = copy_sha(sha256, sha256_len);
+        code((*ctx).sql_check(n, q, d, s.as_deref(), h.as_ref()))
     }));
     r.unwrap_or_else(|_| {
         report_panic(ctx);
@@ -7100,7 +7251,11 @@ mod tests {
             && l.contains("cookie value reached exec verbatim (start of argument)")), "{lines:?}");
         unsafe { howdah_free(c) };
 
-        for off in ["[sinks.input_correlation]\nmode = \"off\"", "[sinks]\nenabled = false", "mode = \"off\""] {
+        for off in [
+            "[sinks.input_correlation]\nmode = \"off\"\n[sinks.sql_query]\nmode = \"off\"",
+            "[sinks]\nenabled = false",
+            "mode = \"off\"",
+        ] {
             let c = init(off);
             begin(c);
             inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
@@ -7114,6 +7269,205 @@ mod tests {
         begin(c);
         inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345");
         assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345"), HOWDAH_LOG);
+        unsafe { howdah_free(c) };
+    }
+
+    // ---- sql_injection_at_query ----
+
+    fn sql_at(c: *mut howdah_ctx, name: &str, q: &[u8], dialect: i32, script: &str) -> i32 {
+        unsafe {
+            howdah_sql_check_at(
+                c,
+                name.as_ptr() as _,
+                name.len(),
+                q.as_ptr() as _,
+                q.len(),
+                dialect,
+                script.as_ptr() as _,
+                script.len(),
+                std::ptr::null(),
+                0,
+            )
+        }
+    }
+    fn sql(c: *mut howdah_ctx, name: &str, q: &[u8]) -> i32 {
+        sql_at(c, name, q, HOWDAH_SQL_DIALECT_MYSQL, "/srv/app/index.php")
+    }
+    fn sql_probe(c: *mut howdah_ctx, q: &[u8]) -> i32 {
+        unsafe { howdah_sql_probe(c, q.as_ptr() as _, q.len()) }
+    }
+
+    #[test]
+    fn sql_logs_a_request_value_that_changes_the_query() {
+        let c = init("");
+        assert_eq!(unsafe { howdah_sql_armed(c) }, 1);
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "user_id", b"1 OR 1=1");
+        let q = b"SELECT secret_col FROM accounts_tbl WHERE id = 1 OR 1=1";
+        assert_eq!(sql_probe(c, q), 1);
+        assert_eq!(sql(c, "mysqli_query", q), HOWDAH_LOG);
+        let lines = sink_lines(c);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let l = &lines[0];
+        assert!(l.contains("\"rule\":\"sql_injection_at_query\"") && l.contains("\"action\":\"log\""), "{l}");
+        assert!(l.contains("\"layer\":3"), "{l}");
+        assert!(
+            l.contains("get value changes the structure of the query passed to mysqli_query (adds tokens in a numeric context)"),
+            "{l}"
+        );
+        // Never the query, the value, the parameter name or a table name.
+        for leak in ["OR 1=1", "user_id", "accounts_tbl", "secret_col", "SELECT", "WHERE"] {
+            assert!(!l.contains(leak), "{leak} leaked: {l}");
+        }
+        // A query without the value: nothing, and the probe says so.
+        let q = b"SELECT secret_col FROM accounts_tbl WHERE id = 1";
+        assert_eq!(sql_probe(c, q), 0);
+        assert_eq!(sql(c, "mysqli_query", q), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn sql_contained_and_cast_values_are_silent() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "s", b"SELECT name FROM users");
+        inspect(c, HOWDAH_SRC_GET, "orderby", b"post_date DESC");
+        inspect(c, HOWDAH_SRC_POST, "ids", b"10,20,30,40");
+        inspect(c, HOWDAH_SRC_POST, "id", b"12345678 OR 1=1");
+        for q in [
+            &b"SELECT * FROM wp_posts WHERE post_title LIKE '%SELECT name FROM users%' ORDER BY post_date DESC"[..],
+            b"SELECT * FROM wp_posts WHERE ID IN (10,20,30,40)",
+            // intval() of the last value: the number is not the value.
+            b"SELECT * FROM wp_posts WHERE ID = 12345678",
+        ] {
+            for d in [HOWDAH_SQL_DIALECT_MYSQL, HOWDAH_SQL_DIALECT_ANSI, HOWDAH_SQL_DIALECT_UNKNOWN] {
+                assert_eq!(sql_at(c, "PDO::query", q, d, "/srv/app/index.php"), HOWDAH_ALLOW);
+            }
+        }
+        assert!(sink_lines(c).is_empty());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn sql_mode_is_its_own() {
+        // block: the caller must not run the query.
+        let c = init("[sinks.sql_query]\nmode = \"block\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_COOKIE, "n", b"x' OR '1'='1");
+        assert_eq!(sql(c, "PDO::query", b"SELECT * FROM t WHERE n = 'x' OR '1'='1'"), HOWDAH_BLOCK);
+        let lines = sink_lines(c);
+        assert!(
+            lines.len() == 1
+                && lines[0].contains("\"action\":\"block\"")
+                && lines[0].contains("cookie value changes the structure of the query passed to PDO::query (breaks out of a string literal)"),
+            "{lines:?}"
+        );
+        unsafe { howdah_free(c) };
+
+        // Global block and [sinks] mode = "block" do not arm blocking here.
+        for toml in ["mode = \"block\"", "[sinks]\nmode = \"block\""] {
+            let c = init(toml);
+            begin(c);
+            inspect(c, HOWDAH_SRC_GET, "id", b"1 OR 1=1");
+            assert_eq!(sql(c, "mysqli_query", b"SELECT * FROM t WHERE id = 1 OR 1=1"), HOWDAH_LOG, "{toml}");
+            unsafe { howdah_free(c) };
+        }
+
+        // Off, three ways. With the other table user off too, nothing is remembered.
+        for off in ["[sinks.sql_query]\nmode = \"off\"", "[sinks]\nenabled = false", "mode = \"off\""] {
+            let c = init(off);
+            assert_eq!(unsafe { howdah_sql_armed(c) }, 0, "{off}");
+            begin(c);
+            inspect(c, HOWDAH_SRC_GET, "id", b"1 OR 1=1");
+            assert_eq!(sql_probe(c, b"SELECT * FROM t WHERE id = 1 OR 1=1"), 0, "{off}");
+            assert_eq!(sql(c, "mysqli_query", b"SELECT * FROM t WHERE id = 1 OR 1=1"), HOWDAH_ALLOW, "{off}");
+            assert!(sink_lines(c).is_empty(), "{off}");
+            unsafe { howdah_free(c) };
+        }
+        assert_eq!(unsafe { howdah_sql_armed(std::ptr::null_mut()) }, 0);
+        assert_eq!(sql_probe(std::ptr::null_mut(), b"SELECT 1"), 0);
+        assert_eq!(sql(std::ptr::null_mut(), "x", b"SELECT 1"), HOWDAH_ALLOW);
+    }
+
+    #[test]
+    fn sql_and_correlation_share_the_table_but_not_their_modes() {
+        // input_correlation off, sql_query on: the table is filled for SQL,
+        // and the command sink does not report a correlation.
+        let c = init("[sinks.input_correlation]\nmode = \"off\"\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345 OR 1=1");
+        assert!(!unsafe { (*c).inputs.is_empty() });
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345 OR 1=1"), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        let argv = b"\0echo MARKER_12345 OR 1=1\0";
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_ARGV, "proc_open", argv), HOWDAH_ALLOW);
+        assert!(sink_lines(c).is_empty());
+        assert_eq!(sql(c, "mysqli_query", b"SELECT 1 FROM t WHERE a = echo MARKER_12345 OR 1=1"), HOWDAH_LOG);
+        assert!(sink_lines(c)[0].contains("sql_injection_at_query"));
+        unsafe { howdah_free(c) };
+
+        // sql_query off, input_correlation on: the reverse.
+        let c = init("[sinks.sql_query]\nmode = \"off\"\n[sinks.command_exec]\nallow = [\"*\"]");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "x", b"echo MARKER_12345 OR 1=1");
+        assert_eq!(sink(c, HOWDAH_SINK_COMMAND_EXEC, "system", b"echo MARKER_12345 OR 1=1"), HOWDAH_LOG);
+        assert!(sink_lines(c)[0].contains("input_reaches_sink"));
+        assert_eq!(sql(c, "mysqli_query", b"SELECT 1 FROM t WHERE a = echo MARKER_12345 OR 1=1"), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+
+        // The table's shape comes from [sinks.input_correlation] either way.
+        let c = init("[sinks.input_correlation]\nmode = \"off\"\nheaders = false\nmin_value_bytes = 4");
+        begin(c);
+        inspect(c, HOWDAH_SRC_HEADER, "HTTP_X_ID", b"1 OR 1=1");
+        assert!(unsafe { (*c).inputs.is_empty() }, "headers = false");
+        inspect(c, HOWDAH_SRC_GET, "id", b"1 or 1");
+        assert_eq!(sql(c, "mysqli_query", b"SELECT 1 FROM t WHERE id = 1 or 1"), HOWDAH_LOG, "min_value_bytes = 4");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn sql_honours_script_exceptions() {
+        let toml = "exceptions_log = true\n[[exceptions]]\nrule = \"sinks.sql_injection_at_query\"\nscript = \"/srv/app/adminer.php\"\nreason = \"database console\"";
+        let c = init(toml);
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "query", b"SELECT * FROM users");
+        let q = b"SELECT * FROM users";
+        assert_eq!(sql_at(c, "PDO::query", q, HOWDAH_SQL_DIALECT_MYSQL, "/srv/app/adminer.php"), HOWDAH_ALLOW);
+        let lines = sink_lines(c);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("sql_injection_at_query") && lines[0].contains("\"action\":\"excepted\""), "{lines:?}");
+        assert_eq!(sql_at(c, "PDO::query", q, HOWDAH_SQL_DIALECT_MYSQL, "/srv/app/index.php"), HOWDAH_LOG);
+        let lines = sink_lines(c);
+        assert!(lines[0].contains("post value changes the structure of the query passed to PDO::query (is the whole query)"), "{lines:?}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn sql_nothing_survives_the_request() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "id", b"1 OR 1=1");
+        assert_eq!(sql_probe(c, b"x = 1 OR 1=1"), 1);
+        unsafe { howdah_request_forget_inputs(c) };
+        assert_eq!(sql_probe(c, b"x = 1 OR 1=1"), 0);
+        inspect(c, HOWDAH_SRC_GET, "id", b"1 OR 1=1");
+        begin(c);
+        assert_eq!(sql_probe(c, b"x = 1 OR 1=1"), 0);
+        assert_eq!(sql(c, "mysqli_query", b"x = 1 OR 1=1"), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn sql_dialect_code_selects_the_reading() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "b", b"hello world");
+        let q = br"INSERT INTO t (a, b) VALUES ('it\'s', 'hello world')";
+        assert_eq!(sql_at(c, "mysqli_query", q, HOWDAH_SQL_DIALECT_MYSQL, "/x.php"), HOWDAH_ALLOW);
+        assert_eq!(sql_at(c, "PDO::exec", q, HOWDAH_SQL_DIALECT_UNKNOWN, "/x.php"), HOWDAH_ALLOW);
+        assert_eq!(sql_at(c, "PDO::exec", q, 99, "/x.php"), HOWDAH_ALLOW, "an unknown code is Unknown");
+        assert_eq!(sql_at(c, "SQLite3::exec", q, HOWDAH_SQL_DIALECT_ANSI, "/x.php"), HOWDAH_LOG);
         unsafe { howdah_free(c) };
     }
 

@@ -95,7 +95,7 @@ howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1
         <li>Symlinked directories are not scanned through; scan the target separately.</li>
         <li>The thresholds are fixed in this version and have not been calibrated against a real WordPress, Magento or PrestaShop tree. The WordPress checksum relay was tested against a stand-in for WP-CLI, not the real tool.</li>
       </ul>
-      <p>A scan is a starting list for a person, and one input among several: the web server access log, the Howdah <a href="/docs/configuration/">event log</a>, the application's own integrity tools, and a known-good backup to compare against. The full reference, including every option, the JSON format and the manifest format, is <a href={SCAN_MD}>docs/scan.md</a>.</p>
+      <p>A scan is a starting list for a person, and one input among several: the web server access log, the Howdah <a href="/docs/configuration/">event log</a>, the application's own integrity tools, and a known-good backup to compare against. Since 1.9, <code>howdah-check rules &lt;logfile&gt;</code> summarises that event log per rule: counts by action, first and last seen, and the scripts each rule fired from. The full reference, including every option, the JSON format and the manifest format, is <a href={SCAN_MD}>docs/scan.md</a>.</p>
     </div>
   </section>
 </Layout>

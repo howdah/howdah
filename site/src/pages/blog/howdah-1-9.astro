@@ -1,0 +1,80 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { REPO } from '../../lib/site';
+---
+<Layout
+  title="Howdah 1.9: judging SQL injection at the query"
+  description="Howdah 1.9 adds a log-only rule that judges SQL injection at the query the application actually sends, extends request-to-sink correlation to JSON bodies, raw bodies and headers, closes two ways past the sink guards, and adds an observe mode for Layer 3."
+  path="/blog/howdah-1-9/"
+>
+  <article class="post">
+    <div class="pagehead">
+      <div class="wrap">
+        <p class="crumbs"><a href="/">Home</a> / <a href="/blog/">Blog</a> / <span aria-current="page">Howdah 1.9</span></p>
+        <h1>Howdah 1.9: judging SQL injection at the query</h1>
+        <p class="lede"><time datetime="2026-12-06">6 December 2026</time></p>
+      </div>
+    </div>
+
+    <div class="wrap prose">
+      <p>A network firewall has to guess what a request will do from its text. Howdah runs inside PHP, so it can look at what the application actually does with that text. 1.9 uses that position in four ways: a new rule that judges SQL injection at the database call, wider coverage for the rule that connects request input to dangerous calls, two closed gaps in the sink guards, and a way to learn allowlists from real traffic. No new rule blocks by default. Two changes do affect installs that already block; they are called out below.</p>
+
+      <h2>SQL injection, judged at the query</h2>
+      <p>Until now Howdah looked for SQL injection the way a WAF does: by matching patterns in request values. That is noisy, because ordinary text can look like SQL, and it is easy to evade. The new Layer 3 rule <code>sql_injection_at_query</code> asks a different question. When the application calls the database, is a value from this request sitting in the query text byte for byte, and does it change the query's structure?</p>
+      <ul class="facts">
+        <li><strong>An event:</strong> the value ends the string literal it was put in, starts or ends a comment, or adds tokens where one value was meant. <code>WHERE id = 1 OR 1=1</code>, with <code>1 OR 1=1</code> from the request, is the plain case.</li>
+        <li><strong>Not an event:</strong> a value that stays inside its quoted literal, a number, a single word, a plain list such as <code>1,2,3</code> or <code>created_at DESC</code>, and anything passed as a bound parameter. Escaping a value correctly changes its bytes or keeps it inside the literal, so correct code is quiet.</li>
+        <li><strong>Watched calls:</strong> mysqli (functions and methods, including prepared-statement templates), <code>PDO::query</code>, <code>exec</code> and <code>prepare</code>, SQLite3, <code>mysql_query</code> on PHP 5.x and <code>pg_query</code>. Only extensions that are loaded are hooked.</li>
+        <li><strong>Log-only by default.</strong> <code>[sinks.sql_query] mode = "block"</code> refuses the call before the database sees it. The function returns <code>false</code>; PDO follows its error mode and throws a <code>PDOException</code> under <code>ERRMODE_EXCEPTION</code>.</li>
+        <li><strong>Never logged:</strong> the query, the value, parameter names and table names. The event names the input source, the function and the kind of match.</li>
+      </ul>
+      <p>It was run against SQLite on PHP 5.6, 7.4, 8.3, 8.4 and 8.6, and against a live MariaDB 10.11 server through mysqli and <code>pdo_mysql</code> on PHP 5.6, 7.4, 8.3 and 8.4. In block mode, a refused <code>UPDATE</code> changed no row. A corpus of application-shaped benign queries must write no event, and a fuzz target checks that a correctly escaped value is never one.</p>
+      <p>Its limits: it sees only values copied verbatim, so input that is decoded or stored and reused later is missed. Values under 8 bytes are not remembered, so <code>1 or 1</code> is missed. One column name where a number was meant is missed. A fixed fragment of the application's own SQL that happens to equal a request value can be logged. The <a href="/docs/configuration/">configuration page</a> has the full list.</p>
+
+      <h2>More of the request reaches the correlation rule</h2>
+      <p>1.8 introduced <code>input_reaches_sink</code>, which logs when a request value arrives verbatim at <code>system</code>, <code>eval</code> or <code>include</code>. It saw GET, POST and cookie values only, and kept the first 64 of them, so a request could pad its way past. 1.9 widens it.</p>
+      <ul class="facts">
+        <li><strong>New sources:</strong> the string values of a JSON request body, the raw body as one value, and request header values. A POST body is known before the script runs; a PUT or PATCH body from the moment the script reads it.</li>
+        <li><strong>Padding no longer guarantees a miss.</strong> The table holds 128 values with slots reserved for each source. When a request carries more, Howdah keeps a random sample chosen with a key the client cannot know. Padding one source lowers the chance a value is remembered, to about 6% at worst for GET or POST, and cannot push out another source.</li>
+        <li><strong>A new target:</strong> a request value holding a serialized object that is the whole argument of <code>unserialize()</code>.</li>
+        <li><strong>An opt-in target:</strong> with <code>outbound_url = true</code>, a request value that is the URL or host of an outbound call is logged. It is off by default because applications that fetch URLs they are given, such as webhook senders, do this on every use.</li>
+      </ul>
+      <p>Layer 2 now also scans the string values of JSON bodies. On a 4&nbsp;KB JSON request this measured about 85 microseconds; <code>[inspect] json = false</code> turns it off.</p>
+
+      <h2>Two ways past the sink guards, closed</h2>
+      <p>Both were documented limitations. Both let a call through uninspected even with the sink set to block.</p>
+      <ul class="facts">
+        <li><strong>Non-string arguments.</strong> A guarded function called with an object that has <code>__toString</code>, or with a number, was not inspected. Howdah now has PHP convert the argument once and judges the resulting string, which is the same string PHP then uses.</li>
+        <li><strong><code>proc_open</code> with an array command</strong> (PHP 7.4+) is now inspected. The allowlist is matched against the program and its arguments, and the Layer 4 expected-binaries list judges the program.</li>
+        <li><code>include</code> of a variable held by reference, which the PHP 7.0+ hook used to miss, is now inspected too.</li>
+      </ul>
+
+      <h2>If you already block</h2>
+      <ul class="facts">
+        <li>With <code>command_exec</code> in <code>block</code>, <code>proc_open</code> array commands are now subject to your allowlist. Check the log in <code>detect</code> first.</li>
+        <li>With <code>[inspect]</code> in <code>block</code>, JSON body values are now scanned and can be refused like form values.</li>
+      </ul>
+
+      <h2>From detect to block: observe mode</h2>
+      <p>A rule that only logs stops nothing, and an allowlist is hard to write from a blank page. <code>[sinks] observe = true</code> makes Layer 3 log what it would have flagged as <code>proposed</code> lines, each naming the entry that would cover it: the program for a command, the directory for an include, the class names for <code>unserialize</code>. While observe is on, the log-first sinks do not block.</p>
+      <p>Read every proposal before you use it. A proposal describes whatever ran, and on a site that is already compromised that includes the attacker's commands. Observe also writes server paths to the log, which Howdah otherwise avoids.</p>
+      <p>A new subcommand, <code>howdah-check rules &lt;logfile&gt;</code>, summarises the event log per rule: counts by action, first and last seen, how long a rule has been quiet, and the scripts it fired from. It is the evidence for deciding a rule is safe to arm.</p>
+
+      <h2>What is not verified yet</h2>
+      <ul class="facts">
+        <li>The SQL rule was not run against MySQL itself, MariaDB 11 or PostgreSQL. The PostgreSQL hooks are installed but unexercised.</li>
+        <li>The SQL rule was run with PHP's built-in server only, not under php-fpm or Apache.</li>
+        <li>Observe mode for <code>phar</code>, SSRF and the SQL rule is covered by unit tests, not by the container lab.</li>
+        <li>Request-body timing was measured with the built-in server and php-fpm, not Apache mod_php or LiteSpeed.</li>
+      </ul>
+
+      <h2>Upgrade</h2>
+      <p>Debian and Ubuntu: <code>apt-get update &amp;&amp; apt-get upgrade</code>. RHEL family: the yum equivalent. Fresh installs start at the <a href="/install/">install picker</a>, builds are on the <a href="/downloads/">downloads page</a>, and every release is signed (see <a href="/docs/verify/">verifying a release</a>). The source and this site are on <a href={REPO}>GitHub</a>.</p>
+    </div>
+  </article>
+</Layout>
+
+<style>
+  .prose { max-width: 46rem; padding-bottom: 1rem; }
+  .prose h2 { margin-top: 2rem; }
+</style>

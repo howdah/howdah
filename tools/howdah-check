@@ -7,6 +7,9 @@
 #   howdah-check ini [php]  read-only report of risky php.ini settings (see cmd_ini)
 #   howdah-check scan <docroot>   read-only report of files worth a look after a
 #                           compromise (structure only; see cmd_scan)
+#   howdah-check rules <logfile>...   per-rule summary of the JSON event log:
+#                           counts by action, first/last seen, quiet for N days,
+#                           top scripts and proposals (read-only; see cmd_rules)
 #   howdah-check quarantine ...   move files YOU name out of the docroot,
 #                           restorably; the only subcommand that changes
 #                           anything, and only with --apply (see cmd_quarantine)
@@ -39,7 +42,8 @@ NL='
 say() { printf '%s\n' "$*"; }
 
 usage() {
-  say "usage: $PROG detect | web <url> | ini [php-binary] | scan <docroot> | quarantine ..." >&2
+  say "usage: $PROG detect | web <url> | ini [php-binary] | scan <docroot> | rules <logfile>... | quarantine ..." >&2
+  say "  rules LOG   per-rule summary of the event log: counts by action, last seen, quiet for N days, top scripts: rules --help" >&2
   say "  scan DIR report files worth a look after a compromise (read-only, offline; indicators, not verdicts): scan --help" >&2
   say "  quarantine  move files you name out of the docroot, restorably; a dry run unless --apply: quarantine --help" >&2
   say "  ini      report risky php.ini settings (register_argc_argv, allow_url_include, ...); changes nothing" >&2
@@ -1594,8 +1598,275 @@ cmd_quarantine() {
   }
 }
 
+# --- rules ------------------------------------------------------------------
+# Per-rule summary of the event log (docs/log-schema.md): how often each rule
+# fired, in which action, from which scripts, and how long it has been quiet.
+# Read-only. The log is untrusted input: `uri` and `script` are whatever the
+# client or an uploaded file chose, and the file can hold anything. Values are
+# never JSON-decoded (an escape stays the characters \u001b) and every byte
+# outside printable ASCII is printed as \xNN in the text report.
+RULES_TOP=5
+RULES_CAP=2000        # distinct scripts / paths / proposals kept per rule
+
+rules_usage() {
+  cat >&2 <<EOF
+usage: $PROG rules [--since WHEN] [--rule NAME] [--top N] [--json] LOGFILE...
+  Summarise Howdah's JSON event log per rule: lines by action (log, block,
+  proposed, excepted), first and last seen, how long the rule has been quiet,
+  and the scripts, request paths and proposals seen most. Reads the files in
+  order; '-' is stdin; a .gz file is read through 'gzip -dc'. A syslog prefix
+  before the '{' is ignored. Changes nothing.
+  --since WHEN   only events since WHEN: 7d, 36h, 2026-11-30 (local midnight)
+                 or @<epoch seconds>
+  --rule NAME    only this rule (as spelled in the log: command_exec)
+  --top N        list the N most frequent scripts/paths/proposals (default $RULES_TOP)
+  --json         machine-readable output (one JSON object)
+  proposed: a 'log' line whose reason starts 'proposed: ' ([behavior] observe,
+            [sinks] observe). Counted apart from 'log'.
+  scripts:  from the optional 'script' field, written on Layer 3 lines with
+            [sinks] observe = true. Request paths are listed for Layer 1 and 2.
+  A rule with no events in these files is not listed: that means no events
+  here, not that the rule is armed. Strings are shown as they are escaped in
+  the log; other bytes outside printable ASCII are shown as \\xNN.
+  exit: 0 report written, 2 usage error or unreadable file
+EOF
+}
+
+# every named file on stdout, in order
+rules_cat() {
+  for _f do
+    case "$_f" in
+      -) cat ;;
+      *.gz) gzip -dc -- "$_f" ;;
+      *) cat -- "$_f" ;;
+    esac
+  done
+}
+
+cmd_rules() {
+  SINCE=""; HC_MMIN=""; R_JSON=0; R_RULE=""; R_TOP=$RULES_TOP
+  _left=$#
+  while [ "$_left" -gt 0 ]; do
+    _a=$1; shift; _left=$((_left - 1))
+    case "$_a" in
+      --since|--rule|--top)
+        [ "$_left" -gt 0 ] || { say "$PROG: rules: $_a needs a value" >&2; exit 2; }
+        _a="$_a=$1"; shift; _left=$((_left - 1)) ;;
+    esac
+    case "$_a" in
+      -h|--help) rules_usage; exit 0 ;;
+      --json) R_JSON=1 ;;
+      --since=*) scan_since "${_a#*=}" || { say "$PROG: rules: --since takes Nd, Nh, YYYY-MM-DD or @epoch, in the past (got '${_a#*=}')" >&2; exit 2; } ;;
+      --rule=*) R_RULE=${_a#*=}
+        case "$R_RULE" in ''|*[!a-z0-9_]*) say "$PROG: rules: --rule takes a rule name such as command_exec" >&2; exit 2 ;; esac ;;
+      --top=*) R_TOP=${_a#*=}
+        case "$R_TOP" in ''|*[!0-9]*) say "$PROG: rules: --top takes a number from 1 to 50" >&2; exit 2 ;; esac
+        { [ "${#R_TOP}" -le 2 ] && [ "$R_TOP" -ge 1 ] && [ "$R_TOP" -le 50 ]; } || { say "$PROG: rules: --top takes a number from 1 to 50" >&2; exit 2; } ;;
+      -) set -- "$@" "$_a" ;;
+      -*) say "$PROG: rules: unknown option '$_a'" >&2; rules_usage; exit 2 ;;
+      *) set -- "$@" "$_a" ;;
+    esac
+  done
+  [ "$#" -gt 0 ] || { rules_usage; exit 2; }
+  _stdin=0
+  for _f do
+    if [ "$_f" = - ]; then
+      _stdin=$((_stdin + 1))
+      [ "$_stdin" -le 1 ] || { say "$PROG: rules: '-' (stdin) can be given once" >&2; exit 2; }
+      continue
+    fi
+    { [ -f "$_f" ] && [ -r "$_f" ]; } || { say "$PROG: rules: cannot read log file (not a readable regular file)" >&2; exit 2; }
+    case "$_f" in *.gz) command -v gzip >/dev/null 2>&1 || { say "$PROG: rules: gzip is needed to read a .gz file" >&2; exit 2; } ;; esac
+  done
+  R_NOW=${HOWDAH_CHECK_NOW:-$(date +%s)}
+  case "$R_NOW" in ''|*[!0-9]*) say "$PROG: rules: HOWDAH_CHECK_NOW must be epoch seconds" >&2; exit 2 ;; esac
+
+  rules_cat "$@" | LC_ALL=C awk -v json="$R_JSON" -v since="$SINCE" -v only="$R_RULE" -v top="$R_TOP" \
+      -v now="$R_NOW" -v cap="$RULES_CAP" -v nfiles="$#" '
+    BEGIN {
+      BS = sprintf("%c", 92); QQ = sprintf("%c", 34)
+      for (i = 1; i < 256; i++) if (i < 32 || i > 126) bad[sprintf("%c", i)] = i
+      HEX = "0123456789abcdef"
+    }
+    # raw (still JSON-escaped) body of the string value of "key"; sets FOUND
+    function val(line, key,   p, rest, q, seg, n, i, out) {
+      FOUND = 0
+      p = index(line, QQ key QQ ":" QQ)
+      if (!p) return ""
+      rest = substr(line, p + length(key) + 4)
+      out = ""
+      while ((q = index(rest, QQ)) > 0) {
+        seg = substr(rest, 1, q - 1)
+        n = 0
+        for (i = length(seg); i > 0 && substr(seg, i, 1) == BS; i--) n++
+        if (n % 2 == 0) { FOUND = 1; return out seg }
+        out = out seg QQ
+        rest = substr(rest, q + 1)
+      }
+      return ""
+    }
+    # every backslash starts a JSON escape
+    function okesc(s,   p, c) {
+      while ((p = index(s, BS)) > 0) {
+        c = substr(s, p + 1, 1)
+        if (c != "" && index(QQ BS "/bfnrt", c)) s = substr(s, p + 2)
+        else if (c == "u" && substr(s, p + 2, 4) ~ /^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$/) s = substr(s, p + 6)
+        else return 0
+      }
+      return 1
+    }
+    # text report: bytes outside printable ASCII as \xNN
+    function san(s,   i, n, c, out) {
+      if (s !~ /[^ -~]/) return s
+      n = length(s); out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c in bad) out = out BS "x" substr(HEX, int(bad[c] / 16) + 1, 1) substr(HEX, bad[c] % 16 + 1, 1)
+        else out = out c
+      }
+      return out
+    }
+    # JSON report: the escaped body is kept; a raw control byte becomes \u00XX
+    function sanj(s,   i, n, c, out) {
+      if (s !~ /[^ -~]/) return s
+      n = length(s); out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if ((c in bad) && bad[c] < 128) out = out BS "u00" substr(HEX, int(bad[c] / 16) + 1, 1) substr(HEX, bad[c] % 16 + 1, 1)
+        else out = out c
+      }
+      return out
+    }
+    function iso(t,   d, s, z, era, doe, yoe, y, doy, mp, m, dd) {
+      d = int(t / 86400); s = t - d * 86400
+      z = d + 719468; era = int(z / 146097)
+      doe = z - era * 146097
+      yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+      y = yoe + era * 400
+      doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+      mp = int((5 * doy + 2) / 153)
+      dd = doy - int((153 * mp + 2) / 5) + 1
+      m = mp + (mp < 10 ? 3 : -9)
+      if (m <= 2) y++
+      return sprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, dd, int(s / 3600), int((s % 3600) / 60), s % 60)
+    }
+    # count value v of kind k ("s" script, "u" path, "p" proposal) for rule r
+    function bump(k, r, v,   key) {
+      key = k SUBSEP r SUBSEP v
+      if (!(key in cnt)) {
+        if (nitem[k, r] >= cap) { other[k, r]++; return }
+        item[k, r, ++nitem[k, r]] = v
+      }
+      cnt[key]++
+    }
+    {
+      p = index($0, "{" QQ)
+      if (!p) { if ($0 != "") skipped++; next }
+      line = substr($0, p)
+      if (line !~ /}[ \t\r]*$/) { skipped++; next }   # a torn or truncated line
+      rule = val(line, "rule"); okr = FOUND
+      act = val(line, "action"); oka = FOUND
+      ts = val(line, "ts"); okt = FOUND
+      if (!okr || !oka || !okt || rule !~ /^[a-z0-9_]+$/ || length(rule) > 64 || ts !~ /^[0-9]+$/ || length(ts) < 4 || length(ts) > 16 || (act != "log" && act != "block" && act != "excepted")) { skipped++; next }
+      reason = val(line, "reason"); uri = val(line, "uri"); script = val(line, "script"); hass = FOUND
+      if (!okesc(reason) || !okesc(uri) || !okesc(script)) { skipped++; next }
+      sec = substr(ts, 1, length(ts) - 3) + 0
+      if (since != "" && sec < since + 0) { older++; next }
+      if (only != "" && rule != only) next
+      events++
+      if (!(rule in seen)) {
+        seen[rule] = 1; rules[++nr] = rule; first[rule] = sec; last[rule] = sec
+        p = index(line, QQ "layer" QQ ":")
+        layer[rule] = (p ? substr(line, p + 8, 1) : "")
+        if (layer[rule] !~ /^[1-9]$/) layer[rule] = ""
+      }
+      if (sec < first[rule]) first[rule] = sec
+      if (sec > last[rule]) last[rule] = sec
+      if (events == 1 || sec < tmin) tmin = sec
+      if (events == 1 || sec > tmax) tmax = sec
+      kind = act
+      if (act == "log" && substr(reason, 1, 10) == "proposed: ") { kind = "proposed"; bump("p", rule, substr(reason, 11)) }
+      n[rule, kind]++
+      if (hass && script != "") bump("s", rule, script)
+      if ((layer[rule] == "1" || layer[rule] == "2") && uri != "") bump("u", rule, uri)
+    }
+    # the top entries of kind k for rule r -> TV[1..TN], TC[1..TN]
+    function pick(k, r,   i, j, best, bi) {
+      TN = 0
+      for (j = 1; j <= top; j++) {
+        best = 0; bi = 0
+        for (i = 1; i <= nitem[k, r]; i++)
+          if (!((k, r, i) in used) && cnt[k, r, item[k, r, i]] > best) { best = cnt[k, r, item[k, r, i]]; bi = i }
+        if (!bi) break
+        used[k, r, bi] = 1
+        TV[++TN] = item[k, r, bi]; TC[TN] = best
+      }
+    }
+    function text_list(k, r, title,   i) {
+      if (!nitem[k, r]) return
+      pick(k, r)
+      print "  " title ":"
+      for (i = 1; i <= TN; i++) printf "    %6d  %s\n", TC[i], san(TV[i])
+      if (nitem[k, r] > TN || other[k, r]) printf "            (%d more distinct%s)\n", nitem[k, r] - TN, (other[k, r] ? ", and " other[k, r] " line(s) past the " cap "-entry cap" : "")
+    }
+    function json_list(k, r, name,   i) {
+      pick(k, r)
+      printf ",\"%s\":[", name
+      for (i = 1; i <= TN; i++) printf "%s{\"value\":\"%s\",\"count\":%d}", (i > 1 ? "," : ""), sanj(TV[i]), TC[i]
+      printf "],\"%s_distinct\":%d", name, nitem[k, r] + 0
+    }
+    END {
+      # order: layer, then name
+      for (i = 1; i <= nr; i++) {
+        for (j = i + 1; j <= nr; j++) {
+          a = (layer[rules[i]] == "" ? "9" : layer[rules[i]]) rules[i]
+          b = (layer[rules[j]] == "" ? "9" : layer[rules[j]]) rules[j]
+          if (b < a) { t = rules[i]; rules[i] = rules[j]; rules[j] = t }
+        }
+      }
+      if (json) {
+        printf "{\"howdah_check_rules\":1,\n\"files\":%d,\n\"events\":%d,\n\"skipped_lines\":%d,\n\"before_since\":%d,\n\"since\":%s,\n\"now\":%d,\n\"first_event\":%s,\n\"last_event\":%s,\n\"rules\":[", nfiles, events, skipped, older, (since == "" ? "null" : since + 0), now, (events ? tmin : "null"), (events ? tmax : "null")
+        for (i = 1; i <= nr; i++) {
+          r = rules[i]
+          q = now - last[r]; if (q < 0) q = 0
+          printf "%s\n{\"rule\":\"%s\",\"layer\":%s,\"log\":%d,\"block\":%d,\"proposed\":%d,\"excepted\":%d,\"first_seen\":%d,\"last_seen\":%d,\"first_seen_iso\":\"%s\",\"last_seen_iso\":\"%s\",\"quiet_seconds\":%d,\"quiet_days\":%d", (i > 1 ? "," : ""), r, (layer[r] == "" ? "null" : layer[r]), n[r, "log"], n[r, "block"], n[r, "proposed"], n[r, "excepted"], first[r], last[r], iso(first[r]), iso(last[r]), q, int(q / 86400)
+          json_list("s", r, "scripts"); json_list("u", r, "paths"); json_list("p", r, "proposals")
+          printf "}"
+        }
+        printf "\n]}\n"
+        exit 0
+      }
+      printf "howdah-check rules (read-only): %d file(s), %d event(s)", nfiles, events
+      if (events) printf ", %s to %s", iso(tmin), iso(tmax)
+      print ""
+      print "since: " (since == "" ? "(all)" : iso(since + 0)) (older ? " (" older " older event(s) left out)" : "") "  now: " iso(now)
+      if (only != "") print "rule: " only
+      if (skipped) print "skipped: " skipped " line(s) that are not Howdah events"
+      for (i = 1; i <= nr; i++) {
+        r = rules[i]
+        print ""
+        print r " (layer " (layer[r] == "" ? "?" : layer[r]) ")"
+        printf "  log: %d  block: %d  proposed: %d  excepted: %d\n", n[r, "log"], n[r, "block"], n[r, "proposed"], n[r, "excepted"]
+        print "  first seen: " iso(first[r]) "  last seen: " iso(last[r])
+        q = now - last[r]; if (q < 0) q = 0
+        d = int(q / 86400)
+        printf "  quiet for %d day%s", d, (d == 1 ? "" : "s")
+        if (d == 0) printf " (last event %s ago)", (q >= 3600 ? int(q / 3600) "h" : int(q / 60) "m")
+        print ""
+        text_list("s", r, "top scripts")
+        text_list("u", r, "top request paths")
+        text_list("p", r, "top proposals")
+      }
+      print ""
+      if (!events) print "no events" (since == "" ? "" : " since then") " in these files"
+      print "note: a rule with no events in these files is not listed. That means no events here, not that the rule is armed."
+      print "note: scripts come from the optional script field (Layer 3 lines, [sinks] observe = true); strings are shown as escaped in the log."
+    }'
+}
+
 case "${1:-}" in
   ini) shift; cmd_ini "${1:-}"; exit $? ;;
+  rules) shift; cmd_rules "$@"; exit $? ;;
   detect) cmd_detect ;;
   web) shift; cmd_web "${1:-}"; exit $? ;;
   scan) shift; cmd_scan "$@"; exit $? ;;

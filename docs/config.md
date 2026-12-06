@@ -1287,8 +1287,9 @@ report builder or any console whose job is to run the SQL it is sent.
   `query()` is covered when it calls `parent::query()`. A subclass loaded by
   `opcache.preload` took its copy of the inherited method before the hooks
   were installed and is **not** covered.
-- **Not exercised against a live server:** the mysqli, mysql and pgsql hooks.
-  See [coverage](coverage.md).
+- **Not exercised against a live server:** the pgsql hooks and `pdo_pgsql`.
+  mysqli, `mysql_query` and `pdo_mysql` were run against MariaDB 10.11, not
+  against MySQL itself. See [coverage](coverage.md).
 
 ### Legacy-era sinks
 

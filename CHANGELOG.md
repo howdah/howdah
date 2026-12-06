@@ -7,6 +7,42 @@ All notable changes to Howdah are documented here. The format follows
 
 ### Added
 
+- Observe-and-propose for Layer 3: `[sinks] observe = true` (default
+  `false`). A sink in `detect` says a call was not on the list; it does not
+  say what to put on the list. With observe on, the log-first sinks
+  (`command_exec`, the `include` allowlist, `eval`, `unserialize`, `phar`,
+  `ssrf`, the legacy sinks, `input_reaches_sink`, `sql_injection_at_query`)
+  never block, and each of their lines is `action: "log"` with a `reason` of
+  the form `proposed: <the usual reason>; <what would cover it>`: the
+  `[sinks.command_exec] allow` entry for the program the command starts with
+  (never an argument), the `[sinks.include]` / `[sinks.phar]` `allow_paths`
+  directory (never the file name), the `[sinks.unserialize] allow_classes`
+  names, the `[sinks.ssrf] allow_hosts` host, or for a rule without a list
+  the `[[exceptions]]` entry scoped to the script. A program or directory
+  that is not a plain name is withheld. The `include` allowlist is observed
+  even while `allow_paths` is empty, one proposal per directory per worker
+  (a fixed table of 256). The guards that block by default (`xxe`,
+  `soap_request`, the include/open firewall, `phar.signature`,
+  `scheme_case`) are not affected and keep blocking; a sink that is `off`
+  stays off. Observe never edits the config. Same word and same `proposed: `
+  prefix as `[behavior] observe`. Layer 2 gets no observe key: its detect
+  lines already hold what a Layer 2 exception needs
+  (`docs/config.md`, "From detect to block").
+- An optional `script` field on Layer 3 event lines, written only with
+  `[sinks] observe = true`: the executing script as PHP reports it, which is
+  the string an `[[exceptions]]` `script` facet is matched against. Additive;
+  `schema` stays `2`.
+- `howdah-check rules <logfile>...`: a per-rule summary of the event log.
+  Counts by action (`log`, `block`, `proposed`, `excepted`), first and last
+  seen, `quiet for N days`, and the most frequent scripts, request paths and
+  proposals; `--since`, `--rule`, `--top`, `--json`; reads rotated and
+  `.gz` files and syslog-framed lines. POSIX `sh` and `awk`, no `jq`.
+  Values are never decoded and bytes outside printable ASCII are printed as
+  `\xNN`, so a hostile path in the log cannot reach the terminal. No change
+  to the extension was needed for the counts; nothing is counted in the
+  worker.
+- `php --ri howdah` shows a `Layer 3 observe` row while observe is on.
+
 - SQL injection judged at the final query: a new rule,
   `sql_injection_at_query` (Layer 3, catalog 52 to 53). Layer 2 guesses from
   the shape of a request value; this rule looks at the query the application

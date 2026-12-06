@@ -299,6 +299,22 @@ That `$_SERVER` build is the one cost of arming Layer 2 on an application that
 never reads it; log-only mode does not pay it. Details and
 what stays post-hoc: "Enforcement timing" below.
 
+### From detect to block
+
+`[inspect]` has no `observe` key (`[inspect] observe = true` is rejected as an
+unknown key). Layer 2 runs before any script does, so there is no script to
+propose an exception for, and a detect line already holds everything a Layer 2
+exception can use: the rule, the variable name (in `reason`) and the request
+path (`uri`). The path to `block` is:
+
+1. Leave the classes in `detect`.
+2. `howdah-check rules /var/log/howdah/events.log*` shows, per rule, how
+   often it fired, when it last did, and the request paths it fired on most.
+3. For each legitimate case write an `[[exceptions]]` entry scoped by `param`
+   or `uri_prefix` ([exceptions.md](exceptions.md)).
+4. When a class has been quiet for long enough, arm it under
+   `[inspect.rule_modes]`.
+
 ### `cgi_arg_injection` — php-cgi argument injection (blocks by default)
 
 When PHP runs as php-cgi behind a CGI front end (Apache `mod_cgi`, IIS), a
@@ -397,7 +413,9 @@ except `tls` (detect-only in this release) can block when explicitly armed.
 
 **The sink argument is never logged.** An event records only the sink and the
 function name (plus the class name for `unserialize`) — never the command line
-or the serialized payload.
+or the serialized payload. With `observe = true` (off by default, below) a
+line also names what an allowlist entry would have to name: the program a
+command starts with, or the directory of an include target. Never the rest.
 
 Like `[inspect]`, `[sinks]` lives in the TOML file named by the `howdah.config`
 php.ini setting. It adds **no new php.ini directives**.
@@ -406,6 +424,8 @@ php.ini setting. It adds **no new php.ini directives**.
 [sinks]
 enabled = true            # master on/off for Layer 3
 mode = "detect"           # detect = log only (default); block; off. INDEPENDENT of the global howdah.mode.
+observe = false           # true -> the log-first sinks never block and write `proposed: ` lines that
+                          # name the allow entry or exception that would cover each call. See below.
 # hook = "auto"           # include/eval mechanism on PHP 7.0+: "auto" (default: "compile" when
                           # only eval needs it, "opcode" when include has allow_paths or
                           # [behavior] deny_exec_dirs is set), "opcode" (full coverage, OPcache JIT
@@ -452,6 +472,109 @@ allow_hosts = []          # hostname | IP | CIDR; no wildcards
 # scheme   = "block"      # only http/https may leave (curl gopher/dict/file/ldap/... refused)
 # redirect = "block"      # a curl 3xx to an internal target is not followed
 ```
+
+### Observe mode: from detect to block
+
+A sink in `detect` tells you a call was not on the list. It does not tell you
+what to put on the list. `observe = true` does, the way `[behavior] observe`
+does for Layer 4:
+
+- **The log-first sinks never block**, whatever their mode says:
+  `command_exec`, the `include` allowlist, `eval`, `unserialize`, `phar`,
+  `ssrf` (with `rebind`, `scheme`, `redirect`), `mail`, `preg_eval`,
+  `create_function`, `assert`, `callback`, `tls`, `input_reaches_sink` and
+  `sql_injection_at_query`.
+- **Each of their lines is a proposal.** `action` is `"log"` and `reason` is
+  `proposed: <the usual reason>; <what would cover it>`.
+- **Every Layer 3 `log` and `block` line gains a `script` field**: the PHP
+  file that made the call, spelled exactly as a `script` exception must spell
+  it.
+- **The `include` allowlist is checked even while `allow_paths` is empty**, so
+  you can build the list from nothing. Each directory is proposed once per PHP
+  worker.
+
+It does not touch the guards that block by default: `xxe`, `soap_request`,
+the include/open firewall (`wrapper`, `poison`), `phar.signature` and
+`scheme_case` keep their own modes and keep blocking. (This differs from
+Layer 4, whose observe also relaxes its file guards.) A sink that is `off`
+stays off: to observe `unserialize`, `phar` or `ssrf`, set its `mode` to
+`"detect"` as well.
+
+What a proposal names, and what it never does:
+
+| Rule | Proposes | Never in the line |
+|---|---|---|
+| `command_exec` | `[sinks.command_exec] allow = ['/usr/bin/convert *']`: the program the command starts with (for `proc_open`'s array form, `argv[0]`) | the arguments, or anything after the first space |
+| `include` | `[sinks.include] allow_paths = ['/var/www/html/lib']`: the directory of the file | the file name |
+| `phar` | `[sinks.phar] allow_paths = ['/var/www/vendor']`: the directory that holds the archive | the archive name, the path inside it |
+| `unserialize` | `[sinks.unserialize] allow_classes = ['App\Cart', 'Item']`: the class names not on the list, at most 8 | properties, values, the payload |
+| `ssrf` | `[sinks.ssrf] allow_hosts = ['internal.example']`: the host (already in the detect line) | path, query, credentials |
+| the others | `[[exceptions]] rule = 'sinks.eval' with script = this line's script` | the argument |
+
+A program or directory is shown only when it is a plain name: a program is at
+most 128 bytes of letters, digits and `_ . + / -`; a directory is at most 255
+printable ASCII bytes with no quote or backslash. `DB_PASSWORD=x backup.sh`
+starts with an environment assignment, not a program, so nothing of it is
+shown. When a list entry cannot be shown, or cannot cover the call (a relative
+include, a stream wrapper), the line proposes the script-scoped exception
+instead. `mail_injection` lines are marked `proposed: ` and propose nothing:
+that rule has no list and does not consult `[[exceptions]]`.
+
+A line from the lab (`lab/integration/observe.sh`, PHP 8.3, built-in server):
+`exec('/bin/echo ...')` with `[sinks] mode = "block"` and `observe = true`.
+The call ran.
+
+```json
+{"action":"log","client_ip":"","layer":3,"method":"GET","reason":"proposed: non-allowlisted command via exec; [sinks.command_exec] allow = ['/bin/echo *'] would cover it","request_id":"1a0c4f2b7d9e3c5a1","rule":"command_exec","schema":2,"script":"/tmp/howdah-obs/app/index.php","ts":"1796522122480","uri":"/index.php","version":"1.8.0"}
+```
+
+**The path to `block`.**
+
+1. Set `observe = true` and leave it on for as long as it takes the
+   application to do everything it does (a release cycle, a month end, the
+   cron jobs).
+2. Read what was proposed: `howdah-check rules /var/log/howdah/events.log*`
+   lists, per rule, the proposals and the scripts with counts
+   ([log-schema.md](log-schema.md#summarising-the-log-howdah-check-rules)).
+3. Review each proposal and write the entries you accept. Prefer an exact
+   command to `program *`: the pattern allows anything after the program,
+   `; another-command` included.
+4. When a rule's proposals have stopped (`quiet for N days`), set
+   `observe = false` and set that sink's `mode` to `"block"`.
+
+**Read before you paste.**
+
+- A proposal is evidence of what ran, not a recommendation. If the site is
+  already compromised, the attacker's commands and include paths are proposed
+  like everyone else's. Under local file inclusion the proposed directory is
+  the attacker's (`/etc`, `/proc/self`).
+- Observe is a phase, not a setting to leave on. While it is on, a log-first
+  sink you had already armed does not block. `php --ri howdah` shows a
+  `Layer 3 observe` row while it is on.
+- The `script` field and the proposed program or directory are paths on your
+  server. If those are sensitive in your logs, keep observe off.
+- Observing `include` selects the same hook an `allow_paths` list does
+  (`hook = "auto"` picks `opcode`, which turns the OPcache JIT off), so that
+  what you observe is what arming will see.
+- The include proposals are deduplicated per worker in a fixed table of 256
+  directories. Past that, one line says the table is full and no further
+  directories are proposed by that worker.
+- With `observe = false` nothing here applies: no line, field, verdict or
+  per-call cost changes.
+
+Layer 2 has no observe key: see "From detect to block" under `[inspect]`.
+
+Verification: `lab/integration/observe.sh` passed on PHP 5.4, 5.6, 7.4, 8.3, 8.4
+and 8.6 (the built-in server): observe off leaves the detect line as it was;
+observe on with every log-first sink set to `block` blocks nothing and
+proposes the program, the include directories (once each), the class names
+and the script-scoped exceptions, with no argument, file name or request
+value in the log; the include wrapper firewall still blocks; a script whose
+name contains `"action":"block"` cannot produce a line a log consumer bans
+on; the proposals pasted into the config let the same requests run under
+`block` while a command that was never proposed is refused. The `xxe`,
+`phar`, `ssrf`, `mail` and `sql_injection_at_query` cases are covered by unit
+tests in the core, not by the lab.
 
 ### `command_exec`
 

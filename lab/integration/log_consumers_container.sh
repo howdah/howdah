@@ -17,7 +17,10 @@
 #   198.51.100.10  5 SQLi-shaped values      -> action "log" (Layer 2 detect)
 #   198.51.100.11  4 SQLi-shaped values      -> action "excepted"
 #   198.51.100.12  4 hits on a script that runs a program -> action "log",
-#                  including observe's "proposed: " lines
+#                  including observe's "proposed: " lines, from Layer 4
+#                  ([behavior] observe) and from Layer 3 ([sinks] observe, with
+#                  command_exec ARMED: under observe it must not block, and its
+#                  line carries the optional "script" field)
 #   198.51.100.13  4 refused, via 8080       -> client_ip 127.0.0.1
 #   198.51.100.14  4 refused, from 127.0.0.2 -> client_ip 127.0.0.2
 #   198.51.100.15  4 refused (command_injection armed) whose POST variable
@@ -55,8 +58,9 @@ echo "OK sink\n";
 PHP
 php -r 'for($i=0;$i<60;$i++){echo($i?"&":"")."v$i=$i";}' > "$WORK/iv.body"
 # Layer 1 max_input_vars armed through the global mode; Layer 2 detects,
-# except command_injection, armed alone; Layer 3 at its log-only default;
-# observe proposes; one exception, logged.
+# except command_injection, armed alone; Layer 3 armed (block) but observed,
+# so it proposes and never blocks; Layer 4 observe proposes; one exception,
+# logged.
 cat > "$WORK/howdah.toml" <<'TOML'
 mode = "block"
 exceptions_log = true
@@ -66,6 +70,10 @@ max_input_vars = 50
 
 [inspect.rule_modes]
 command_injection = "block"
+
+[sinks]
+mode = "block"
+observe = true
 
 [behavior]
 observe = true
@@ -144,6 +152,9 @@ check excepted_lines "$(n '"action":"excepted","client_ip":"198\.51\.100\.11".*"
 _prop=$(n '"action":"log","client_ip":"198\.51\.100\.12".*"reason":"proposed: ')
 if [ "$_prop" -ge 4 ]; then record $S proposed_lines_are_log PASS "observe: $_prop proposed lines for 198.51.100.12, all action log"
 else record $S proposed_lines_are_log FAIL "observe: $_prop proposed lines for 198.51.100.12 (want >= 4)"; fi
+_l3=$(n '"action":"log","client_ip":"198\.51\.100\.12".*"layer":3.*"reason":"proposed: non-allowlisted command via system; .*"rule":"command_exec".*"script":"[^"]*/sink\.php"')
+check l3_observe_proposes_and_never_blocks "$_l3" 4 \
+  "[sinks] observe with command_exec armed: 4 Layer 3 proposed lines for 198.51.100.12, action log, script field present"
 check forged_name_escaped "$(n '"action":"block","client_ip":"198\.51\.100\.15".*a\\"client_ip\\":\\"192\.0\.2\.66\\"')" 4 \
   "4 block lines for 198.51.100.15 whose reason carries the forged name, quotes escaped"
 check no_other_blocks "$(n '"action":"block"')" 16 "16 block lines in all, none for .10/.11/.12"

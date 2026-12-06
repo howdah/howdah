@@ -51,6 +51,8 @@ cp /tmp/t/release/libhowdah_ext.so "$WORK/howdah.so"
 printf '<?php echo "LIB_A_RAN\\n";' > "$WORK/app/lib/helper_OBSFILE_A.php"
 printf '<?php echo "LIB_B_RAN\\n";' > "$WORK/app/lib/helper_OBSFILE_B.php"
 printf '<?php echo "TPL_RAN\\n";' > "$WORK/app/tpl/page_OBSFILE_C.php"
+# rot13 of: <?php echo "FILTER_INCLUDE_RAN";  (only runs if the filter include does)
+printf '<?cuc rpub "SVYGRE_VAPYHQR_ENA";' > "$WORK/app/tpl/rot13.txt"
 
 cat > "$WORK/app/index.php" <<'PHP'
 <?php
@@ -74,8 +76,8 @@ switch ($t) {
         echo is_array($v) && $v[0] instanceof ObsCart ? "UNSER_RAN" : "UNSER_REFUSED";
         break;
     case 'wrap':
-        $r = @include 'php://filter/read=string.toupper/resource=' . __DIR__ . '/lib/helper_OBSFILE_A.php';
-        echo $r === false ? "WRAP_REFUSED" : "WRAP_RAN";
+        @include 'php://filter/read=string.rot13/resource=' . __DIR__ . '/tpl/rot13.txt';
+        echo "WRAP_DONE";
         break;
     case 'corr':    system($_POST['c']); break;
     case 'other':   $r = @exec('/bin/true'); echo "OTHER_DONE"; break;
@@ -199,7 +201,8 @@ if grep -q 'OBS_CORR_MARKER' "$LOG"; then fail "B7: the request value was logged
 no_blocks B7
 echo "  ok   - B7 input_reaches_sink (mode block): ran; exception proposed; value not logged"
 
-req "$U?t=wrap"; ran B8 WRAP_REFUSED
+req "$U?t=wrap"; ran B8 WRAP_DONE
+if grep -q FILTER_INCLUDE_RAN "$WORK/r.txt"; then fail "B8: the php://filter include ran under observe"; fi
 rule_has include_wrapper '"action":"block"' || fail "B8: the include wrapper firewall did not block under observe"
 if grep '"rule":"include_wrapper"' "$LOG" | grep -q proposed; then fail "B8: the firewall line is a proposal"; fi
 rule_has include_wrapper "$SCRIPT" || fail "B8: no script field on the block line"

@@ -103,6 +103,21 @@ test('escapes_quotes_and_backslashes_in_strings', () => {
   assert.deepEqual(v.config.sinks.command_exec.allow, ['echo "hi"', 'C:\\tools\\*', 'tab\there']);
 });
 
+test('[sinks] observe round-trips through the form and is not written at its default', () => {
+  assert.ok(!/observe/.test(E.emitToml(fresh(), {})), 'observe = false is the default and is not emitted');
+  const s = fresh();
+  s['sinks.observe'] = true;
+  const toml = E.emitToml(s, {});
+  assert.match(toml, /^observe = true$/m);
+  const v = validate(toml);
+  assert.equal(v.ok, true, v.error);
+  assert.equal(v.config.sinks.observe, true);
+  const back = E.loadFromCanonical(v.config, catalog);
+  assert.equal(back.state['sinks.observe'], true);
+  // Layer 2 has no observe key: the core rejects it.
+  assert.equal(validate('[inspect]\nobserve = true').ok, false);
+});
+
 test('inherit rule modes are not written', () => {
   const s = fresh();
   s['rules.max_parts'] = 'detect';

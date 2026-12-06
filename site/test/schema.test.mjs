@@ -40,6 +40,9 @@ test('every schema default equals the core default', () => {
   }
   assert.equal(state['sinks.enabled'], core.sinks.enabled);
   assert.equal(state['sinks.mode'], core.sinks.mode);
+  // Layer 3 observe-and-propose is opt-in.
+  assert.equal(state['sinks.observe'], core.sinks.observe);
+  assert.equal(state['sinks.observe'], false);
   assert.equal(state['sinks.unserialize.mode'], core.sinks.unserialize.mode);
   assert.equal(state['sinks.unserialize.mode'], 'off');
   assert.deepEqual(state['sinks.command_exec.allow'], []);

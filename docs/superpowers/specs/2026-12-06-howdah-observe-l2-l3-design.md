@@ -69,9 +69,12 @@ With `observe = true`:
 3. **The `include` allowlist check runs with an empty `allow_paths`**, so
    there is something to build the list from (like Layer 4's facets). Those
    lines exist only because of observe, so they are deduplicated (§3.5).
-4. **Every Layer 3 line gains an optional `script` field**: the executing
-   script as PHP reports it, which is the string a `script` exception facet
-   is matched against (§3.4).
+4. **Every Layer 3 `log` and `block` line gains an optional `script`
+   field**: the executing script as PHP reports it, which is the string a
+   `script` exception facet is matched against (§3.4). `excepted` lines are
+   written by the exception path and do not carry it (as built), nor do
+   `mail_injection` and `soap_request` lines, whose checks run without the
+   script.
 
 It does **not** touch the five guards that block by default: `xxe`,
 `soap_request`, the include/open firewall (`include_wrapper`, `file_open`),
@@ -124,7 +127,8 @@ operators paste these.
 - Never: any byte after the token. Not the arguments, not their count.
 - Withheld when the token fails the filter, or is followed by a tab or
   newline (no simple pattern covers it): the line then proposes a
-  script-scoped exception instead.
+  script-scoped exception instead. The same when the only thing Howdah holds
+  is a truncated single-element argv: no entry would cover the full value.
 - Why this is acceptable: it is Layer 4's `unexpected_binary` proposal with
   the directory kept. Layer 4 matches by basename so the basename is enough
   there; Layer 3 patterns are anchored on the whole command, so `convert *`
@@ -287,7 +291,9 @@ howdah-check rules [--since WHEN] [--rule NAME] [--top N] [--json] LOGFILE...
 
 - Reads schema-2 (and schema-1) event lines from each file in order; `-` is
   stdin; a `.gz` file is read through `gzip -dc`. A syslog prefix before the
-  `{` is skipped. Lines that are not Howdah events are counted and skipped.
+  `{` is skipped. Lines that are not Howdah events are counted and skipped,
+  and so is a line that does not end in `}` (a torn write, or the last line
+  of a file still being written).
 - Per rule: counts by `log`, `block`, `proposed` (a `log` line whose reason
   starts `proposed: `) and `excepted`; first and last seen; `quiet for N
   days`; the top N scripts (from `script`); for Layer 1 and 2 rules the top N
@@ -323,7 +329,10 @@ counted under `(other)`.
 - fail2ban and CrowdSec ban on `"action":"block"` only. A proposal is
   `"action":"log"`. The new strings in a line (`reason`, `script`) are JSON
   strings, so a path named `"action":"block"` is written `\"action\":\"block\"`
-  and cannot match. Tested in the core and in the consumers lab.
+  and cannot match. Tested in the core (`log.rs`) and end to end by
+  `lab/integration/observe.sh` (a script file with that name); the consumers
+  lab (`lab/integration/log_consumers.sh`) runs an armed `command_exec` under
+  observe and checks that fail2ban and CrowdSec ban nobody for it.
 - No new `RuleId`. The catalog count does not change.
 - One new C-ABI export, `howdah_sinks_observe`, used by the Rust glue only.
   No C shim changes.

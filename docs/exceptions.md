@@ -64,8 +64,14 @@ applies:
 
 Matching is byte-wise and case-sensitive; Howdah normalizes nothing.
 
-The event line does not carry the script path (the log keeps to its eight
-fields plus the schema fields). To find it:
+By default the event line does not carry the script path (the log keeps to
+its eight fields plus the schema fields). For Layer 3 the direct way is
+`[sinks] observe = true`: every Layer 3 line then has a `script` field with
+exactly the string to put in the entry, and each log-first rule's line says
+which entry would cover it
+([config.md](config.md#observe-mode-from-detect-to-block)).
+`howdah-check rules` lists those scripts per rule with counts. Without
+observe:
 
 - turn `exceptions_log = true` on while you tune; the `excepted` lines tell
   you which entry matched, so you can narrow or widen it;

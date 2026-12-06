@@ -79,8 +79,8 @@ sudo fail2ban-regex /var/log/howdah/events.log /etc/fail2ban/filter.d/howdah.con
 
 The jail bans an address for an hour after 3 refused requests within 10
 minutes, with your default `banaction`. Only `"action":"block"` lines count.
-Detect-mode lines (`log`), observe's `proposed: ` lines and `excepted` lines
-never do. A detect-mode rule is not tuned to be a ban signal: tune it, then arm
+Detect-mode lines (`log`), observe's `proposed: ` lines (Layer 3 and Layer 4)
+and `excepted` lines never do. A detect-mode rule is not tuned to be a ban signal: tune it, then arm
 it in Howdah. Lines with an empty `client_ip` (the command line) never match.
 The filter reads keys in any order. A request cannot plant a match inside a
 value, because Howdah writes a quote inside a value as `\"`. The lab sends a

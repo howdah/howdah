@@ -204,6 +204,33 @@ fn script_identity_fields_validate() {
     }
 }
 
+/// A Layer 3 line with the observe-mode `script` field validates; the schema
+/// rejects one that is not a non-empty string of at most 1024 characters.
+#[test]
+fn script_path_field_validates() {
+    let s = schema();
+    let rec = EventRecord {
+        ts: "1761318132123".into(),
+        request_id: new_request_id(),
+        rule: howdah_core::RuleId::CommandExec,
+        action: Action::Log,
+        client_ip: "203.0.113.7".into(),
+        method: "GET".into(),
+        uri: "/cron.php".into(),
+        reason: "proposed: non-allowlisted command via exec; [sinks.command_exec] allow = ['convert *'] would cover it".into(),
+    };
+    let good: Value =
+        serde_json::from_str(&howdah_core::log::log_line_with(&rec, None, Some("/var/www/html/cron.php"))).unwrap();
+    validate(&s, &good, "$").unwrap_or_else(|e| panic!("{e}\n{good}"));
+    assert_eq!(good["script"], "/var/www/html/cron.php");
+    for (name, bad) in [("number", Value::from(1)), ("empty", Value::from("")), ("too long", Value::from("a".repeat(1025)))] {
+        let mut v = good.clone();
+        v["script"] = bad;
+        assert!(validate(&s, &v, "$").is_err(), "{name} was accepted");
+    }
+    assert_eq!(s["properties"]["script"]["maxLength"], howdah_core::log::MAX_SCRIPT_FIELD);
+}
+
 #[test]
 fn layer_enum_is_exactly_the_layers_rules_use() {
     let s = schema();

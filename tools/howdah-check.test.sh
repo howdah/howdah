@@ -797,5 +797,142 @@ hc scan "$W" --profile none --json 2>/dev/null | grep -q 'could not be read'; [ 
 hc quarantine --to "$S/openq" --restore q0-1 --apply >/dev/null 2>&1; eq "restore refuses a world-writable --to" "$?" 2
 hc quarantine --to "$S/openq" --list >/dev/null 2>&1; eq "list refuses a world-writable --to" "$?" 2
 
+
+# --- rules ---------------------------------------------------------------------
+# The fixture log is harmless text: event lines of the documented shape with
+# made-up paths. Times are fixed epochs; HOWDAH_CHECK_NOW pins "now".
+R=$T/rules
+mkdir -p "$R"
+ESC=$(printf '\033')
+ev() { # ts-seconds layer rule action reason uri [script]
+  if [ -n "${7:-}" ]; then _s=",\"script\":\"$7\""; else _s=""; fi
+  printf '{"action":"%s","client_ip":"203.0.113.7","layer":%s,"method":"GET","reason":"%s","request_id":"1a2b","rule":"%s","schema":2%s,"ts":"%s000","uri":"%s","version":"1.8.0"}\n' "$4" "$2" "$5" "$3" "$_s" "$1" "$6"
+}
+NOW=1796500000                      # 2026-12-05T19:46:40Z
+D1=1796000000                       # 2026-11-30T00:53:20Z
+D2=1796400000                       # 2026-12-04T16:00:00Z
+PROP="non-allowlisted command via exec; [sinks.command_exec] allow = ['/usr/bin/convert *'] would cover it"
+{
+  ev $D1 3 command_exec log 'non-allowlisted command via exec' /cron.php /var/www/html/cron.php
+  ev $((D1 + 10)) 3 command_exec log 'non-allowlisted command via exec' /cron.php /var/www/html/cron.php
+  ev $((D1 + 20)) 3 command_exec log 'non-allowlisted command via system' /tools.php /var/www/html/tools.php
+  ev $((D1 + 30)) 2 sql_injection log "sql_injection pattern in get variable 'q'" /search.php
+  ev $((D1 + 40)) 2 sql_injection log "sql_injection pattern in get variable 'q'" /search.php
+  ev $((D1 + 50)) 2 sql_injection block "sql_injection pattern in post variable 'body'" /post.php
+  echo 'PHP Warning:  this line is not a Howdah event'
+  echo ''
+} > "$R/events.log.1"
+{
+  ev $D2 3 command_exec log "proposed: $PROP" /cron.php /var/www/html/cron.php
+  ev $((D2 + 5)) 3 command_exec log "proposed: $PROP" /cron.php /var/www/html/cron.php
+  ev $((D2 + 9)) 3 command_exec block 'non-allowlisted command via exec' /x.php /var/www/html/x.php
+  ev $((D2 + 11)) 3 eval excepted 'exception #0 (sinks.eval): template engine' /tpl.php
+  printf '<132>Dec  4 16:00:20 howdah[1429]: '; ev $((D2 + 20)) 4 unexpected_binary log 'proposed: convert' /up.php
+  # a schema-1 line: no schema, layer or version
+  printf '{"action":"block","client_ip":"203.0.113.7","method":"POST","reason":"multipart part count exceeds limit","request_id":"9","rule":"max_parts","ts":"%s000","uri":"/old.php"}\n' $((D2 + 30))
+} > "$R/events.log"
+rules() { HOWDAH_CHECK_NOW=$NOW hc rules "$@"; }
+sect() { printf '%s\n' "$1" | awk -v r="$2" '$0 ~ "^" r " \\(layer" { on = 1 } on && $0 == "" { exit } on { print }'; }
+
+hc rules >/dev/null 2>&1; eq "rules: no log file exits 2" "$?" 2
+hc rules --help >/dev/null 2>&1; eq "rules: --help exits 0" "$?" 0
+hc rules --bogus "$R/events.log" >/dev/null 2>&1; eq "rules: unknown option exits 2" "$?" 2
+hc rules "$R/absent.log" >/dev/null 2>&1; eq "rules: a missing file exits 2" "$?" 2
+hc rules "$R" >/dev/null 2>&1; eq "rules: a directory exits 2" "$?" 2
+hc rules --since yesterday "$R/events.log" >/dev/null 2>&1; eq "rules: a bad --since exits 2" "$?" 2
+hc rules --since >/dev/null 2>&1; eq "rules: --since without a value exits 2" "$?" 2
+hc rules --top 0 "$R/events.log" >/dev/null 2>&1; eq "rules: --top 0 exits 2" "$?" 2
+hc rules --top 999 "$R/events.log" >/dev/null 2>&1; eq "rules: --top 999 exits 2" "$?" 2
+hc rules --rule 'a;b' "$R/events.log" >/dev/null 2>&1; eq "rules: a bad --rule exits 2" "$?" 2
+hc 2>&1 | grep -q 'rules <logfile>'; check "usage names the rules subcommand" $?
+
+sum0=$(cksum < "$R/events.log")
+out=$(rules "$R/events.log.1" "$R/events.log"); eq "rules: a report exits 0" "$?" 0
+eq "rules: the log file is not changed" "$(cksum < "$R/events.log")" "$sum0"
+printf '%s\n' "$out" | grep -q '^howdah-check rules (read-only): 2 file(s), 12 event(s), 2026-11-30T00:53:20Z to 2026-12-04T16:00:30Z$'
+check "rules: header counts files and events and gives the window in UTC" $?
+printf '%s\n' "$out" | grep -q '^skipped: 1 line(s) that are not Howdah events$'; check "rules: a non-event line is counted as skipped (a blank one is not)" $?
+ce=$(sect "$out" command_exec)
+printf '%s\n' "$ce" | grep -q '^  log: 3  block: 1  proposed: 2  excepted: 0$'; check "rules: command_exec counts by action, proposed apart from log" $?
+printf '%s\n' "$ce" | grep -q '^  first seen: 2026-11-30T00:53:20Z  last seen: 2026-12-04T16:00:09Z$'; check "rules: first and last seen" $?
+printf '%s\n' "$ce" | grep -q '^  quiet for 1 day$'; check "rules: quiet for 1 day" $?
+eq "rules: top scripts are ordered by count" "$(printf '%s\n' "$ce" | awk '/top scripts:/ { getline; print $1, $2; exit }')" "4 /var/www/html/cron.php"
+printf '%s\n' "$ce" | grep -qF "         2  $PROP"; check "rules: the proposal is listed with its count" $?
+printf '%s\n' "$ce" | grep -q 'top request paths'; [ $? -ne 0 ]; check "rules: no request paths for a Layer 3 rule" $?
+sq=$(sect "$out" sql_injection)
+printf '%s\n' "$sq" | grep -q '^  log: 2  block: 1  proposed: 0  excepted: 0$'; check "rules: sql_injection counts" $?
+printf '%s\n' "$sq" | grep -q '^  quiet for 5 days$'; check "rules: quiet for 5 days" $?
+printf '%s\n' "$sq" | grep -q '^         2  /search.php$'; check "rules: request paths for a Layer 2 rule" $?
+printf '%s\n' "$sq" | grep -q 'top scripts'; [ $? -ne 0 ]; check "rules: no scripts for a Layer 2 rule" $?
+sect "$out" eval | grep -q '^  log: 0  block: 0  proposed: 0  excepted: 1$'; check "rules: an excepted line is counted as excepted" $?
+sect "$out" unexpected_binary | grep -q '^  log: 0  block: 0  proposed: 1  excepted: 0$'; check "rules: a syslog-framed Layer 4 proposal is read and counted" $?
+printf '%s\n' "$out" | grep -q '^max_parts (layer ?)$'; check "rules: a schema-1 line (no layer) is still counted" $?
+eq "rules: sections are ordered by layer" "$(printf '%s\n' "$out" | sed -n 's/^\([a-z_]*\) (layer .*/\1/p' | tr '\n' ' ')" "sql_injection command_exec eval unexpected_binary max_parts "
+printf '%s\n' "$out" | grep -q 'not that the rule is armed'; check "rules: says an absent rule is not proof of an armed, quiet one" $?
+
+out=$(rules --since "@$D2" "$R/events.log.1" "$R/events.log")
+printf '%s\n' "$out" | grep -q '6 event(s)'; check "rules: --since leaves older events out" $?
+printf '%s\n' "$out" | grep -q '(6 older event(s) left out)'; check "rules: --since says how many were left out" $?
+sect "$out" command_exec | grep -q '^  log: 0  block: 1  proposed: 2  excepted: 0$'; check "rules: --since counts only the window" $?
+printf '%s\n' "$out" | grep -q '^sql_injection'; [ $? -ne 0 ]; check "rules: --since drops a rule with no event in the window" $?
+out=$(rules --rule sql_injection --since=@$D1 "$R/events.log.1" "$R/events.log")
+eq "rules: --rule shows one section" "$(printf '%s\n' "$out" | grep -c '(layer ')" 1
+out=$(rules --top 1 "$R/events.log.1" "$R/events.log")
+eq "rules: --top 1 lists one script" "$(sect "$out" command_exec | grep -c '/var/www/html/')" 1
+sect "$out" command_exec | grep -q '(2 more distinct)'; check "rules: --top says how many more there are" $?
+out=$(rules --since "@$((NOW - 60))" "$R/events.log")
+printf '%s\n' "$out" | grep -q '^no events since then in these files$'; check "rules: an empty window says so and exits 0" $?
+out=$(HOWDAH_CHECK_NOW=$((D2 + 9 + 7200)) hc rules --rule command_exec "$R/events.log")
+printf '%s\n' "$out" | grep -q '^  quiet for 0 days (last event 2h ago)$'; check "rules: under a day, the hours since the last event" $?
+eq "rules: '-' reads stdin" "$(rules - < "$R/events.log" | sed -n 's/.*: 1 file(s), \([0-9]*\) event.*/\1/p')" 6
+if command -v gzip >/dev/null 2>&1; then
+  gzip -c "$R/events.log.1" > "$R/events.log.2.gz"
+  eq "rules: a .gz rotated log is read" "$(rules "$R/events.log.2.gz" | sed -n 's/.*: 1 file(s), \([0-9]*\) event.*/\1/p')" 6
+else
+  skip "rules: .gz rotated log (no gzip here)"
+fi
+
+J=$(rules --json "$R/events.log.1" "$R/events.log")
+printf '%s\n' "$J" | grep -q '^{"howdah_check_rules":1,$'; check "rules --json: versioned object" $?
+printf '%s\n' "$J" | grep -q '^"events":12,$'; check "rules --json: event count" $?
+printf '%s\n' "$J" | grep -q '^"skipped_lines":1,$'; check "rules --json: skipped count" $?
+printf '%s\n' "$J" | grep -qF '{"rule":"command_exec","layer":3,"log":3,"block":1,"proposed":2,"excepted":0,"first_seen":1796000000,"last_seen":1796400009,'; check "rules --json: command_exec counts and times" $?
+printf '%s\n' "$J" | grep -qF '"scripts":[{"value":"/var/www/html/cron.php","count":4},'; check "rules --json: scripts with counts" $?
+printf '%s\n' "$J" | grep -qF '{"rule":"max_parts","layer":null,'; check "rules --json: an unknown layer is null" $?
+printf '%s\n' "$J" | grep -qF '"quiet_days":5,'; check "rules --json: quiet_days" $?
+eq "rules --json: ends as one object" "$(printf '%s\n' "$J" | tail -n 1)" ']}'
+
+# hostile lines: a path or a script is whatever a client or an uploaded file chose
+H=$R/hostile.log
+{
+  # as Howdah writes it: the escape character and the quotes JSON-escaped
+  ev $D2 3 eval log 'dynamic code evaluation via eval' /a.php '/up/x\u001b[31mRED\"rule\":\"forged_rule\",\"action\":\"block\".php'
+  # not as Howdah writes it: raw control and high bytes in the file
+  ev $((D2 + 1)) 1 max_parts log 'multipart part count exceeds limit' "/raw${ESC}[2Jpath$(printf '\302\233')x"
+  # an invalid escape, an unterminated string, a rule that is not a rule name
+  ev $((D2 + 2)) 3 eval log 'bad \q escape' /b.php
+  printf '{"action":"log","rule":"eval","ts":"%s000","reason":"never closed\n' $((D2 + 3))
+  ev $((D2 + 4)) 3 'Eval Rule' log 'x' /c.php
+  ev $((D2 + 5)) 3 eval allow 'x' /d.php
+} > "$H"
+out=$(rules "$H"); eq "rules: a hostile log is read without error" "$?" 0
+if printf '%s\n' "$out" | LC_ALL=C grep -q "$ESC"; then bad "rules: an escape byte reached the terminal report"; else ok "rules: no escape byte in the text report"; fi
+if printf '%s\n' "$out" | LC_ALL=C grep -q "$(printf '\302')"; then bad "rules: a raw high byte reached the text report"; else ok "rules: no raw high byte in the text report"; fi
+printf '%s\n' "$out" | grep -qF '/raw\x1b[2Jpath\xc2\x9bx'; check "rules: raw control and high bytes are shown as \\xNN" $?
+printf '%s\n' "$out" | grep -qF '/up/x\u001b[31mRED\"rule\":\"forged_rule\",\"action\":\"block\".php'; check "rules: a JSON-escaped script is shown as escaped, not decoded" $?
+printf '%s\n' "$out" | grep -q '^forged_rule'; [ $? -ne 0 ]; check "rules: a script name cannot forge a rule" $?
+sect "$out" eval | grep -q '^  log: 1  block: 0  proposed: 0  excepted: 0$'; check "rules: a script name cannot forge a block" $?
+printf '%s\n' "$out" | grep -q '^skipped: 4 line(s)'; check "rules: bad escape, unterminated string, bad rule name and reserved action are skipped" $?
+J=$(rules --json "$H")
+if printf '%s\n' "$J" | LC_ALL=C grep -q "$ESC"; then bad "rules --json: an escape byte in the output"; else ok "rules --json: no raw control byte"; fi
+printf '%s\n' "$J" | grep -qF '{"value":"/raw\u001b[2Jpath'; check "rules --json: a raw control byte is written as \\u001b" $?
+printf '%s\n' "$J" | grep -qF '"rule":"forged_rule"'; [ $? -ne 0 ]; check "rules --json: no forged rule object" $?
+
+# bounded: distinct scripts per rule are capped
+awk -v t="$D2" 'BEGIN { for (i = 1; i <= 2010; i++) printf "{\"action\":\"log\",\"layer\":3,\"reason\":\"r\",\"rule\":\"eval\",\"schema\":2,\"script\":\"/s/%d.php\",\"ts\":\"%d000\",\"uri\":\"/\"}\n", i, t }' > "$R/many.log"
+out=$(rules "$R/many.log")
+sect "$out" eval | grep -q '^  log: 2010 '; check "rules: every line past the cap is still counted for the rule" $?
+sect "$out" eval | grep -q '(1995 more distinct, and 10 line(s) past the 2000-entry cap)'; check "rules: distinct scripts are capped at 2000 per rule, and it says so" $?
+
 [ $fail -eq 0 ] && echo "all passed"
 exit $fail

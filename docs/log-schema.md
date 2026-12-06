@@ -44,8 +44,9 @@ are never required: test for the key before you read it.
 | `script_sha256` | string | after 1.7.1 | SHA-256 of the script file a Layer 4 finding is attributed to: 64 lowercase hex characters. |
 | `script_mtime` | integer | after 1.7.1 | That file's modification time, Unix epoch **seconds** (a JSON integer; `ts` is milliseconds in a string). |
 | `script_uid` | integer | after 1.7.1 | Numeric user id that owns that file. |
+| `script` | string | after 1.8.0 | Path of the executing script, at most 1024 bytes. Layer 3 lines only, and only with `[sinks] observe = true`. |
 
-They are written on Layer 4 lines only (`upload_exec`, `unexpected_binary`,
+The three `script_*` fields are written on Layer 4 lines only (`upload_exec`, `unexpected_binary`,
 `unexpected_egress`, `php_write`, `file_delete`, `secret_read`), with
 `action` `"log"` or `"block"`, proposals included; an `"excepted"` line does
 not have them. The script is the one the finding is attributed to: for
@@ -80,11 +81,22 @@ directory.
 {"action":"log","client_ip":"","layer":4,"method":"GET","reason":"true","request_id":"2289244b952139584","rule":"unexpected_binary","schema":2,"script_mtime":1796495634,"script_sha256":"d21c504e6866f33aa7d13c84645edc9bb260ba7b208465cc738c0bd943832b8a","script_uid":0,"ts":"1796495634500","uri":"/uploads/idshell.php","version":"1.7.1"}
 ```
 
+`script` is separate from those three. It is written on Layer 3 `log` and
+`block` lines when `[sinks] observe = true`
+([config.md](config.md#observe-mode-from-detect-to-block)), and never
+otherwise. It is the file that holds the call, as PHP reports it (`__FILE__`
+there; `<file>(<line>) : eval()'d code` inside `eval`): the string a
+`[[exceptions]]` `script` facet is compared with. It is absent when PHP
+reports no file, for `mail_injection` and `soap_request`, and when the path is
+longer than 1024 bytes. It is a path on the server, and a file an attacker
+uploaded has a name the attacker chose: it is JSON-escaped like every string,
+so treat it as untrusted text when you display it.
+
 ### Compatibility rules
 
 - Adding a field does not change `schema`. Parse leniently: ignore keys you
-  do not know. The optional `script_*` fields were added this way: the lines
-  are still `"schema":2`.
+  do not know. The optional `script_*` fields and `script` were added this
+  way: the lines are still `"schema":2`.
 - Removing a field, renaming it, or changing its JSON type increments
   `schema`.
 - A new rule is not a schema change. A new layer number is added to the
@@ -196,7 +208,14 @@ value` for a string value of a JSON request body, which names no key.
 
 Layer 4 in observe mode (`[behavior] observe = true`) writes its proposals
 as ordinary `action: "log"` lines whose `reason` starts with `proposed: `.
-That prefix is kept stable so proposals can be told apart.
+That prefix is kept stable so proposals can be told apart. Layer 3 in observe
+mode (`[sinks] observe = true`) does the same for its log-first rules:
+`proposed: <the usual reason>; <what would cover it>`, where the last part is
+an allowlist entry (`[sinks.command_exec] allow = ['/usr/bin/convert *']`,
+`[sinks.include] allow_paths = ['/var/www/html/lib']`, `[sinks.unserialize]
+allow_classes = ['Cart']`, `[sinks.ssrf] allow_hosts = ['internal.example']`)
+or `[[exceptions]] rule = 'sinks.<rule>' with script = this line's script`.
+A proposal is never `action: "block"`.
 
 With `exceptions_log = true`, a finding that a `[[exceptions]]` entry turned
 off is written as `action: "excepted"` with the rule it would have had and a
@@ -213,6 +232,15 @@ Layer 2 rule matched, and the argument a Layer 3 sink was called with
 `layer` come from the build and the rule id, never from the request. The
 optional `script_*` fields are a digest, a timestamp and a user id of a script
 file: never any of its contents, and not its path.
+
+One opt-in setting widens this. With `[sinks] observe = true` a Layer 3 line
+carries the path of the executing script (`script`), and a `proposed: ` line
+names the one part of the argument an allowlist entry has to name: the program
+a command starts with (never an argument), or the directory of an include or
+phar target (never the file name). Both are withheld unless they are plain
+names; the rules are in
+[config.md](config.md#observe-mode-from-detect-to-block). The `unserialize`
+class names and the `ssrf` host were already in the detect line.
 
 The `uri` path is logged. If your application puts personal data in paths
 (`/patient/12345`), the log contains it.
@@ -248,6 +276,69 @@ SYSLOG_FACILITY=16
 PRIORITY=5
 MESSAGE={"action":"log","client_ip":"","layer":3,"method":"GET","reason":"non-allowlisted command via system",...}
 ```
+
+## Summarising the log: `howdah-check rules`
+
+"How often did this rule fire, from where, and when did it last?" is a
+question about the log, so the answer is computed from the log:
+
+```sh
+howdah-check rules /var/log/howdah/events.log /var/log/howdah/events.log.1
+howdah-check rules --since 30d --rule command_exec /var/log/howdah/events.log*
+```
+
+```
+howdah-check rules (read-only): 2 file(s), 12 event(s), 2026-11-30T00:53:20Z to 2026-12-04T16:00:30Z
+since: (all)  now: 2026-12-05T19:46:40Z
+skipped: 1 line(s) that are not Howdah events
+
+sql_injection (layer 2)
+  log: 2  block: 1  proposed: 0  excepted: 0
+  first seen: 2026-11-30T00:53:50Z  last seen: 2026-11-30T00:54:10Z
+  quiet for 5 days
+  top request paths:
+         2  /search.php
+         1  /post.php
+
+command_exec (layer 3)
+  log: 3  block: 1  proposed: 2  excepted: 0
+  first seen: 2026-11-30T00:53:20Z  last seen: 2026-12-04T16:00:09Z
+  quiet for 1 day
+  top scripts:
+         4  /var/www/html/cron.php
+         1  /var/www/html/tools.php
+         1  /var/www/html/x.php
+  top proposals:
+         2  non-allowlisted command via exec; [sinks.command_exec] allow = ['/usr/bin/convert *'] would cover it
+```
+
+- It reads the files you name, in order. `-` is standard input; a `.gz` file
+  is read through `gzip -dc`; a syslog prefix before the `{` is ignored.
+  Lines that are not Howdah events are counted as skipped. It changes nothing
+  and makes no network call.
+- `proposed` counts the `log` lines whose `reason` starts `proposed: `,
+  apart from `log`.
+- `quiet for N days` is the time since the rule's last event in these files.
+  **A rule with no events is not listed.** The tool reads a log, not your
+  config: absence means no events in these files, not that the rule is armed
+  and quiet. Give it every rotated file that covers the period you care about.
+- Scripts come from the optional `script` field, so they are listed for
+  Layer 3 rules while `[sinks] observe = true`. Layer 2 runs before any
+  script and Layer 4 lines carry no `script` field. For Layer 1 and 2 rules
+  the request paths are listed instead.
+- `--since` takes `7d`, `36h`, `2026-11-30` or `@<epoch seconds>`;
+  `--top N` sets how many scripts, paths and proposals are listed (default
+  5); `--json` writes one JSON object with the same numbers.
+- `uri` and `script` are text a client or an uploaded file chose. The report
+  never decodes a value: an escape character in a path is shown as the six
+  characters `\u001b`, as it is in the log, and any other byte outside
+  printable ASCII is shown as `\xNN`. At most 2000 distinct scripts, paths
+  and proposals are kept per rule; the rest are counted.
+- POSIX `sh` and `awk`; tested on dash, busybox (Alpine) and CentOS 7.
+
+There is no counter inside the extension. Each PHP worker is its own process
+with no shared memory, so a counter there would describe one worker and reset
+whenever it is recycled.
 
 ## Reading schema 1 lines
 

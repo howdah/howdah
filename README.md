@@ -105,6 +105,13 @@ converted once and that result is what both the guard and PHP see, and
 - Verified on PHP 5.4, 5.6, 7.4, 8.3 and 8.5; other minors build and are
   expected to work but are not independently verified.
 
+`sinks.observe = true` is the path from `detect` to `block`: the log-first
+sinks then never block, and each line says which allowlist entry (the program,
+the include directory, the class names, the host) or script-scoped exception
+would cover the call, never the argument. `howdah-check rules <logfile>`
+summarises the log per rule: counts by action, last seen, `quiet for N days`,
+top scripts and proposals. Observe only proposes; off by default.
+
 See the `[sinks]` section of [docs/config.md](docs/config.md) and the
 [CHANGELOG](CHANGELOG.md).
 

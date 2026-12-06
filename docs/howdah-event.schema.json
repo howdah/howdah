@@ -54,7 +54,7 @@
       "type": "string"
     },
     "reason": {
-      "description": "Human-readable explanation. It may name a variable, function, class, host or port; it never contains a request body, cookie, Authorization header, matched value or sink argument. Its wording is not part of the contract: match on `rule`, not `reason`.",
+      "description": "Human-readable explanation. It may name a variable, function, class, host or port; it never contains a request body, cookie, Authorization header, matched value or sink argument. A line that starts `proposed: ` is an observe-mode proposal (action `log`); with `[sinks] observe = true` such a line may also name the program a command starts with, or the directory of an include or phar target, never the rest of the argument. Its wording is not part of the contract: match on `rule`, not `reason`.",
       "type": "string"
     },
     "script_sha256": {
@@ -72,6 +72,12 @@
       "description": "Optional; Layer 4 lines only. Numeric user id that owns that script file.",
       "type": "integer",
       "minimum": 0
+    },
+    "script": {
+      "description": "Optional; Layer 3 lines only, and only with `[sinks] observe = true`. The executing script as PHP reports it (the file that holds the call; `<file>(<line>) : eval()'d code` inside eval): the string an `[[exceptions]]` `script` facet is matched against. Absent when PHP reports no file or the path is longer than 1024 bytes. A path, never file contents.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
     }
   }
 }

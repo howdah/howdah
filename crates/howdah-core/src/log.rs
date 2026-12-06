@@ -21,10 +21,16 @@ pub const EVENT_FIELDS: [&str; 11] = [
     "reason",
 ];
 
-/// Keys that only some lines carry, in documentation order. Today these are the
-/// script-identity fields of a Layer 4 finding (see [`ScriptIdentity`]); every
-/// one is optional, so a line without them is still a complete schema-2 line.
-pub const OPTIONAL_EVENT_FIELDS: [&str; 3] = ["script_sha256", "script_mtime", "script_uid"];
+/// Keys that only some lines carry, in documentation order: the
+/// script-identity fields of a Layer 4 finding (see [`ScriptIdentity`]) and
+/// `script`, the executing script's path on a Layer 3 line written with
+/// `[sinks] observe = true`. Every one is optional, so a line without them is
+/// still a complete schema-2 line.
+pub const OPTIONAL_EVENT_FIELDS: [&str; 4] = ["script_sha256", "script_mtime", "script_uid", "script"];
+
+/// Longest `script` path written; a longer one is left out (a cut path is
+/// not a path an exception could be written from).
+pub const MAX_SCRIPT_FIELD: usize = 1024;
 
 /// Identity of the script file a Layer 4 finding is attributed to, taken from
 /// one `stat` (and, for the digest, one bounded read) of that file at the
@@ -196,6 +202,14 @@ pub fn log_line(rec: &EventRecord) -> String {
 /// `script_sha256` is 64 lowercase hex characters; `script_mtime` and
 /// `script_uid` are JSON integers.
 pub fn log_line_with_script(rec: &EventRecord, script: Option<&ScriptIdentity>) -> String {
+    log_line_with(rec, script, None)
+}
+
+/// [`log_line_with_script`] plus the optional `script` field: the executing
+/// script as PHP reports it (the string an `[[exceptions]]` `script` facet
+/// is matched against). Left out when `path` is `None`, empty or longer than
+/// [`MAX_SCRIPT_FIELD`]. A path of code on the server, never file contents.
+pub fn log_line_with(rec: &EventRecord, script: Option<&ScriptIdentity>, path: Option<&str>) -> String {
     let mut v = serde_json::json!({
         "schema": SCHEMA_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
@@ -220,6 +234,11 @@ pub fn log_line_with_script(rec: &EventRecord, script: Option<&ScriptIdentity>) 
         }
         map.insert("script_mtime".to_string(), id.mtime.into());
         map.insert("script_uid".to_string(), id.uid.into());
+    }
+    if let (Some(p), Some(map)) = (path, v.as_object_mut()) {
+        if !p.is_empty() && p.len() <= MAX_SCRIPT_FIELD {
+            map.insert("script".to_string(), p.into());
+        }
     }
     // Serializing a Value with string keys cannot fail; fall back to `{}`.
     serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string())
@@ -413,7 +432,9 @@ mod tests {
         assert!(!line.contains('\n'));
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         let keys: HashSet<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
-        let want: HashSet<&str> = EVENT_FIELDS.iter().chain(OPTIONAL_EVENT_FIELDS.iter()).copied().collect();
+        // Every optional key but `script`, which is a Layer 3 observe field.
+        let want: HashSet<&str> =
+            EVENT_FIELDS.iter().chain(OPTIONAL_EVENT_FIELDS.iter()).copied().filter(|k| *k != "script").collect();
         assert_eq!(keys, want);
         assert_eq!(v["script_sha256"], "ab".repeat(32));
         assert_eq!(v["script_mtime"], 1_792_864_974i64);
@@ -427,6 +448,43 @@ mod tests {
             plain.as_object_mut().unwrap().remove(k);
         }
         assert_eq!(plain, serde_json::from_str::<serde_json::Value>(&log_line(&r)).unwrap());
+    }
+
+    #[test]
+    fn script_path_is_one_optional_field() {
+        let mut r = rec();
+        r.rule = RuleId::CommandExec;
+        r.action = Action::Log;
+        let v: serde_json::Value =
+            serde_json::from_str(&log_line_with(&r, None, Some("/var/www/html/cron.php"))).unwrap();
+        assert_eq!(v["script"], "/var/www/html/cron.php");
+        let mut plain = v.clone();
+        plain.as_object_mut().unwrap().remove("script");
+        assert_eq!(plain, serde_json::from_str::<serde_json::Value>(&log_line(&r)).unwrap());
+        // Absent, empty or over-long: the plain line, byte for byte.
+        assert_eq!(log_line_with(&r, None, None), log_line(&r));
+        assert_eq!(log_line_with(&r, None, Some("")), log_line(&r));
+        let long = format!("/{}", "a".repeat(MAX_SCRIPT_FIELD));
+        assert_eq!(log_line_with(&r, None, Some(&long)), log_line(&r));
+        assert!(log_line_with(&r, None, Some(&long[..MAX_SCRIPT_FIELD])).contains("\"script\""));
+    }
+
+    /// The log consumers (fail2ban, CrowdSec) ban on the text
+    /// `"action":"block"`. A script path is attacker-influenced (an uploaded
+    /// file's name); it must not be able to put that text in a `log` line.
+    #[test]
+    fn hostile_script_path_cannot_forge_a_block_or_a_newline() {
+        let mut r = rec();
+        r.rule = RuleId::Eval;
+        r.action = Action::Log;
+        let hostile = "/up/\"action\":\"block\",\"client_ip\":\"203.0.113.9\"\n\u{1b}[2J.php";
+        let line = log_line_with(&r, None, Some(hostile));
+        assert!(!line.contains('\n') && !line.contains('\u{1b}'));
+        assert!(!line.contains("\"action\":\"block\""), "{line}");
+        assert_eq!(line.matches("\"action\":").count(), 1);
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["action"], "log");
+        assert_eq!(v["script"], hostile);
     }
 
     #[test]

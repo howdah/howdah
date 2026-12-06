@@ -5,7 +5,8 @@
 #
 #   1. php-fpm behind nginx (log_consumers_container.sh): which address lands
 #      in client_ip with and without nginx's realip module, and a known mix of
-#      block / log / excepted / proposed lines from documentation addresses.
+#      block / log / excepted / proposed lines from documentation addresses
+#      (proposed lines from both observe modes: [behavior] and [sinks]).
 #   2. fail2ban (docs/integrations/fail2ban/): fail2ban-regex matches exactly
 #      the block lines, also in the syslog form (rsyslog's traditional and
 #      RFC 3339 prefixes), and a live fail2ban with the shipped filter and jail
@@ -130,7 +131,11 @@ sleep 2
 docker exec "$C_CS" cscli explain --file /d/captured.log --type howdah > "$CS/explain.txt" 2>&1 || true
 nl=$(wc -l < "$EV" | tr -d ' ')
 seen=$(grep -c '^line: {' "$CS/explain.txt" || true)
-bad=$(grep -c 'parser failure' "$CS/explain.txt" || true)
+# Count a failure only on an entry that is a log line. The overflow entry (the
+# empty "line:") shows the verdict of whichever overflow cscli printed last:
+# "ignored by whitelist" for a loopback one, "parser failure" for one no
+# postoverflow whitelist claims. Which one is not stable from run to run.
+bad=$(awk '/^line: /{ov=($0=="line: ")} /parser failure/&&!ov{n++} END{print n+0}' "$CS/explain.txt")
 hl=$(grep -c '🟢 howdah/howdah-logs' "$CS/explain.txt" || true)
 if [ "$seen" = "$nl" ] && [ "$hl" = "$nl" ] && [ "$bad" = 0 ]; then row crowdsec explain_all_lines_parse PASS "cscli explain: all $nl lines parsed by howdah/howdah-logs, no parser failure"
 else row crowdsec explain_all_lines_parse FAIL "cscli explain: $seen of $nl lines shown, $hl by howdah-logs, $bad parser failures (see $CS/explain.txt)"; fi

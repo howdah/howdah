@@ -476,6 +476,13 @@ impl HookReason {
 pub struct SinkConfig {
     pub enabled: bool,
     pub mode: Mode,
+    /// Observe-and-propose (default `false`). When on, the log-first sinks
+    /// never block and write their findings as `proposed: ` lines naming the
+    /// allowlist entry or exception that would cover the call; every Layer 3
+    /// line gains the executing `script`. The guards that block by default
+    /// (`xml`, `soap`, the include/open firewall, `phar.signature`,
+    /// `scheme_case`) keep their own modes. See [`SinkConfig::observes`].
+    pub observe: bool,
     pub command_exec: CommandExecConfig,
     pub include: IncludeConfig,
     pub eval: EvalConfig,
@@ -672,6 +679,7 @@ impl Default for SinkConfig {
         SinkConfig {
             enabled: true,
             mode: Mode::Detect,
+            observe: false,
             command_exec: CommandExecConfig::default(),
             include: IncludeConfig::default(),
             eval: EvalConfig::default(),
@@ -758,11 +766,21 @@ impl SinkConfig {
     }
 
     /// True iff the `include` allowlist check is armed: the sink is on AND has
-    /// an allowlist (with an empty `allow_paths` it never produces an event).
+    /// an allowlist (with an empty `allow_paths` it never produces an event)
+    /// or `observe` is on (an empty list is then what proposals are built
+    /// from, and they must be built under the hook that arming will use).
     /// This is the case where a warm-opcache include matters, so `auto` picks
     /// the opcode mechanism for it.
     fn include_allowlist_armed(&self, global: Mode) -> bool {
-        self.effective_mode(SinkId::Include, global) != Mode::Off && !self.include.allow_paths.is_empty()
+        self.effective_mode(SinkId::Include, global) != Mode::Off
+            && (!self.include.allow_paths.is_empty() || self.observe)
+    }
+
+    /// True iff `[sinks] observe` is in force: set, and Layer 3 not switched
+    /// off (a global `off` or `enabled = false` silences observe like every
+    /// sink).
+    pub fn observes(&self, global: Mode) -> bool {
+        self.observe && self.enabled && global != Mode::Off
     }
 
     /// True iff the include/eval hook has to be installed at all for the
@@ -2220,6 +2238,27 @@ self_test = "off"
         assert!(!Config::from_toml("oom_exit = false\n").unwrap().oom_exit);
         assert!(Config::from_toml("oom_exit = true\n").unwrap().oom_exit);
         assert!(Config::from_toml("oom_exit = \"no\"").is_err());
+    }
+
+    // ---- [sinks] observe ----------------------------------------------------
+
+    #[test]
+    fn sinks_observe_defaults_off_and_arms_the_include_hook_like_a_list() {
+        let d = Config::from_toml("").unwrap();
+        assert!(!d.sinks.observe && !d.sinks.observes(d.mode));
+        assert_eq!(serde_json::to_value(&d).unwrap()["sinks"]["observe"], false);
+        // Default: the firewall alone picks the compile swap (JIT stays on).
+        assert_eq!(d.sinks.include_eval_hook_plan(d.mode, false), Some((SinkHook::Compile, HookReason::IncludeFirewall)));
+        // Observing include with an empty list picks what a list would pick.
+        let o = Config::from_toml("[sinks]\nobserve = true").unwrap();
+        assert!(o.sinks.observes(o.mode));
+        assert_eq!(o.sinks.include_eval_hook_plan(o.mode, false), Some((SinkHook::Opcode, HookReason::IncludeAllowPaths)));
+        // ... unless the include allowlist check itself is off.
+        let off = Config::from_toml("[sinks]\nobserve = true\n[sinks.include]\nmode = \"off\"").unwrap();
+        assert_eq!(off.sinks.include_eval_hook_plan(off.mode, false), Some((SinkHook::Compile, HookReason::IncludeFirewall)));
+        // Layer 3 off: observe is not in force.
+        let dis = Config::from_toml("[sinks]\nobserve = true\nenabled = false").unwrap();
+        assert!(dis.sinks.observe && !dis.sinks.observes(dis.mode));
     }
 
     // ---- recycle_on_fatal / recycle_observe (the §4.7 recycle facet) ----------

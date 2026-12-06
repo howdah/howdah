@@ -23,13 +23,14 @@ use crate::script_hash::HashCache;
 /// Process-global hash cache (NTS: one request at a time per worker).
 static mut CACHE: Option<HashCache> = None;
 
-/// Latched at MINIT: `howdah_exceptions_count(CTX) > 0`. With no
-/// `[[exceptions]]` configured nothing below does any work, so a config
-/// without exceptions keeps the per-call cost it had before this feature.
+/// Latched at MINIT: `howdah_exceptions_count(CTX) > 0`, or `[sinks] observe`
+/// is on (its Layer 3 lines carry the executing script). With neither
+/// configured nothing below does any work, so such a config keeps the
+/// per-call cost it had before either feature.
 pub(crate) static mut ACTIVE: bool = false;
 
-/// The executing script's path as PHP reports it, or empty when no
-/// exceptions are configured (no engine call at all) or nothing is executing
+/// The executing script's path as PHP reports it, or empty when neither
+/// exceptions nor observe are configured (no engine call at all) or nothing is executing
 /// (PHP yields a bracketed placeholder such as `[no active file]`, which is
 /// not a path and is dropped). For code inside `eval()` PHP reports
 /// `<file>(<line>) : eval()'d code`, which starts with `/` and is passed on

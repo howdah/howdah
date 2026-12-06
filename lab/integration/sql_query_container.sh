@@ -136,6 +136,10 @@ switch ($t) {
         echo preg_match('/SQL query guard[^\n]*/', $s, $m) ? 'INFO[' . trim(strip_tags($m[0])) . ']' : 'INFO[absent]';
         break;
     case 'plain': echo 'PLAIN_OK'; break;
+    case 'opc':
+        $st = function_exists('opcache_get_status') ? @opcache_get_status(true) : false;
+        $hit = is_array($st) && isset($st['scripts'][__FILE__]);
+        echo $hit ? 'OPC[on]' : 'OPC[off]'; break;
 
     // ---- PDO (sqlite) ----
     case 'pdo_num':     rows(pdo()->query($BY_ID . g('sqvalue'))); break;
@@ -285,11 +289,13 @@ fail() {
   exit 1
 }
 
+PHP_EXTRA=""
 # start <toml-content>: (re)start the built-in server with that config
 start() {
   [ -n "$SRV" ] && { kill "$SRV" 2>/dev/null || true; wait "$SRV" 2>/dev/null || true; }
   printf '%b' "$1" > "$WORK/sq.toml"
-  php -d extension="$WORK/howdah.so" -d howdah.config="$WORK/sq.toml" \
+  # shellcheck disable=SC2086
+  php $PHP_EXTRA -d extension="$WORK/howdah.so" -d howdah.config="$WORK/sq.toml" \
       -d howdah.log="$LOG" -d error_reporting=0 -d display_errors=0 \
       -t "$WORK/app" -S 127.0.0.1:$PORT > "$WORK/server.log" 2>&1 &
   SRV=$!
@@ -604,6 +610,32 @@ grep -q 'ROWS\[3\]' "$WORK/r.txt" || fail "E1: the excepted script's query was r
 [ "$(sq)" = 1 ] || fail "E1: expected one excepted line"
 grep "$RULE" "$LOG" | grep -q '"action":"excepted"' || fail "E1: expected action excepted"
 echo "  ok   - E1 a script-scoped [[exceptions]] entry lets a console through (logged as excepted)"
+
+# ---------------------------------------------------------------- opcache
+# A user class that extends PDO holds its own copy of the inherited methods,
+# and opcache keeps the linked class between requests. The copy must carry the
+# hook on the first request (compiled) and on later ones (served from cache).
+OPC=""
+if php -r 'exit(function_exists("opcache_get_status") ? 0 : 1);' 2>/dev/null; then
+  OPC="-d opcache.enable=1 -d opcache.enable_cli=1"
+elif php -d zend_extension=opcache -r 'exit(function_exists("opcache_get_status") ? 0 : 1);' 2>/dev/null; then
+  OPC="-d zend_extension=opcache -d opcache.enable=1 -d opcache.enable_cli=1"
+fi
+if [ -n "$OPC" ] && [ "$HAVE_PDO" = 1 ]; then
+  PHP_EXTRA="$OPC"
+  start ''
+  for n in 1 2 3; do
+    : > "$LOG"
+    req -G --data-urlencode "sqvalue=$TAUT_N" "$U?t=pdo_sub"
+    hit "P1.$n opcache on, request $n: a user class that extends PDO" "get value $P PDO::query" 'ROWS[3]'
+  done
+  req "$U?t=opc"
+  grep -q 'OPC\[on\]' "$WORK/r.txt" || fail "P2: opcache was not actually caching the script"
+  echo "  ok   - P2 the script was served from opcache"
+  PHP_EXTRA=""
+else
+  echo "  skip - P1/P2 opcache not available in this image (or no PDO)"
+fi
 
 kill "$SRV" 2>/dev/null || true
 echo "sql_query ($FEATURE, php $(php -r 'echo PHP_VERSION;'), pdo_sqlite=$HAVE_PDO sqlite3=$HAVE_S3 mysqli=$HAVE_MY): all checks passed"

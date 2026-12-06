@@ -1444,7 +1444,7 @@ int32_t howdah_body_feed(struct howdah_ctx *ctx, const char *buf, size_t len);
 
 /**
  * 1 iff outbound-URL correlation is on (`[sinks.input_correlation]` mode not
- * off, `outbound_url = true`, sinks enabled). NULL ctx or panic is 0.
+ * off, `outbound_url = true` set by the operator, sinks enabled). NULL ctx or panic is 0.
  *
  * # Safety
  * `ctx` NULL or live.

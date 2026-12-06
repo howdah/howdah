@@ -93,7 +93,9 @@
     tls_scheme_case: 'sinks', soap_request: 'sinks', phar_signature: 'sinks',
     status_injection: 'inspect',
     // Input-to-sink correlation: governed by [sinks.input_correlation] mode.
-    input_reaches_sink: 'sinks'
+    input_reaches_sink: 'sinks',
+    // SQL injection at the final query: governed by [sinks.sql_query] mode.
+    sql_injection_at_query: 'sinks'
   };
 
   // Rules shown in the [rules] section for completeness but not controllable
@@ -185,6 +187,9 @@
       note: 'Also write input_reaches_sink when a request value that holds a serialized object is the whole argument of unserialize(). Scalars and arrays are not events. Works with the unserialize sink off; block makes the call return false.' },
     { key: 'input_correlation.outbound_url', type: 'bool', default: false,
       note: 'Also write input_reaches_sink when a request value is the whole URL, or exactly the host, of an outbound call (file_get_contents, fopen, get_headers, fsockopen, pfsockopen, stream_socket_client, curl_exec). Log only, even with mode = block. An application that fetches URLs it is given will log on every use: except that script or turn this off.' },
+    // SQL injection at the final query (sql_injection_at_query): its own mode, outside sinks.mode.
+    { key: 'sql_query.mode', type: 'enum', values: MODES, default: 'detect',
+      note: 'SQL injection judged at the final query (sql_injection_at_query): a request value that is in the text of a mysqli, PDO, mysql, SQLite3 or pgsql query byte for byte and changes its structure (ends its string literal, or adds tokens where one value was meant). Bound parameters, escaped values, numbers, single words and plain lists are never events. Its own mode: [sinks] mode and a global block do not arm it. block refuses the call (false, or a PDOException under ERRMODE_EXCEPTION). The event never carries the query or the value. Shares the request-value table of input_correlation (min_value_bytes, headers, body).' },
     // 1.3: both opt-in (off); only an explicit mode here arms them.
     { key: 'phar.mode', type: 'enum', values: MODES, default: 'off',
       note: 'phar:// stream access (1.3). Off by default; a global or [sinks] block does not arm it. detect logs phar access outside allow_paths; block refuses it.' },

@@ -82,3 +82,10 @@ path = "fuzz_targets/json_strings.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sql_judge"
+path = "fuzz_targets/sql_judge.rs"
+test = false
+doc = false
+bench = false

@@ -43,7 +43,7 @@ php.ini directive is added. Everything lives in `crates/howdah-sys/sql_hook.c`.
 | PDO | `PDO::query`, `PDO::exec`, `PDO::prepare` (and the copies of them in the internal driver subclasses `Pdo\Mysql`, `Pdo\Sqlite`, ... on 8.4+) | 1 | from the driver name, read only when a value is in the query |
 | mysql (PHP < 7.0) | `mysql_query`, `mysql_unbuffered_query`, `mysql_db_query` | 1, 1, 2 | MySQL |
 | SQLite3 | `SQLite3::query`, `::exec`, `::prepare`, `::querySingle` | 1 | ANSI |
-| pgsql | `pg_query`, `pg_query_params`, `pg_prepare`, `pg_send_query` | last-but-N, see below | ANSI |
+| pgsql | `pg_query`, `pg_query_params`, `pg_prepare` | last-but-N, see below | ANSI |
 
 Notes.
 
@@ -122,6 +122,17 @@ gives the token that holds `s`.
      SQL words, the JSON blob, the `LIKE '%term%'` pattern.
    - otherwise the literal ended inside the value: event, kind
      `breaks out of a string literal`.
+   - MySQL reading only: the span ends inside the literal but its last byte
+     is a backslash that escapes the application's closing quote (the first
+     half of the two-parameter trick): event, same kind. Correct escaping
+     leaves a doubled backslash there, and the literal is re-read from its
+     start to tell the two apart.
+   - A value whose last byte is the **quote** is *not* an event. The first
+     draft made it one ("the value's quote pairs with the application's
+     closing quote"); the fuzz target showed that `'abc''` + the rest is
+     also exactly what a correctly doubled `abc'` looks like at that span.
+     The two cannot be told apart without guessing at the template, so the
+     rule gives up the case (see "What verbatim-only misses").
 3. **`s` is inside a quoted identifier**: the same, kind
    `breaks out of a quoted identifier`.
 4. **`s` is inside a comment**: no event when the span ends inside it, otherwise
@@ -207,9 +218,21 @@ the reading that does **not** hide an injection:
   application) would close the literal on such a server. That is an event,
   `breaks out of a string literal`. A correctly escaped value can never look
   like this: escaping turns the value's `\` into `\\`, so the escaped form is
-  not the value verbatim. The one exception, a value that *starts* with a quote
-  the application escaped (`\` + value), is recognised: the backslash is
-  outside the span, so it is the application's.
+  not the value verbatim. The exceptions are values that sit inside their own
+  escaped form at an offset (`\'abc` inside `\\\'abc`, `\\'` inside
+  `\\\\''`); in every such case the byte in front of the span is a
+  backslash, so a span with a backslash in front of it is never judged by
+  this rule. (Found by the fuzz target; the first draft only skipped the
+  span's first byte.)
+- **Only whole values get the two backslash rules.** A value longer than 128
+  bytes is matched by its stored first 128 bytes; that cut can end anywhere,
+  including on the application's escaping backslash, so it is judged by the
+  token rules alone. The whole value, confirmed by the tail hash, is judged
+  by every rule.
+- **A span of nothing but quote characters inside one literal is never an
+  event.** Eight quotes correctly doubled hold the eight-quote value again one
+  byte early, on the application's opening quote; quotes alone add no token
+  but a literal.
 - **MySQL `/*! ... */`** is read as code, because MySQL runs it.
 
 ### What correct escaping looks like to this rule
@@ -283,6 +306,8 @@ the reading that does **not** hide an injection:
   guaranteed per source), multipart file contents, the URL path, anything read
   from a source Howdah does not feed.
 - Query text past 64 KiB.
+- A value that ends exactly on its own quote (`abc'`): see "What counts".
+  It breaks the statement but carries no SQL of its own.
 
 ## 4. Rule identity and mode
 
@@ -331,8 +356,13 @@ parameter name, a table or column name, or an offset.
 - Values remembered, none in the query: the gram-filter pass over the query.
 - A value is in the query: its stored bytes are compared, then the lexer runs
   from where it last stopped (it only moves forward) to the occurrence.
-- Measured numbers are in the report that accompanies the branch and in
-  `docs/coverage.md`.
+- Measured (release build, one core of the development host, a 379-byte
+  WordPress post-listing query, a full table of 128 values;
+  `cargo test --release -p howdah-core --test sql_corpus -- --ignored
+  --nocapture`): empty table 2 ns; full table and no value in the query
+  0.19 us; a value inside a literal (found, lexed, no event) 1.1 us; an
+  injected value (event) 1.6 us; a 64 KiB query with no value in it 33 us.
+  The table is 22,256 bytes per worker (was about 20 KiB).
 
 ## 7. False-positive gate
 
@@ -363,9 +393,17 @@ Known sources of a false positive, by construction:
   exceptions, logging and independence from the other modes.
 - `tests/sql_corpus.rs`: both corpora at core level, each benign query under
   the dialect it is written for.
-- `fuzz/fuzz_targets/sql_judge.rs`: never panics; bounded work; and the
-  property that a value placed inside a correctly escaped single-quoted
-  literal is never an event, under both readings.
+- `fuzz/fuzz_targets/sql_judge.rs`: never panics; bounded work; the probe
+  never misses what the check reports; and the property that a value placed
+  inside a correctly escaped single-quoted literal is never an event, for
+  three escapers (quote doubling read as ANSI; backslash escaping read as
+  MySQL; quote and backslash doubling read as MySQL), each also under the
+  unknown dialect. It found three false positives in the first draft, all
+  fixed above. The property is asserted where every verbatim copy of the
+  value lies inside the literal; a value that also spells part of the
+  application's own text (`c = `), or the opening quote plus the start of
+  its own escaped form, is the coincidence case of section 7 and is only
+  checked for panics.
 - `lab/integration/sql_query.sh`: live `pdo_sqlite` and `sqlite3` on every
   image that has them; mysqli argument extraction against an unconnected
   handle where the lab can build the extension (no MySQL server is run).

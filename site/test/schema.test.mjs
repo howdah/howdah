@@ -31,6 +31,8 @@ test('every schema default equals the core default', () => {
   for (const k of ['mode', 'min_value_bytes', 'headers', 'body', 'unserialize', 'outbound_url']) {
     assert.equal(state['sinks.input_correlation.' + k], core.sinks.input_correlation[k], 'input_correlation.' + k);
   }
+  assert.equal(state['sinks.sql_query.mode'], core.sinks.sql_query.mode);
+  assert.equal(state['sinks.sql_query.mode'], 'detect');
   assert.equal(state['inspect.cgi_arg'], core.inspect.cgi_arg);
   assert.equal(state['inspect.cgi_arg'], 'block');
   for (const k of ['max_value_bytes', 'max_total_bytes', 'max_values']) {

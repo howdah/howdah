@@ -1,14 +1,17 @@
 //! Input-to-sink correlation (`input_reaches_sink`): remember a bounded set of
 //! the request's values (GET, POST, cookies, JSON body strings, request
 //! headers, and the raw body as one value), and at a guarded sink ask whether
-//! one of them is in the argument verbatim.
+//! one of them is in the argument verbatim. The same table answers
+//! `sql_injection_at_query` ([`InputMemory::find_sql`]): is one of them in
+//! the text of a database query in a way that changes the query's structure
+//! (`crate::sqllex`)? The table is filled when either rule is on.
 //!
 //! Design: `docs/superpowers/specs/2026-12-05-howdah-input-sink-correlation-design.md`
 //! and `2026-12-06-howdah-correlation-sources-design.md` (sources, table
 //! policy, the `unserialize` and outbound-URL targets).
 //!
 //! * Storage is one fixed, inline table per worker ([`InputMemory`], about
-//!   20 KiB): no allocation, ever. It holds the values themselves (their first
+//!   22 KiB): no allocation, ever. It holds the values themselves (their first
 //!   [`CORR_MAX_VALUE_BYTES`] bytes), is zeroed when the request ends, and nothing in
 //!   it is ever logged.
 //! * When the table is full, what stays is decided by a keyed hash the client
@@ -671,7 +674,10 @@ impl InputMemory {
                 });
                 let bslash = e.flags & F_BSLASH != 0;
                 let hit = |kind| Some(SqlHit { source: source_from(e.source), kind });
-                if let Some(kind) = j.judge(p, p + l, bslash) {
+                // The stored start of a longer value is judged by its tokens
+                // alone; a value held whole by every rule.
+                let first = if full > l { j.judge_cut(p, p + l) } else { j.judge(p, p + l, bslash) };
+                if let Some(kind) = first {
                     return hit(kind);
                 }
                 if full > l && e.flags & F_TAIL != 0 && i != BODY_SLOT && p + full <= scan.len() {

@@ -324,8 +324,15 @@ impl<'a> SpanJudge<'a> {
         SpanJudge { q, lx, cur, body, walk: SQL_WALK_BUDGET }
     }
 
-    /// Judge the span `[s, e)`.
+    /// Judge the span `[s, e)`, the whole of a value.
     pub fn judge(&mut self, s: usize, e: usize) -> Verdict {
+        self.judge_ex(s, e, true)
+    }
+
+    /// Judge the span `[s, e)`. `whole`: the span's end is the value's end
+    /// (false for the stored first bytes of a longer value, whose last byte
+    /// says nothing about what the value does next).
+    pub fn judge_ex(&mut self, s: usize, e: usize, whole: bool) -> Verdict {
         if s >= e || e > self.q.len() || self.walk == 0 {
             return Verdict::Clear;
         }
@@ -351,8 +358,10 @@ impl<'a> SpanJudge<'a> {
                 Tok::Str | Tok::QIdent => {
                     let content_end = if t0.closed { t0.end - 1 } else { t0.end };
                     return if e <= content_end {
-                        if t0.kind == Tok::Str {
+                        if t0.kind == Tok::Str && whole {
                             self.in_string(&t0, e)
+                        } else if t0.kind == Tok::Str {
+                            Verdict::InString(self.q[t0.start])
                         } else {
                             Verdict::Clear
                         }
@@ -367,6 +376,13 @@ impl<'a> SpanJudge<'a> {
                 }
                 _ => {}
             }
+        }
+        // A value that is nothing but quote characters, correctly doubled, is
+        // found again one byte early, on the application's opening quote
+        // (`'` + `''''` holds `''''` twice). Quotes alone add no token but a
+        // literal, so a span of them inside one literal is never an event.
+        if t0.kind == Tok::Str && e <= t0.end && self.q[s..e].iter().all(|&b| b == self.q[t0.start]) {
+            return Verdict::Clear;
         }
         // In code: read the tokens the span touches.
         let mut lx = self.lx;
@@ -434,16 +450,22 @@ impl<'a> SpanJudge<'a> {
     }
 
     /// The span ends inside the content of the string literal `t`. It is
-    /// still an event when its LAST byte reaches past the span: a quote that
-    /// pairs with the quote after it (the value's `'` swallowed the
-    /// application's closing quote), or a backslash that escapes it. Neither
-    /// can come out of correct escaping, which doubles or escapes the value's
-    /// own quote and backslash inside the span.
+    /// still an event when its LAST byte reaches past the span: a backslash
+    /// (MySQL reading) that escapes the application's closing quote. That
+    /// cannot come out of correct escaping, which leaves a doubled backslash
+    /// there, never a backslash in front of a quote.
+    ///
+    /// A value whose last byte is the QUOTE is deliberately not an event
+    /// here. `'abc''` + the rest is what an unescaped `abc'` produces, and
+    /// `'abc'''` is what a correctly doubled `abc'` produces; in both the
+    /// value's bytes are followed by a quote, and telling them apart means
+    /// guessing at the application's template. The fuzz target found the
+    /// false positive; the miss is a value that ends exactly on its quote.
     fn in_string(&mut self, t: &Token, e: usize) -> Verdict {
         let q = self.q;
         let quote = q[t.start];
         let last = q[e - 1];
-        if last != quote && !(t.bs && last == b'\\') {
+        if !(t.bs && last == b'\\') {
             return Verdict::InString(quote);
         }
         // Re-read the literal up to the span's end to learn whether that
@@ -459,10 +481,9 @@ impl<'a> SpanJudge<'a> {
             let c = q[i];
             if (t.bs && c == b'\\') || c == quote {
                 if i == e - 1 {
-                    // Fresh at the span's last byte. A quote here is paired
-                    // with the next byte (or the literal would have closed);
-                    // a backslash matters when it eats the closing quote.
-                    return if c == quote || q.get(e) == Some(&quote) {
+                    // A fresh backslash at the span's last byte matters
+                    // when it eats the quote behind it.
+                    return if c == b'\\' && q.get(e) == Some(&quote) {
                         Verdict::Event(SqlKind::BreaksString)
                     } else {
                         Verdict::InString(quote)
@@ -489,15 +510,21 @@ fn is_dir(w: &[u8]) -> bool {
 /// MySQL reading only. The span sits inside a literal quoted with `quote`,
 /// but would it still on a server running with `NO_BACKSLASH_ESCAPES`? True
 /// when the span holds a quote that only the value's OWN backslash keeps from
-/// closing the literal. A quote escaped by a backslash in front of the span
-/// (the application's escaping) does not count.
+/// closing the literal.
+///
+/// A span with a backslash right in front of it is never judged here. In
+/// correctly escaped text every quote has an odd run of backslashes in front
+/// of it and every backslash of the value is doubled, so the value can sit
+/// verbatim inside its own escaped form only at an offset that cuts such a
+/// run (`\'abc` inside `\\\'abc`, `\\'` inside `\\\\''`); the byte before
+/// the span is then a backslash. An unescaped value sits behind the
+/// application's own text, which does not end in one.
 pub fn own_backslash_quote(q: &[u8], s: usize, e: usize, quote: u8) -> bool {
     let e = e.min(q.len());
-    let mut i = s;
-    // The span's first byte is escaped by the application's backslash.
     if s > 0 && s < e && q[s - 1] == b'\\' {
-        i += 1;
+        return false;
     }
+    let mut i = s;
     while i < e {
         match q[i] {
             b'\\' => {
@@ -536,9 +563,22 @@ impl<'a> QueryJudge<'a> {
     /// backslash (so the `NO_BACKSLASH_ESCAPES` question is worth asking).
     /// Starts must not decrease from call to call.
     pub fn judge(&mut self, s: usize, e: usize, own_bslash: bool) -> Option<SqlKind> {
-        let va = self.a.judge(s, e);
+        self.judge_ex(s, e, own_bslash, true)
+    }
+
+    /// The span is the stored first bytes of a longer value: only what the
+    /// tokens say counts. The two rules that read meaning into a value's own
+    /// backslashes need the value's true end and its true alignment, and a
+    /// cut value has neither (the first 128 bytes of a long run of
+    /// backslashes sit at every offset of its own escaped form).
+    pub fn judge_cut(&mut self, s: usize, e: usize) -> Option<SqlKind> {
+        self.judge_ex(s, e, false, false)
+    }
+
+    fn judge_ex(&mut self, s: usize, e: usize, own_bslash: bool, whole: bool) -> Option<SqlKind> {
+        let va = self.a.judge_ex(s, e, whole);
         if let Some(b) = self.b.as_mut() {
-            return match (va, b.judge(s, e)) {
+            return match (va, b.judge_ex(s, e, whole)) {
                 (Verdict::Event(k), Verdict::Event(_)) => Some(k),
                 _ => None,
             };
@@ -683,8 +723,16 @@ mod tests {
             assert_eq!(j("SELECT * FROM t WHERE n = 'abc' -- '", "abc' -- ", d), Some(SqlKind::BreaksString));
             assert_eq!(j("SELECT * FROM t WHERE n = \"a\" OR \"\"=\"\"", "a\" OR \"\"=\"", d), Some(SqlKind::BreaksString));
             assert_eq!(j("SELECT `a`, `b` FROM t", "a`, `b", d), Some(SqlKind::BreaksQuotedIdent));
-            // The value ends with the quote that closes the literal.
-            assert_eq!(j("SELECT 1 FROM t WHERE n = 'abcdefg''", "abcdefg'", d), Some(SqlKind::BreaksString));
+            // A value that ENDS on its quote is not told apart from the same
+            // value correctly doubled (`'abcdefg'''`): no event either way.
+            assert_eq!(j("SELECT 1 FROM t WHERE n = 'abcdefg''", "abcdefg'", d), None);
+            assert_eq!(j("SELECT 1 FROM t WHERE n = 'abcdefg'''", "abcdefg'", d), None);
+            assert_eq!(j("SELECT 1 FROM t WHERE n LIKE '%abcdefg''%'", "abcdefg'", d), None);
+            // Eight quotes, doubled, are found again on the opening quote.
+            let q = "SELECT 1 FROM t WHERE n = '''''''''''''''''' AND m = 1";
+            let s = q.find('\'').unwrap();
+            assert_eq!(judge_span(q.as_bytes(), s, s + 8, d), None);
+            assert_eq!(judge_span(q.as_bytes(), s + 1, s + 9, d), None);
         }
         // A doubled quote inside the value stays in the literal.
         for d in BOTH {
@@ -821,6 +869,13 @@ mod tests {
         for d in BOTH {
             assert_eq!(judge_span(q.as_bytes(), s, s + "' OR 1=1 -- ".len(), d), None, "{d:?}");
         }
+        // The value sits verbatim inside its own escaped form only where a
+        // backslash run is cut; the byte before the span is a backslash.
+        let q = r"SELECT * FROM t WHERE a = '\\\'abcdefg' AND b = 1";
+        assert_eq!(j(q, r"\'abcdefg", Dialect::MySql), None);
+        let q = r"SELECT * FROM t WHERE a LIKE '%\\\\''' AND b = 1";
+        let s = q.find("%").unwrap() + 3;
+        assert_eq!(judge_span(q.as_bytes(), s, s + 3, Dialect::MySql), None);
         // A trailing backslash the application doubled.
         let q = r"SELECT * FROM t WHERE a = 'abcdefg\\' AND b = 1";
         assert_eq!(j(q, r"abcdefg\", Dialect::MySql), None);
@@ -835,11 +890,11 @@ mod tests {
         // To SQLite the backslash is a byte and nothing broke.
         assert_eq!(j(q, r"aaaaaaa\", Dialect::Ansi), None);
         assert_eq!(j(q, " OR 1=1 -- ", Dialect::Ansi), None);
-        // The same with a quote: the value's last byte pairs with the
-        // application's closing quote, in every reading.
+        // The same with a quote: the first half alone is not judged (it is
+        // what a doubled quote looks like), the second half is the event.
         let q = "SELECT * FROM t WHERE a = 'aaaaaaa'' AND b = ' OR 1=1 -- '";
         for d in BOTH {
-            assert_eq!(j(q, "aaaaaaa'", d), Some(SqlKind::BreaksString), "{d:?}");
+            assert_eq!(j(q, "aaaaaaa'", d), None, "{d:?}");
             assert_eq!(j(q, " OR 1=1 -- ", d), Some(SqlKind::CommentBoundary), "{d:?}");
         }
     }

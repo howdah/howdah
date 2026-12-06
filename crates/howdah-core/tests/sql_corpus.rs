@@ -221,3 +221,85 @@ fn the_detection_corpus_is_detected() {
         assert_eq!(hit.source, Source::Get, "detection case {i}");
     }
 }
+
+/// Micro-benchmark, not a test: what one query call costs. Run with
+/// `cargo test --release -p howdah-core --test sql_corpus -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_the_judge() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn time(label: &str, mut f: impl FnMut() -> bool) {
+        let n = 400_000u32;
+        let mut hits = 0u32;
+        for _ in 0..20_000 {
+            hits += f() as u32;
+        }
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            for _ in 0..n {
+                hits += f() as u32;
+            }
+            best = best.min(t.elapsed().as_nanos());
+        }
+        println!("{label:<64} {:>8.1} ns/call  (true: {})", best as f64 / n as f64, hits > 0);
+    }
+
+    /// A full table: 127 form-shaped values of 17 to 36 bytes, and `last`.
+    fn table(last: &str) -> InputMemory {
+        let mut m = InputMemory::new();
+        for i in 0..127u32 {
+            let v = format!("field-value-{i:04}-{}", "x".repeat((i % 20) as usize));
+            m.remember([Source::Get, Source::Post, Source::Cookie][i as usize % 3], v.as_bytes(), 8);
+        }
+        m.remember(Source::Get, last.as_bytes(), 8);
+        m
+    }
+    println!("size_of::<InputMemory>() = {} bytes", std::mem::size_of::<InputMemory>());
+
+    // A typical query: a WordPress post listing.
+    let typical = "SELECT SQL_CALC_FOUND_ROWS wp_posts.ID FROM wp_posts LEFT JOIN wp_term_relationships ON \
+        (wp_posts.ID = wp_term_relationships.object_id) WHERE 1=1 AND ( wp_term_relationships.term_taxonomy_id \
+        IN (12,15,19) ) AND wp_posts.post_type = 'post' AND (wp_posts.post_status = 'publish' OR \
+        wp_posts.post_status = 'private') GROUP BY wp_posts.ID ORDER BY wp_posts.post_date DESC LIMIT 0, 10";
+    let q = typical.as_bytes();
+    println!("typical query: {} bytes", q.len());
+
+    let empty = InputMemory::new();
+    time("empty table: probe", || black_box(&empty).probe_sql(black_box(q)));
+    let full = table("not in the query at all");
+    time("full table, no value in the query: probe", || black_box(&full).probe_sql(black_box(q)));
+
+    let m = table("a search term");
+    let benign = typical.replace("'post'", "'a search term'");
+    let b = benign.as_bytes();
+    time("full table, value inside a literal: probe + judge, no event", || {
+        black_box(&m).probe_sql(black_box(b)) && black_box(&m).find_sql(black_box(b), MySql).is_some()
+    });
+
+    let m = table("10 UNION SELECT 1");
+    let inj = format!("{typical} UNION SELECT 1");
+    let b = inj.as_bytes();
+    time("full table, injected value at the end: probe + judge, event", || {
+        black_box(&m).probe_sql(black_box(b)) && black_box(&m).find_sql(black_box(b), MySql).is_some()
+    });
+
+    // A large query: 64 KiB of INSERT rows, no remembered value in it.
+    let mut big = String::from("INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ");
+    let mut i = 0;
+    while big.len() < 64 * 1024 {
+        big.push_str(&format!("({i}, '_edit_lock', '17000000{i}:1'), "));
+        i += 1;
+    }
+    let bb = big.as_bytes();
+    let n = 2000;
+    let t = Instant::now();
+    let mut h = false;
+    for _ in 0..n {
+        h |= black_box(&full).probe_sql(black_box(bb));
+    }
+    let us = t.elapsed().as_micros() as f64 / n as f64;
+    println!("{:<64} {us:>8.1} us/call  (true: {h})", "full table, 64 KiB query, no value in it: probe");
+}

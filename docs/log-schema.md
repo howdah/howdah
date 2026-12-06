@@ -97,7 +97,7 @@ directory.
 |---|---|---|
 | 1 | Request-shape limits: multipart, input shape, request headers, the self-test marker, and the out-of-memory backstop | `max_parts`, `max_files`, `max_part_headers`, `max_part_header_bytes`, `max_field_name_len`, `max_filename_len`, `parse_memory_budget`, `malformed_multipart`, `upload_progress_abuse`, `self_test`, `max_input_vars`, `max_input_nesting_depth`, `max_input_key_bytes`, `max_request_headers`, `max_request_header_bytes`, `out_of_memory`, `startup_fatal`, `post_too_large`, `nesting_budget`, `parse_memory_estimate` |
 | 2 | Input inspection (the content classes are log-only by default; `cgi_arg_injection` blocks by default) | `sql_injection`, `path_traversal`, `command_injection`, `cgi_arg_injection` |
-| 3 | Sink hardening (log-only by default; `xxe` and the include/open wrapper firewall `include_wrapper`/`file_open` block by default) | `command_exec`, `include`, `eval`, `unserialize`, `phar`, `ssrf`, `include_wrapper`, `file_open`, `input_reaches_sink`, and the legacy-era sinks `mail_injection`, `preg_eval`, `create_function`, `assert_string`, `dangerous_callback`, `xxe`, `tls_verify` |
+| 3 | Sink hardening (log-only by default; `xxe` and the include/open wrapper firewall `include_wrapper`/`file_open` block by default) | `command_exec`, `include`, `eval`, `unserialize`, `phar`, `ssrf`, `include_wrapper`, `file_open`, `input_reaches_sink`, `sql_injection_at_query`, and the legacy-era sinks `mail_injection`, `preg_eval`, `create_function`, `assert_string`, `dangerous_callback`, `xxe`, `tls_verify` |
 | 4 | After-breach behaviour (log-only by default; inert until its lists are set; the file guards `file_delete` and the upload tier of `php_write` block by default, `secret_read` is opt-in) | `upload_exec`, `unexpected_binary`, `unexpected_egress`, `php_write`, `file_delete`, `secret_read` |
 
 The layer is computed from the rule by `rule_layer` in
@@ -177,6 +177,18 @@ call (`file_get_contents`, `fopen`, `get_headers`, `fsockopen`, `pfsockopen`,
 `stream_socket_client`, `curl_exec`), which is always `action: "log"`. The
 line never carries the value, a variable, key or header name, the sink
 argument, a URL or a host.
+
+The `sql_injection_at_query` rule (Layer 3, log-only by default) writes
+`<source> value changes the structure of the query passed to <function>
+(<match>)`. `<source>` is one of the six above. `<function>` is the database
+call as PHP names it (`mysqli_query`, `mysqli::prepare`, `PDO::query`,
+`SQLite3::exec`, `pg_query`, ...); a class that extends `PDO` is reported as
+`PDO`. `<match>` is one of `is the whole query`, `breaks out of a string
+literal`, `breaks out of a quoted identifier`, `spans a comment boundary`,
+`adds tokens in a numeric context` or `adds tokens outside a literal`.
+`action` is `log`, or `block` when `[sinks.sql_query] mode = "block"`
+refused the call. The line never carries the query, the value, a variable,
+key or header name, or a table or column name.
 
 A Layer 2 line names where the pattern was found: `<class> pattern in get
 variable '<name>'` (likewise `post`, `cookie`), `in path`, or `in json body

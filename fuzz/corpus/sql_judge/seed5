@@ -1,0 +1,2 @@
+€SELECT `a` FROM t /*!50000 WHERE */ c = E'x\'' # y
+name asc, d desc

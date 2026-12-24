@@ -206,6 +206,20 @@ extern "C" {
     /// A no-op when the worker was not tainted; allocates nothing.
     pub fn howdah_oom_recycle_if_tainted();
 
+    /// Record an uploaded temp file (path, device, inode) so ending the worker
+    /// can remove it (see `worker_exit.c`). `path` is NUL-terminated.
+    pub fn howdah_temp_note(path: *const ::std::ffi::c_char);
+
+    /// Forget the recorded temp files.
+    pub fn howdah_temp_clear();
+
+    /// Unlink the recorded temp files that are still the same file, then forget
+    /// them all. Async-signal-safe; allocates nothing.
+    pub fn howdah_temp_unlink_all();
+
+    /// `howdah_temp_unlink_all`, then `_exit(0)`.
+    pub fn howdah_end_worker() -> !;
+
     /// 1 iff the `memory_hard_limit_percent` ini directive is registered at
     /// runtime: upstream's out-of-memory fix (8.2.35/8.3.36/8.4.27/8.5.12) adds
     /// it, so its presence means the backstop should stay off (the engine

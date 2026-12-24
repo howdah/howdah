@@ -1273,6 +1273,9 @@ unsafe fn register_ini(module_number: c_int) {
 /// # Safety
 /// Called by PHP once at module shutdown.
 unsafe extern "C" fn mshutdown(_type: c_int, _module_number: c_int) -> c_int {
+    // A failed request startup makes php-fpm shut the module down and exit
+    // without running PHP's upload cleanup.
+    sys::howdah_temp_unlink_all();
     let slot = ptr::addr_of_mut!(sys::php_rfc1867_callback);
     slot.write(PRIOR);
     PRIOR = None;

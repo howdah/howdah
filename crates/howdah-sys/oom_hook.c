@@ -33,21 +33,18 @@
 #include "main/php.h"
 #include <stdint.h>   /* uint32_t — PHP 5.4's headers do not pull it in transitively */
 #include <string.h>   /* strlen */
-#include <unistd.h>   /* _exit */
 #include <stdarg.h>
 
-/* Exit 0 is the safe code: php-fpm's emergency_restart_threshold counts only
- * SIGSEGV/SIGBUS (no exit code affects it), and Apache prefork treats child
- * exit codes 3/7/15 specially (15 shuts the whole server down) — 0 avoids all
- * of that and logs a clean child exit. nginx answers the dropped FastCGI
- * connection with 502; the master forks a replacement worker. The event is
- * recorded in Howdah's own log. */
-#define HOWDAH_OOM_EXIT_CODE 0
+#include "howdah_sink.h" /* howdah_end_worker */
+
+/* Every exit below goes through howdah_end_worker() (worker_exit.c). nginx
+ * answers the dropped FastCGI connection with 502; the master forks a
+ * replacement worker. The event is recorded in Howdah's own log. */
 
 /* Rust decide callback. Return codes (see crates/howdah-ext/src/oom_filter.rs):
  *   0  chain to the prior zend_error_cb (let PHP handle the error)
- *   1  end the worker NOW with _exit() (the §4.6 backstop: OOM any phase, or a
- *      fatal during request startup) — before PHP longjmps
+ *   1  end the worker NOW with howdah_end_worker() (the §4.6 backstop: OOM in
+ *      any phase, or a fatal during request startup) — before PHP longjmps
  *   2  recycle-after (§4.7): a poisoning-class script fatal — mark the worker
  *      tainted and chain, so PHP renders its 500; the ext's post_deactivate
  *      then _exit()s the worker once this request's teardown is done.
@@ -119,7 +116,7 @@ static void howdah_oom_error_cb(int type, HOWDAH_FILE_T file, HOWDAH_LINE_T line
     if (howdah_oom_decide && message) {
         int r = howdah_oom_decide(type, ZSTR_VAL(message), ZSTR_LEN(message), howdah_oom_during_startup(),
                                   HOWDAH_FILE_PTR(file), HOWDAH_FILE_LEN(file), (uint32_t) line);
-        if (r == 1) _exit(HOWDAH_OOM_EXIT_CODE);
+        if (r == 1) howdah_end_worker();
         if (r == 2) howdah_oom_tainted = 1;
     }
     if (howdah_oom_prev_error_cb) howdah_oom_prev_error_cb(type, file, line, message);
@@ -130,7 +127,7 @@ static void howdah_oom_error_cb(int type, HOWDAH_FILE_T file, HOWDAH_LINE_T line
     if (howdah_oom_decide) {
         int r = howdah_oom_decide(type, format, format ? strlen(format) : 0, howdah_oom_during_startup(),
                                   HOWDAH_FILE_PTR(file), HOWDAH_FILE_LEN(file), (uint32_t) line);
-        if (r == 1) _exit(HOWDAH_OOM_EXIT_CODE);
+        if (r == 1) howdah_end_worker();
         if (r == 2) howdah_oom_tainted = 1;
     }
     if (howdah_oom_prev_error_cb) howdah_oom_prev_error_cb(type, file, line, format, args);
@@ -144,7 +141,7 @@ static void howdah_oom_error_cb(int type, HOWDAH_FILE_T file, HOWDAH_LINE_T line
  * otherwise reach the CVE-2026-109619 consumer. Allocates nothing. A no-op when
  * the worker was not tainted. */
 void howdah_oom_recycle_if_tainted(void) {
-    if (howdah_oom_tainted) _exit(HOWDAH_OOM_EXIT_CODE);
+    if (howdah_oom_tainted) howdah_end_worker();
 }
 
 /* Save the current zend_error_cb and install Howdah's. Call once at MINIT, and

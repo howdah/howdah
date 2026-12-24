@@ -1,0 +1,193 @@
+#!/bin/sh
+# In-container half of the temp-file cleanup lab (see temp_files.sh): one PHP
+# worker (php-fpm behind the nginx sidecar, or Apache mod_php prefork with one
+# child) with upload_tmp_dir pointing at an empty directory.
+#
+# Every row checks that the script ran with the uploads on disk before it looks
+# at what is left, so a refused or lost request cannot pass.
+#
+#   control  oom_exit = false: PHP's own fatal, PHP cleans up, 0 files left.
+#   leak     two uploads, then out-of-memory: worker replaced, 0 left.
+#   moved    move_uploaded_file() elsewhere first: the moved file is unchanged.
+#   renamed  moved to a new name inside upload_tmp_dir: the renamed file stays.
+#   recycle  recycle_on_fatal, upload then an uncaught Error (7.0+): 0 left.
+#   many     70 uploads, then out-of-memory: exactly 6 left (the table holds 64).
+#
+# Args: $1 cargo feature (php5|php7|php8); $2 results TSV; $3 fpm|apache.
+# Rows: phpver <TAB> sapi <TAB> scenario <TAB> PASS|FAIL|SKIP <TAB> detail
+set -u
+FEATURE="$1"
+RESULTS="$2"
+MODE="$3"
+WORK=/work; LOG=$WORK/events.log; MARK=$WORK/marker/ran
+UP=$WORK/up; KEPT=$WORK/kept; FILES=$WORK/files; OUT=/out
+if [ "$MODE" = apache ]; then S=apache; APP=/var/www/html; URL=http://127.0.0.1
+else S=fpm-nginx; APP=$WORK/app; URL=http://127.0.0.1:8080; fi
+mkdir -p "$APP" "$WORK/marker" "$UP" "$KEPT" "$FILES"
+: > "$LOG"; : > "$RESULTS"
+chmod 755 "$WORK"; chmod 777 "$WORK/marker" "$UP" "$KEPT"; chmod 666 "$LOG"
+PHPVER=$(php -r 'echo PHP_VERSION;' 2>/dev/null || echo unknown)
+record() { printf '%s\t%s\t%s\t%s\t%s\n' "$PHPVER" "$S" "$1" "$2" "$3" >> "$RESULTS"; echo "  [$PHPVER $S] $1 $2: $3" >&2; }
+
+echo "== [$PHPVER] building howdah-ext ($FEATURE) ==" >&2
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/t}"
+cd /src
+if ! cargo build -p howdah-ext --features "$FEATURE" --release 2>"$WORK/build.err"; then
+  tail -12 "$WORK/build.err" >&2; record build FAIL "cargo build failed"; exit 1
+fi
+cp "$CARGO_TARGET_DIR/release/libhowdah_ext.so" "$WORK/howdah.so"
+
+cat > "$APP/index.php" <<'PHP'
+<?php echo "OK pid=", getmypid(), "\n";
+PHP
+cat > "$APP/up.php" <<'PHP'
+<?php
+$dir = ini_get('upload_tmp_dir');
+// Proof for the lab that the uploads were on disk when the script ran.
+file_put_contents('/work/marker/ran', (string) count(glob($dir . '/*')));
+$do = isset($_GET['do']) ? $_GET['do'] : '';
+if ($do === 'moved') { move_uploaded_file($_FILES['f1']['tmp_name'], '/work/kept/moved'); }
+if ($do === 'renamed') { move_uploaded_file($_FILES['f1']['tmp_name'], $dir . '/renamed'); }
+if ($do === 'error') { throw new Error('uncaught for the lab'); }
+$a = array(); while (true) { $a[] = str_repeat('x', 1048576); }
+PHP
+cat > "$APP/info.php" <<'PHP'
+<?php ob_start(); phpinfo(INFO_MODULES); $h = ob_get_clean();
+if (preg_match('/OOM backstop[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m)) echo "OOMROW:", trim($m[1]);
+else echo "OOMROW:MISSING";
+PHP
+i=1; while [ "$i" -le 70 ]; do echo "upload $i for the temp-file lab" > "$FILES/f$i"; i=$((i+1)); done
+
+# Howdah's own count limits sit well above the 70-file row, so the request
+# reaches the script.
+limits() { printf '[limits]\nmax_files = 500\nmax_parts = 5000\n'; }
+limits > "$WORK/default.toml"
+{ echo 'oom_exit = false'; limits; } > "$WORK/oomoff.toml"
+{ echo 'recycle_on_fatal = true'; limits; } > "$WORK/recycle.toml"
+
+# ---- the server ---------------------------------------------------------------
+INI="memory_limit=32M display_errors=0 log_errors=1 max_file_uploads=100 upload_tmp_dir=$UP
+extension=$WORK/howdah.so howdah.log=$LOG"
+FPMPID=""
+: > "$WORK/fpm.out"; : > "$WORK/ap.err"
+if [ "$MODE" = apache ]; then
+  CONFD=$(php -r 'echo PHP_CONFIG_FILE_SCAN_DIR;'); [ -z "$CONFD" ] && CONFD=/usr/local/etc/php/conf.d
+  mkdir -p "$CONFD"
+  # One child, so getmypid() names the worker as it does with one fpm worker.
+  MPMCONF=/etc/apache2/conf-enabled/zz-temp.conf
+  [ -d /etc/apache2/conf-enabled ] || MPMCONF=/etc/apache2/apache2.conf
+  cat >> "$MPMCONF" <<'CONF'
+KeepAlive Off
+<IfModule mpm_prefork_module>
+  StartServers 1
+  MinSpareServers 1
+  MaxSpareServers 1
+  ServerLimit 1
+  MaxRequestWorkers 1
+  MaxConnectionsPerChild 0
+</IfModule>
+CONF
+  sed -i "s#^ErrorLog .*#ErrorLog $OUT/apache.err#" /etc/apache2/apache2.conf 2>/dev/null || true
+fi
+
+wait_up() {
+  _j=0
+  while [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$URL/" 2>/dev/null)" != 200 ]; do
+    _j=$((_j+1)); [ "$_j" -gt 100 ] && return 1; sleep 0.1
+  done
+}
+server_start() { # $1 = howdah.config
+  if [ "$MODE" = apache ]; then
+    { for kv in $INI; do echo "$kv"; done; echo "howdah.config=$1"; } > "$CONFD/zz-howdah.ini"
+    apache2ctl start 2>"$WORK/ap.err"
+  else
+    cat > "$WORK/fpm.conf" <<CONF
+[global]
+error_log = $OUT/fpm.err
+daemonize = no
+[www]
+user = root
+group = root
+listen = 127.0.0.1:9000
+pm = static
+pm.max_children = 1
+catch_workers_output = yes
+CONF
+    _d=""; for kv in $INI howdah.config="$1"; do _d="$_d -d $kv"; done
+    # shellcheck disable=SC2086
+    php-fpm -R -F -y "$WORK/fpm.conf" $_d > "$WORK/fpm.out" 2>&1 &
+    FPMPID=$!
+  fi
+  wait_up || { record server FAIL "never answered 200 with $1"; cat "$WORK/fpm.out" "$WORK/ap.err" >&2; exit 1; }
+}
+server_stop() {
+  if [ "$MODE" = apache ]; then
+    apache2ctl stop 2>/dev/null
+    _j=0; while curl -s -m 1 -o /dev/null "$URL/" 2>/dev/null; do _j=$((_j+1)); [ "$_j" -gt 60 ] && break; sleep 0.1; done
+  else
+    [ -n "$FPMPID" ] && kill "$FPMPID" 2>/dev/null; wait "$FPMPID" 2>/dev/null; FPMPID=""
+  fi
+}
+
+B="$WORK/resp.txt"
+get()     { curl -s -m 30 -o "$B" -w '%{http_code}' "$URL$1" 2>/dev/null || echo 000; }
+pid_now() { _p=""; _k=0; while [ -z "$_p" ] && [ "$_k" -lt 50 ]; do get / >/dev/null; _p=$(sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' "$B" | head -1); [ -z "$_p" ] && sleep 0.1; _k=$((_k+1)); done; echo "$_p"; }
+has()     { grep -q "$1" "$LOG"; }
+
+# send <do> <file count>: upload to up.php, then set CODE, P0, P1, SEEN, LEFT.
+# The follow-up request inside pid_now is answered only once the single worker
+# is done with (or has replaced the one that served) the upload.
+send() {
+  _do="$1"; _n="$2"
+  rm -rf "${UP:?}"/* "${KEPT:?}"/* "${MARK:?}"; : > "$LOG"
+  set --
+  _i=1; while [ "$_i" -le "$_n" ]; do set -- "$@" -F "f$_i=@$FILES/f$_i"; _i=$((_i+1)); done
+  P0=$(pid_now)
+  CODE=$(curl -s -m 60 -o "$B" -w '%{http_code}' "$@" "$URL/up.php?do=$_do" 2>/dev/null)
+  P1=$(pid_now)
+  SEEN=$(cat "$MARK" 2>/dev/null || echo none)
+  LEFT=$(ls -A "$UP" | wc -l | tr -d ' ')
+}
+detail() { echo "http=$CODE pid=$P0->$P1 uploads_in_script=$SEEN files_left=$LEFT log=$(tr -d '\n' < "$LOG" | head -c 160)"; }
+replaced() { [ -n "$P0" ] && [ -n "$P1" ] && [ "$P1" != "$P0" ]; }
+# The worker was ended for running out of memory, with <n> uploads held.
+ended_oom() { [ "$SEEN" = "$1" ] && has '"rule":"out_of_memory"' && replaced; }
+check() { # name, condition
+  if eval "$2"; then record "$1" PASS "$(detail)"; else record "$1" FAIL "$(detail)"; fi
+}
+
+# ---- rows ---------------------------------------------------------------------
+VERSION_ROW=$(php -d extension="$WORK/howdah.so" --ri howdah | grep '^Version => ')
+if [ -z "$VERSION_ROW" ]; then record loaded FAIL "php --ri howdah shows no version"; exit 1; fi
+
+server_start "$WORK/default.toml"
+get /info.php >/dev/null
+case "$(cat "$B")" in
+  "OOMROW:armed"*) record loaded PASS "$VERSION_ROW; $(cat "$B")" ;;
+  *) record loaded FAIL "server phpinfo: $(head -c 120 "$B")" ;;
+esac
+
+send leak 2
+check leak 'ended_oom 2 && [ "$LEFT" = 0 ]'
+send moved 1
+check moved 'ended_oom 1 && [ "$LEFT" = 0 ] && cmp -s "$KEPT/moved" "$FILES/f1"'
+send renamed 1
+check renamed 'ended_oom 1 && [ "$LEFT" = 1 ] && cmp -s "$UP/renamed" "$FILES/f1"'
+send many 70
+check many 'ended_oom 70 && [ "$LEFT" = 6 ]'
+server_stop
+
+server_start "$WORK/oomoff.toml"
+send control 2
+check control '[ "$SEEN" = 2 ] && [ "$LEFT" = 0 ] && [ "$P1" = "$P0" ] && ! has "\"rule\":\"out_of_memory\""'
+server_stop
+
+if [ "$FEATURE" = php5 ]; then
+  record recycle SKIP "no Error class before PHP 7.0"
+else
+  server_start "$WORK/recycle.toml"
+  send error 2
+  check recycle '[ "$SEEN" = 2 ] && has "\"rule\":\"fatal_recycle\"" && replaced && [ "$LEFT" = 0 ]'
+  server_stop
+fi
+echo "== [$PHPVER] $S rows done ==" >&2

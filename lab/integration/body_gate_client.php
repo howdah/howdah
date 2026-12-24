@@ -69,7 +69,9 @@ function run($raw, $port) {
     foreach (glob(TMP . '/*') as $x) { unlink($x); }
     touch(TMP, 1000000000);
     file_put_contents(LOG, '');
-    $o = array('status' => 0, 'body' => '', 'reusable' => false);
+    // The path as sent, without the query string: what an event must show as uri.
+    $path = preg_replace('/\?.*/', '', strtok(substr($raw, strpos($raw, ' ') + 1), ' '));
+    $o = array('path' => $path, 'status' => 0, 'body' => '', 'reusable' => false);
     if ($f = connect($port)) {
         send($f, $raw);
         list($o['status'], $o['body'], $o['reusable']) = receive($f);
@@ -88,7 +90,7 @@ function run($raw, $port) {
         if ($l !== '') { $j = json_decode($l, true); $o['events'][] = is_array($j) ? $j : array('rule' => 'NOT-JSON', 'action' => '', 'reason' => $l); }
     }
     $o['detail'] = "status={$o['status']} ran=" . (int) $o['ran'] . ' stored=' . (int) $o['stored'] . " left={$o['left']} events=" . count($o['events'])
-        . ($o['events'] ? ' first=' . $o['events'][0]['rule'] . '/' . $o['events'][0]['reason'] : '') . ' body=' . substr($o["body"], 0, 160);
+        . ($o['events'] ? ' uri=' . (isset($o['events'][0]['uri']) ? $o['events'][0]['uri'] : '') . ' first=' . $o['events'][0]['rule'] . '/' . $o['events'][0]['reason'] : '') . ' body=' . substr($o["body"], 0, 160);
     return $o;
 }
 // The body of the answer to one request on its own connection.
@@ -112,10 +114,11 @@ function refusal_body($body) {
     $tail = $sapi === 'cli-server' && version_compare($ver, '8.0', '<') ? '(HTTP\/1\.[01] 404 .*)?' : '';
     return (bool) preg_match("/^$own$tail\\z/s", $body);
 }
-function refused($o) {
+function refused($o, $uri = null) {
     $e = $o['events'] ? $o['events'][0] : null;
     return $o['status'] === 403 && refusal_body($o['body']) && !$o['ran'] && !$o['stored'] && $o['left'] === 0
         && count($o['events']) === 1 && $e['rule'] === 'multipart_not_allowed' && $e['action'] === 'block' && $e['reason'] === REASON
+        && $e['uri'] === ($uri === null ? $o['path'] : $uri)
         && !preg_match('/labf/', $o['log']);
 }
 function worked($o, $want = 'post=1 files=1') {
@@ -197,6 +200,12 @@ case 'block':
     }
     $o = upload('/admin/save', $port);
     row('unlisted', refused($o), $o['detail']);
+    $o = upload('/admin/save?token=' . VALUE, $port);
+    row('unlisted-query', refused($o, '/admin/save'), $o['detail']);
+    if ($sapi === 'fpm') { // Apache may answer 400 itself to a '#'.
+        $o = upload('/admin/save#/up', $port);
+        row('hash', refused($o), $o['detail']);
+    }
     // The front controller itself is not listed either.
     $o = upload('/index.php', $port);
     row('unlisted-front-controller', refused($o), $o['detail']);
@@ -204,7 +213,7 @@ case 'block':
     row('client-header-is-not-the-path', refused($o), $o['detail']);
     if ($sapi === 'fpm') {
         $o = upload('/up', 8081);
-        row('uri-missing', refused($o), $o['detail']);
+        row('uri-missing', refused($o, '/index.php'), $o['detail']);
     }
     // An ordinary Layer 1 refusal, on a listed path: the answer has the same shape.
     $many = '';
@@ -382,14 +391,14 @@ case 'script-path':
 case 'observe':
     info_row('observe');
     $a = upload('/orders/1/files', $port);
-    $b = upload('/orders/2/files', $port);
+    $b = upload('/orders/2/files?token=' . VALUE, $port);
     $p = array_merge(proposals($a), proposals($b));
     row('proposed-once', worked($a) && worked($b) && $a['pid'] === $b['pid']
         && $p === array("multipart_not_allowed/log proposed: [body_gate] multipart_paths = ['/orders/*/files']"), implode(' | ', $p) . " {$a['detail']}");
     $o = upload('/gone/upload?status=404', $port);
     row('not-after-404', $o['status'] === 404 && $o['ran'] && $o['stored'] && !proposals($o), implode(' | ', proposals($o)) . " {$o['detail']}");
-    $o = upload('/gone/upload', $port);
-    row('after-200', worked($o) && count(proposals($o)) === 1, implode(' | ', proposals($o)) . " {$o['detail']}");
+    $o = upload('/gone/upload?token=' . VALUE, $port);
+    row('after-200', worked($o) && count(proposals($o)) === 1 && $o['events'][0]['uri'] === '/gone/upload' && strpos($o['log'], VALUE) === false, implode(' | ', proposals($o)) . " {$o['detail']}");
     $o = upload('/up', $port);
     row('listed-not-proposed', worked($o) && !proposals($o), implode(' | ', proposals($o)) . " {$o['detail']}");
     // Too many headers: Howdah sees them only when the script reads $_SERVER. The

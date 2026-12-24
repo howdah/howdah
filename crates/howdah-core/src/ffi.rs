@@ -19,6 +19,7 @@
 //! * A ctx must not be used from two threads at once (PHP workers each own one).
 #![allow(non_camel_case_types)]
 
+use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -448,9 +449,19 @@ unsafe fn copy_str(p: *const c_char, len: usize) -> String {
     String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, len)).into_owned()
 }
 
-/// Longest client path an `input_encoding` event shows, as for the events that
-/// end a worker.
+/// Longest client path an event shows, as for the events that end a worker.
 const MAX_CLIENT_PATH: usize = 512;
+
+/// The path of a client's request URI: everything before the query string.
+fn client_path(uri: &[u8]) -> &[u8] {
+    uri.split(|&b| b == b'?').next().unwrap_or_default()
+}
+
+/// A client's path as an event shows it: as sent, but cut and made valid UTF-8
+/// (the JSON writer escapes the rest).
+fn shown_path(path: &[u8]) -> Cow<'_, str> {
+    String::from_utf8_lossy(&path[..path.len().min(MAX_CLIENT_PATH)])
+}
 
 /// What a request's one `input_encoding` line is about; a later kind replaces an
 /// earlier one.
@@ -551,9 +562,20 @@ impl howdah_ctx {
         if verdict == GateMode::Block as i32 {
             let rule = RuleId::MultipartNotAllowed;
             let hit = LimitHit { rule, severity: rule.severity(), detail: String::new() };
-            self.fold(Some(&hit), Action::Block, None);
+            let shown = self.body_gate_uri(uri).into_owned();
+            self.fold_at(Some(&hit), Action::Block, None, Some(&shown));
         }
         verdict
+    }
+
+    /// The `uri` of a body gate event: the path the client asked for, because the
+    /// operator has to list it, and behind a front controller the request's own
+    /// `uri` is the script. That one if the client's path is not known.
+    fn body_gate_uri<'a>(&'a self, uri: &'a [u8]) -> Cow<'a, str> {
+        match client_path(uri) {
+            [] => Cow::Borrowed(&self.meta.uri),
+            path => shown_path(path),
+        }
     }
 
     /// The observe line for an unlisted path, once per proposed entry, then one
@@ -572,7 +594,7 @@ impl howdah_ctx {
             }
             Seen::Again | Seen::Full => return None,
         };
-        Some(self.record(RuleId::MultipartNotAllowed, Action::Log, reason))
+        Some(self.record_at(RuleId::MultipartNotAllowed, Action::Log, reason, &self.body_gate_uri(uri)))
     }
 
     /// A Layer 3 event line: [`Self::record`], plus the executing `script`
@@ -738,12 +760,18 @@ impl howdah_ctx {
     /// Fold an already-resolved action into the sticky worst action; log only
     /// on escalation. `reason` overrides the rule's generic description.
     fn fold(&mut self, hit: Option<&LimitHit>, a: Action, reason: Option<&str>) {
+        self.fold_at(hit, a, reason, None);
+    }
+
+    /// [`Self::fold`] with another `uri` for the event; `None` is the request's own.
+    fn fold_at(&mut self, hit: Option<&LimitHit>, a: Action, reason: Option<&str>, uri: Option<&str>) {
         // A real hit always replaces a pending self_test-only line.
         if rank(a) > rank(self.worst) || (self.selftest_only && a != Action::Allow && hit.is_some()) {
             self.selftest_only = false;
             self.worst = a;
             if let Some(h) = hit {
-                self.stash(h.rule, a, reason.unwrap_or_else(|| describe(h.rule)));
+                let reason = reason.unwrap_or_else(|| describe(h.rule)).to_string();
+                self.log = Some(self.record_at(h.rule, a, reason, uri.unwrap_or(&self.meta.uri)));
             }
         }
     }
@@ -857,7 +885,7 @@ impl howdah_ctx {
         if !self.wants_encoding(EncodingFinding::Path) {
             return;
         }
-        let path = uri.split(|&b| b == b'?').next().unwrap_or_default();
+        let path = client_path(uri);
         let decoded = crate::inspect::percent_decode(path);
         let (seen, cut) = self.scanned(&decoded);
         let problem = match (first_problem(seen, Charset::Utf8, cut), first_problem(seen, self.charset, cut)) {
@@ -866,7 +894,7 @@ impl howdah_ctx {
             _ => return,
         };
         // Behind a front controller the request's own `uri` is the script.
-        let shown = String::from_utf8_lossy(&path[..path.len().min(MAX_CLIENT_PATH)]);
+        let shown = shown_path(path);
         // An exception is judged on the whole path: what the cut drops can be what
         // makes the path not plain.
         let whole = String::from_utf8_lossy(path);
@@ -8026,6 +8054,41 @@ mod tests {
             assert_eq!(gate_check(c, bad), 2, "{bad:x?}");
         }
         assert_eq!(unsafe { howdah_body_gate_check(c, std::ptr::null(), 0) }, 2);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn body_gate_events_show_the_path_the_client_asked_for() {
+        let uri = |line: &str| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(v["rule"], "multipart_not_allowed");
+            v["uri"].as_str().unwrap().to_string()
+        };
+        let long = format!("/{}", "a".repeat(600));
+        for (sent, shown) in [
+            (&b"/admin/save?token=SECRET"[..], "/admin/save"),
+            // As sent, so that the operator sees why it was refused.
+            (b"/up%2f..%2fadmin", "/up%2f..%2fadmin"),
+            (b"//up", "//up"),
+            (b"/up/../x", "/up/../x"),
+            (b"/admin.php#/upload", "/admin.php#/upload"),
+            (b"/caf\xe9", "/caf\u{fffd}"),
+            (long.as_bytes(), &long[..MAX_CLIENT_PATH]),
+            // Nothing to show: the request's own path, as for every other rule.
+            (b"", "/index.php"),
+            (b"?token=SECRET", "/index.php"),
+        ] {
+            let c = init("[body_gate]\nmode = \"block\"\n");
+            begin_at(c, "/index.php");
+            assert_eq!(gate_check(c, sent), 2);
+            let line = take(c).unwrap();
+            assert_eq!(uri(&line), shown);
+            assert!(!line.contains("SECRET"), "{line}");
+            unsafe { howdah_free(c) };
+        }
+        let c = init("[body_gate]\nmode = \"observe\"\n");
+        begin_at(c, "/index.php");
+        assert_eq!(uri(&gate_propose(c, b"/orders/1/files?token=SECRET").unwrap()), "/orders/1/files");
         unsafe { howdah_free(c) };
     }
 

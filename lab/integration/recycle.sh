@@ -1,16 +1,17 @@
 #!/bin/sh
 # §4.7 recycle-facet lab (host driver; design §4.7 + §5.6): when an ordinary
 # script throws a poisoning-class fatal DURING EXECUTION (an uncaught Error, a
-# parse/compile error, a failed require, max_execution_time) on an unpatched
-# engine, does the opt-in recycle facet end that worker AFTER the request —
-# before it can serve another and reach the CVE-2026-109619 consumer window —
-# while OOM and startup fatals keep §4.6's immediate exit and warnings pass
-# through untouched?
+# parse/compile error, a failed require, max_execution_time), does the opt-in
+# recycle facet end that worker before it can serve another request and reach the
+# CVE-2026-109619 consumer window, while OOM and startup fatals keep §4.6's
+# immediate exit and warnings pass through untouched?
 #
-# No attack request is needed. The facet is OFF by default and armed only on
-# UNPATCHED engines, so the container halves probe the engine and run the
-# matching branch (see recycle_container.sh for fpm-nginx, recycle_apache_container.sh
-# for Apache mod_php):
+# No attack request is needed. The facet is OFF by default. Turned on, it is armed
+# on patched engines too, because CVE-2026-129481 survives the upstream fix; only
+# oom_exit is limited to unpatched ones. On both SAPIs here it ends the worker at
+# the fatal, so the producing request's response is lost. The container halves
+# probe the engine and run the matching branch (see recycle_container.sh for
+# fpm-nginx, recycle_apache_container.sh for Apache mod_php):
 #
 #   OBSERVE (recycle_observe=true): a would-recycle line (rule fatal_recycle,
 #            action log) is written and the worker pid is UNCHANGED; the

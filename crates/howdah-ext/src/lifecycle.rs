@@ -96,6 +96,7 @@ pub(crate) unsafe extern "C" fn request_start() {
             }
         }
         begin();
+        crate::gate::arm();
     }));
 }
 
@@ -173,20 +174,23 @@ pub(crate) unsafe fn end_worker(rule: RuleId, reason: &str) -> ! {
 unsafe fn copy_request() {
     let o = &mut *ptr::addr_of_mut!(OUTER);
     let ri = &(*ptr::addr_of!(sys::sapi_globals)).request_info;
-    o.client_ip.set(remote_addr());
+    o.client_ip.set(server_var(b"REMOTE_ADDR\0").unwrap_or_default());
     o.method.set(bytes(ri.request_method));
     // The path only: a query string can carry secrets.
     o.uri.set(bytes(ri.request_uri).split(|&b| b == b'?').next().unwrap_or_default());
 }
 
-/// The server's own `getenv`, not `sapi_getenv()`: that one passes a copy
-/// through the input filter chain, so it would open the core request here.
-unsafe fn remote_addr<'a>() -> &'a [u8] {
-    const KEY: &[u8] = b"REMOTE_ADDR\0";
-    match (*ptr::addr_of!(sys::sapi_module)).getenv {
-        Some(getenv) => bytes(getenv(KEY.as_ptr() as _, (KEY.len() - 1) as _)),
-        None => &[],
-    }
+/// A variable the web server passed (`key` ends in NUL), or `None` if it passed
+/// none. The server's own `getenv`, not `sapi_getenv()`: that one passes a copy
+/// through the input filter chain, which would open the core request and let
+/// ext/filter change the value.
+///
+/// # Safety
+/// Called during an active request (NTS); the value lives as long as the request.
+pub(crate) unsafe fn server_var<'a>(key: &[u8]) -> Option<&'a [u8]> {
+    let getenv = (*ptr::addr_of!(sys::sapi_module)).getenv?;
+    let p = getenv(key.as_ptr() as _, (key.len() - 1) as _);
+    (!p.is_null()).then(|| bytes(p))
 }
 
 unsafe fn bytes<'a>(p: *const c_char) -> &'a [u8] {

@@ -1062,6 +1062,15 @@ int32_t howdah_aborted_include_armed(struct howdah_ctx *ctx);
 int32_t howdah_body_gate_mode(struct howdah_ctx *ctx);
 
 /**
+ * Number of `[body_gate] multipart_paths` entries (0 for NULL / panic). For
+ * `php --ri howdah`.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_body_gate_path_count(struct howdah_ctx *ctx);
+
+/**
  * Judge a multipart body sent to `uri` (the client's request URI, query string
  * and all): 0 the path is listed or the gate is off, 1 not listed (observe), 2
  * refused (block). A refusal is recorded like any Layer 1 block, so

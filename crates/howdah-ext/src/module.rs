@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use howdah_core::ffi as core;
 use howdah_sys as sys;
 
+use crate::gate;
 use crate::input_filter;
 use crate::lifecycle;
 use crate::logsink;
@@ -86,6 +87,8 @@ static mut DISP_RECYCLE: Option<CString> = None;
 static mut DISP_NESTED: Option<CString> = None;
 /// The aborted-include guard's state decided at first RINIT (phpinfo row).
 static mut DISP_ABORTED: Option<CString> = None;
+/// The body gate's mode decided at MINIT (phpinfo row).
+static mut DISP_GATE: Option<CString> = None;
 /// `[sinks] observe = true` in force (decided once at MINIT; phpinfo row).
 static mut SINKS_OBSERVE: bool = false;
 /// `[sinks.xml] external_entities = "deny"` in force (decided once).
@@ -231,6 +234,7 @@ pub(crate) unsafe fn maybe_begin() {
 /// # Safety
 /// Called by PHP once per request at shutdown.
 unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
+    let _ = catch_unwind(AssertUnwindSafe(|| gate::propose()));
     // NB: on a multipart request whose body is clean but where only a GET/COOKIE
     // variable tripped an input block, the multipart END path has already set
     // ENDED (and written any log line), so this guard is false and the
@@ -712,6 +716,7 @@ pub(crate) unsafe fn clear_request_state() {
     ENDED = false;
     MULTIPART = false;
     input_filter::INPUT_BLOCKED = false;
+    gate::reset();
     // The deferred refusal is request-local too. Its only heap value (a
     // pending request id) is `None` on the bailout path by construction (a
     // verdict is delivered Now only when nothing is pending), so this reset
@@ -1061,6 +1066,9 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
     // The 1.10 lifecycle guards, and the per-request clear of the temp-file table.
     let guards = catch_unwind(AssertUnwindSafe(|| install_lifecycle_guards())).unwrap_or(false);
 
+    // [body_gate]: armed per request by the request-start hook installed above.
+    let _ = catch_unwind(AssertUnwindSafe(|| DISP_GATE = Some(cstring(&gate::init()))));
+
     if backstop || guards {
         // The events written while ending a worker cannot allocate, so their
         // path and a fallback descriptor are made ready here.
@@ -1176,7 +1184,7 @@ unsafe fn install_aborted_include_guard() {
 }
 
 /// The running SAPI's name, e.g. `fpm-fcgi`; empty when it has none.
-unsafe fn sapi_name() -> String {
+pub(crate) unsafe fn sapi_name() -> String {
     let p = (*ptr::addr_of!(sys::sapi_module)).name;
     if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
 }
@@ -1407,6 +1415,9 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     }
     if let Some(a) = (*ptr::addr_of!(DISP_ABORTED)).as_ref() {
         row(b"Aborted include guard (aborted_include)\0", a.as_bytes_with_nul());
+    }
+    if let Some(g) = (*ptr::addr_of!(DISP_GATE)).as_ref() {
+        row(b"Body gate ([body_gate])\0", g.as_bytes_with_nul());
     }
     if *ptr::addr_of!(SINKS_OBSERVE) {
         row(

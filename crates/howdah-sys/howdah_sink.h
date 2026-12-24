@@ -207,6 +207,11 @@ void howdah_uninstall_request_hook(void);
  * if a request started between them. */
 unsigned long howdah_request_starts(void);
 
+/* Ask `refuse` before PHP parses this request's multipart body (request_hook.c).
+ * 1 from it: the body is not parsed. Call from the request-start callback. Returns
+ * 1 if the body is multipart and is now gated, else 0. Lasts for this request. */
+int howdah_gate_arm(int (*refuse)(void));
+
 /* Swap the apache2handler function virtual() (virtual_hook.c) so that `aborted`
  * is called when it returns from an include that was aborted. Call at first
  * RINIT. 1 installed, 0 not (below PHP 8.0), -1 not (no internal `virtual`). */

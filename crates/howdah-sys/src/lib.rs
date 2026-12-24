@@ -235,6 +235,13 @@ extern "C" {
     /// Take the request-start callback off again. Called from MSHUTDOWN.
     pub fn howdah_uninstall_request_hook();
 
+    /// Ask `refuse` before PHP parses this request's multipart body; 1 from it
+    /// keeps the body unparsed. Call from the request-start callback. 1 if the
+    /// body is multipart and is now gated, else 0.
+    pub fn howdah_gate_arm(
+        refuse: unsafe extern "C" fn() -> ::std::ffi::c_int,
+    ) -> ::std::ffi::c_int;
+
     /// Call `aborted` when `virtual()` returns from an include that was aborted
     /// (see `virtual_hook.c`). Call at first RINIT. 1 installed, 0 not (below
     /// PHP 8.0), -1 not (no internal `virtual` function). A call that started a

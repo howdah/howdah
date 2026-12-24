@@ -3460,6 +3460,19 @@ pub unsafe extern "C" fn howdah_body_gate_mode(ctx: *mut howdah_ctx) -> i32 {
     catch_unwind(AssertUnwindSafe(|| (*ctx).body_gate_mode() as i32)).unwrap_or(0)
 }
 
+/// Number of `[body_gate] multipart_paths` entries (0 for NULL / panic). For
+/// `php --ri howdah`.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_body_gate_path_count(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| (*ctx).gate_paths.len().min(i32::MAX as usize) as i32)).unwrap_or(0)
+}
+
 /// Judge a multipart body sent to `uri` (the client's request URI, query string
 /// and all): 0 the path is listed or the gate is off, 1 not listed (observe), 2
 /// refused (block). A refusal is recorded like any Layer 1 block, so
@@ -7391,6 +7404,16 @@ mod tests {
         }
         assert_eq!(unsafe { howdah_body_gate_check(c, std::ptr::null(), 0) }, 2);
         unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn body_gate_counts_its_paths() {
+        for (toml, n) in [("", 0), ("[body_gate]\nmultipart_paths = ['/up', '/files/*/add']\n", 2)] {
+            let c = init(toml);
+            assert_eq!(unsafe { howdah_body_gate_path_count(c) }, n, "{toml}");
+            unsafe { howdah_free(c) };
+        }
+        assert_eq!(unsafe { howdah_body_gate_path_count(std::ptr::null_mut()) }, 0);
     }
 
     #[test]

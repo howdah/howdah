@@ -32,6 +32,38 @@ unsigned long howdah_request_starts(void) {
     return howdah_rq_starts;
 }
 
+/* The body gate (design §4.3). PHP keeps the reader and the parser of the request
+ * body it chose in SG(request_info).post_entry. For a multipart body, point that
+ * at a copy whose parser asks the gate first. PHP's own table is not touched, so
+ * it does not matter that mbstring replaces its entries, and request_parse_body()
+ * looks the entry up again there and gets the original. */
+static sapi_post_entry howdah_gate_entry;
+static int (*howdah_gate_refuse)(void) = NULL;
+static void (*howdah_gate_parse)(char *content_type_dup, void *arg) = NULL;
+
+static SAPI_POST_HANDLER_FUNC(howdah_gate_handler) {
+    if (howdah_gate_refuse()) {
+        return; /* PHP goes on as if the body held no fields */
+    }
+    howdah_gate_parse(content_type_dup, arg);
+}
+
+/* See howdah_sink.h. */
+int howdah_gate_arm(int (*refuse)(void)) {
+    const sapi_post_entry *pe = SG(request_info).post_entry;
+
+    /* Only the multipart entry has no reader: its parser reads the body itself. */
+    if (!pe || pe->post_reader || !pe->post_handler) {
+        return 0;
+    }
+    howdah_gate_entry = *pe;
+    howdah_gate_parse = pe->post_handler;
+    howdah_gate_refuse = refuse;
+    howdah_gate_entry.post_handler = howdah_gate_handler;
+    SG(request_info).post_entry = &howdah_gate_entry;
+    return 1;
+}
+
 /* Call once at MINIT. A second call only refreshes the callback. */
 void howdah_install_request_hook(void (*cb)(void)) {
     howdah_rq_cb = cb;

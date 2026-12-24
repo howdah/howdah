@@ -206,6 +206,9 @@ void howdah_uninstall_request_hook(void);
 /* How many requests this process has started. It moves between two points only
  * if a request started between them. */
 unsigned long howdah_request_starts(void);
+/* Pass one made-up variable to the installed sapi_module.input_filter, to learn
+ * whether ours is still reached. Call during a request. */
+void howdah_probe_input_filter(void);
 
 /* Ask `refuse` before PHP parses this request's multipart body (request_hook.c).
  * 1 from it: the body is not parsed. Call from the request-start callback. Returns

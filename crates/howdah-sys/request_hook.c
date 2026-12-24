@@ -9,6 +9,7 @@
  * that is not multipart. howdah_set_before_read() covers that. */
 #include "main/php.h"
 #include "SAPI.h"
+#include "main/php_variables.h" /* PARSE_STRING */
 
 #include "howdah_sink.h"
 
@@ -30,6 +31,21 @@ static unsigned int howdah_input_filter_init(void) {
 
 unsigned long howdah_request_starts(void) {
     return howdah_rq_starts;
+}
+
+/* See howdah_sink.h. */
+void howdah_probe_input_filter(void) {
+    char *val;
+
+    if (!sapi_module.input_filter) {
+        return;
+    }
+    val = estrdup("127.0.0.1");
+    /* The very call sapi_getenv() makes, so every filter is used to it. */
+    sapi_module.input_filter(PARSE_STRING, (char *) "REMOTE_ADDR", &val, strlen(val), NULL);
+    if (val) {
+        efree(val);
+    }
 }
 
 /* The body gate (design §4.3). PHP keeps the reader and the parser of the request

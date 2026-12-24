@@ -46,10 +46,16 @@ fpm detect detect 8080
 if [ "$FEATURE" = php5 ]; then fpm raw-post-data block 8080 always_populate_raw_post_data=1; fi
 case "$PHPVER" in 8.3.*)
   # After Howdah, because its extension= line comes later.
-  other_ext replaces; other_ext chains -DCHAIN; other_ext init-only -DINIT_ONLY
+  other_ext replaces; other_ext chains -DCHAIN; other_ext init-only -DINIT_ONLY; other_ext filter-only -DFILTER_ONLY
   fpm hook-replaced block 8080 "extension=$WORK/replaces.so"
   fpm hook-replaced-init-only block 8080 "extension=$WORK/init-only.so"
-  fpm hook-replaced-unused no-gate 8080 "extension=$WORK/replaces.so"
+  fpm default-replaced default 8080 "extension=$WORK/replaces.so"
+  fpm default-filter-only default 8080 "extension=$WORK/filter-only.so"
+  fpm default-chained default 8080 "extension=$WORK/chains.so"
+  fpm default-init-only default 8080 "extension=$WORK/init-only.so"
+  FIRST="extension=$WORK/replaces.so"; fpm default-loaded-before default 8080; FIRST=""
+  fpm filter-replaced block 8080 "extension=$WORK/filter-only.so"
+  fpm mode-off-replaced off 8080 "extension=$WORK/replaces.so"
   fpm hook-chained block 8080 "extension=$WORK/chains.so"
   FIRST="extension=$WORK/replaces.so"; fpm loaded-before block 8080; FIRST=""
 esac
@@ -66,6 +72,13 @@ cli block block
 cli no-post-reading block enable_post_data_reading=0
 cli observe observe
 cli off off
+case "$PHPVER" in 8.3.*)
+  cli default-replaced default "extension=$WORK/replaces.so"
+  cli default-chained default "extension=$WORK/chains.so"
+  SAPI=cli; write_ini default "extension=$WORK/replaces.so"; php -r 'echo 1;' > /dev/null
+  if grep -q 'howdah: another extension' "$WORK/php.err"; then record default-replaced FAIL "$(cat "$WORK/php.err")"; else record default-replaced PASS "no warning on the command line"; fi
+  SAPI=cli-server
+esac
 case "$PHPVER" in
   5.*) record failed-startup SKIP "after such a request this server answers nothing more, also without Howdah" ;;
   8.*) record failed-startup SKIP "from 8.0 this server ends a request that failed to start like any other" ;;

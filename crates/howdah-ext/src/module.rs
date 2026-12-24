@@ -307,7 +307,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     lifecycle::request_active();
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::Relaxed) && !CTX.is_null() {
-        let _ = catch_unwind(AssertUnwindSafe(|| check_request_hook()));
+        let _ = catch_unwind(AssertUnwindSafe(|| check_replaced_hooks()));
         let _ = catch_unwind(AssertUnwindSafe(|| {
             INSPECT_ARMED.store(core::howdah_inspect_armed(CTX) != 0, Ordering::Relaxed);
             if core::howdah_sink_armed(CTX, core::HOWDAH_SINK_PHAR) != 0 {
@@ -526,16 +526,41 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     SUCCESS
 }
 
-/// First RINIT: if the request-start hook was replaced, the guards that depend on
-/// it are off, so say so in phpinfo and once in the SAPI error log.
-/// `install_aborted_include_guard` leaves that guard off and sets its row.
+/// First RINIT: if another extension replaced the request-start hook or the input
+/// filter, say in the SAPI error log, in one line, what no longer works.
 ///
 /// # Safety
 /// Called from the first `rinit` of a process.
-unsafe fn check_request_hook() {
-    if !lifecycle::hook_replaced() {
+unsafe fn check_replaced_hooks() {
+    let guards = if lifecycle::hook_replaced() { lost_guards() } else { Vec::new() };
+    // A command-line script has no request input to check.
+    let checks = if sapi_name() == "cli" { Vec::new() } else { core::howdah_input_checks(CTX) };
+    let checks = if !checks.is_empty() && input_filter::replaced() { checks } else { Vec::new() };
+    let mut lost = Vec::new();
+    if !guards.is_empty() {
+        lost.push(format!("request-start hook, so these guards are off: {}.", guards.join(", ")));
+    }
+    if !checks.is_empty() {
+        lost.push(format!(
+            "input filter, so these checks no longer see input variables (GET, POST, cookies, request headers): {}.",
+            checks.join(", ")
+        ));
+    }
+    if lost.is_empty() {
         return;
     }
+    let c = cstring(&format!(
+        "howdah: another extension replaced Howdah's {} Load howdah.so after that extension, then restart \
+         php-fpm/Apache.",
+        lost.join(" It also replaced Howdah's ")
+    ));
+    sys::howdah_sys_log_err(c.as_ptr());
+}
+
+/// The guards that a replaced request-start hook turns off, with their phpinfo
+/// rows set to say so. `install_aborted_include_guard` leaves that guard off and
+/// sets its row.
+unsafe fn lost_guards() -> Vec<&'static str> {
     let mut lost = Vec::new();
     if gate::on() {
         DISP_GATE = Some(cstring(HOOK_REPLACED));
@@ -548,22 +573,7 @@ unsafe fn check_request_hook() {
     if sys::PHP_VERSION_ID >= 80000 && core::howdah_aborted_include_armed(CTX) != 0 && sapi_name() == "apache2handler" {
         lost.push("aborted_include");
     }
-    if lost.is_empty() {
-        return;
-    }
-    let ours: input_filter::InputFilter = Some(input_filter::filter);
-    let filter = (*ptr::addr_of!(sys::sapi_module)).input_filter;
-    let inputs = if filter.map(|f| f as usize) == ours.map(|f| f as usize) {
-        ""
-    } else {
-        " Howdah's checks on input variables do not run either."
-    };
-    let c = cstring(&format!(
-        "howdah: another extension replaced Howdah's request-start hook, so these guards are off: {}.{inputs} \
-         Load howdah.so after that extension, then restart php-fpm/Apache.",
-        lost.join(", ")
-    ));
-    sys::howdah_sys_log_err(c.as_ptr());
+    lost
 }
 
 /// Layer-4 RINIT main-script exec-dir check. When the EXEC_DIR facet is armed,

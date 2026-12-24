@@ -2713,6 +2713,40 @@ pub unsafe extern "C" fn howdah_inspect_value(
     })
 }
 
+/// The active checks that see input variables only through PHP's input filter, by
+/// the name a warning can use. Rust-only, not part of the C ABI: for the glue's
+/// startup check that the filter is still in place.
+///
+/// # Safety
+/// `ctx` NULL or live.
+pub unsafe fn howdah_input_checks(ctx: *const howdah_ctx) -> Vec<&'static str> {
+    if ctx.is_null() {
+        return Vec::new();
+    }
+    let config = &(*ctx).config;
+    let any_on = |rules: &[RuleId]| {
+        rules.iter().any(|&rule| {
+            let hit = LimitHit { rule, severity: rule.severity(), detail: String::new() };
+            decide(Some(&hit), config.mode, &config.rule_modes) != Action::Allow
+        })
+    };
+    let ins = &config.inspect;
+    let inspects = ins.effective_mode(config.mode) != Mode::Off
+        && (ins.sqli || ins.traversal || ins.cmdi || ins.encoding_on(config.mode));
+    let limits = [RuleId::MaxInputVars, RuleId::MaxInputNestingDepth, RuleId::MaxInputKeyBytes, RuleId::NestingBudget];
+    let headers = [RuleId::MaxRequestHeaders, RuleId::MaxRequestHeaderBytes];
+    [
+        (any_on(&limits), "the input-variable limits"),
+        (any_on(&headers), "the request-header limits"),
+        (inspects, "[inspect]"),
+        ((*ctx).correlate_mode != Mode::Off, "input_reaches_sink"),
+        ((*ctx).sql_mode != Mode::Off, "sql_injection_at_query"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect()
+}
+
 /// What `input_encoding` checks against, or `None` when it is off. Rust-only, not
 /// part of the C ABI: for the glue's startup decision and phpinfo.
 ///
@@ -7541,6 +7575,30 @@ mod tests {
             howdah_free(d);
             howdah_free(off);
         }
+    }
+
+    #[test]
+    fn input_checks_names_only_what_is_on() {
+        let names = |toml: &str| {
+            let c = init(toml);
+            let n = unsafe { howdah_input_checks(c) };
+            unsafe { howdah_free(c) };
+            n
+        };
+        let limits = ["the input-variable limits", "the request-header limits"];
+        let all = [limits[0], limits[1], "[inspect]", "input_reaches_sink", "sql_injection_at_query"];
+        assert_eq!(names(""), all);
+        assert_eq!(names("mode = \"detect\""), all);
+        assert!(names("mode = \"off\"").is_empty());
+        assert_eq!(names("[inspect]\nenabled = false\n[sinks]\nenabled = false"), limits);
+        assert_eq!(names("[inspect]\nmode = \"off\"\n[sinks.sql_query]\nmode = \"off\""), [limits[0], limits[1], "input_reaches_sink"]);
+        // Every check that reads a value is off, one by one.
+        let sinks = "[sinks]\nenabled = false";
+        assert_eq!(names(&format!("[inspect]\nsqli = false\ntraversal = false\ncmdi = false\nencoding = \"off\"\n{sinks}")), limits);
+        assert_eq!(names(&format!("[inspect]\nsqli = false\ntraversal = false\ncmdi = false\n{sinks}")), all[..3]);
+        let no_headers = "[rules]\nmax_request_headers = \"off\"\nmax_request_header_bytes = \"off\"\n[inspect]\nenabled = false\n";
+        assert_eq!(names(&format!("{no_headers}{sinks}")), limits[..1]);
+        assert!(unsafe { howdah_input_checks(std::ptr::null()) }.is_empty());
     }
 
     // ---- input_encoding -------------------------------------------------------

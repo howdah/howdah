@@ -238,6 +238,10 @@ extern "C" {
     /// How many times the request-start callback's hook ran in this process.
     pub fn howdah_request_starts() -> ::std::ffi::c_ulong;
 
+    /// Pass one made-up variable to the installed input filter. Call during a
+    /// request.
+    pub fn howdah_probe_input_filter();
+
     /// Ask `refuse` before PHP parses this request's multipart body; 1 from it
     /// keeps the body unparsed. Call from the request-start callback. 1 if the
     /// body is multipart and is now gated, else 0.

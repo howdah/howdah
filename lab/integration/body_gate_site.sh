@@ -74,6 +74,7 @@ printf 'mode = "detect"\n[body_gate]\nmode = "block"\n%s\n' "$LIST" > "$WORK/det
 # The memory error of the failed-startup row must be PHP's own.
 printf '[rules]\nparse_memory_estimate = "off"\n[body_gate]\nmode = "observe"\n' > "$WORK/failed-startup.toml"
 printf 'mode = "block"\n' > "$WORK/no-gate.toml"
+: > "$WORK/default.toml"
 printf 'mode = "off"\n[body_gate]\nmode = "block"\n%s\n' "$LIST" > "$WORK/off.toml"
 printf "[body_gate]\nmode = \"block\"\nmultipart_paths = ['/index.php']\n" > "$WORK/script-path.toml"
 

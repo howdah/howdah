@@ -129,9 +129,9 @@ function proposals($o) {
     return $p;
 }
 function upload($path, $port, $type = FORM, $headers = '') { return run(request('POST', $path, $type, form(), $headers), $port); }
-// Lines in PHP's error log that say another extension replaced the hook.
+// Lines in PHP's error log that say another extension replaced one of our hooks.
 function hook_warnings() {
-    preg_match_all('/howdah: .*request-start hook.*/', (string) file_get_contents('/work/php.err'), $m);
+    preg_match_all('/howdah: another extension replaced.*/', (string) file_get_contents('/work/php.err'), $m);
     return $m[0];
 }
 
@@ -168,6 +168,14 @@ function info_row($want, $which = 'phpinfo') {
     $keys = array('phpinfo' => 'ROW', 'nested-row' => 'NESTED', 'aborted-row' => 'ABORTED');
     $key = $keys[$which];
     row($which, strpos($b, "$key:$want.") !== false, substr($b, 0, 300));
+}
+// How many input_encoding events one bad GET value gives: 1 if Howdah sees input
+// variables, 0 if not.
+function input_seen($port) {
+    $n = 0;
+    $o = run(request('GET', '/index.php?q=%ff'), $port);
+    foreach ($o['events'] as $e) { $n += $e['rule'] === 'input_encoding'; }
+    return $n;
 }
 // The upload-progress entry PHP stores in the session while it parses a body.
 function progress($path, $id) {
@@ -298,9 +306,34 @@ case 'hook-replaced-init-only':
         row('own-upload-removed', strpos($seen, 'uploads=1') !== false && $p1 !== $p2 && $left === 0, "left=$left worker=$p1->$p2 script_saw=[$seen]");
     }
     break;
-case 'hook-replaced-unused':
+// The default configuration on php-fpm and the CLI server: no guard needs the
+// hook, but the checks on input variables need the filter.
+case 'default-replaced':
+case 'default-filter-only':
     info_row('off');
     info_row('off (not mod_php)', 'nested-row');
+    $seen = input_seen($port);
+    $w = hook_warnings();
+    row('one-warning', count($w) === 1 && !$seen && strpos($w[0], 'guards are off') === false
+        && strpos($w[0], 'input variables (GET, POST, cookies, request headers): the input-variable limits, the request-header limits, [inspect], input_reaches_sink, sql_injection_at_query.') !== false,
+        "seen=$seen warnings=" . count($w) . ' ' . implode(' | ', $w));
+    break;
+case 'default-chained':
+case 'default-loaded-before':
+case 'default-init-only':
+    $seen = input_seen($port);
+    row('works-without-warning', $seen === 1 && !hook_warnings(), "seen=$seen " . implode(' | ', hook_warnings()));
+    break;
+case 'filter-replaced':
+    // The gate does not need the filter.
+    info_row('block, 2 path(s)');
+    $o = upload('/admin/save', $port);
+    $w = hook_warnings();
+    row('gate-works-one-warning', refused($o) && count($w) === 1 && strpos($w[0], 'guards are off') === false && strpos($w[0], 'input variables') !== false,
+        'warnings=' . count($w) . ' ' . implode(' | ', $w) . " {$o['detail']}");
+    break;
+case 'mode-off-replaced':
+    info_row('off');
     row('no-warning', !hook_warnings(), implode(' | ', hook_warnings()));
     break;
 case 'hook-chained':

@@ -65,6 +65,26 @@ pub(crate) type InputFilter =
 // returns Block for an input variable; read and cleared by RSHUTDOWN.
 pub(crate) static mut INPUT_BLOCKED: bool = false;
 
+/// The next variable is [`replaced`]'s made-up one.
+static mut PROBING: bool = false;
+
+/// Did another extension put its own input filter in place of ours, without
+/// calling ours? One that is installed above ours and chains is fine, so a filter
+/// that is not ours is tried out.
+///
+/// # Safety
+/// Called during an active request (NTS); after MINIT.
+pub(crate) unsafe fn replaced() -> bool {
+    let ours: InputFilter = Some(filter);
+    let installed = (*ptr::addr_of!(sys::sapi_module)).input_filter;
+    if installed.map(|f| f as usize) == ours.map(|f| f as usize) {
+        return false;
+    }
+    PROBING = true;
+    sys::howdah_probe_input_filter();
+    std::mem::replace(&mut *ptr::addr_of_mut!(PROBING), false)
+}
+
 /// Installed as `sapi_module.input_filter` by MINIT (saving the prior into
 /// [`module::PRIOR_INPUT_FILTER`]).
 ///
@@ -85,8 +105,13 @@ pub(crate) unsafe extern "C" fn filter(
     // Layer-2 value scanning runs in its OWN guard, after Layer 1's `process`
     // result is captured: a scan panic means "no scan" and can never flip
     // Layer 1's drop verdict.
-    let drop_var = catch_unwind(AssertUnwindSafe(|| process(arg, var, val, val_len))).unwrap_or(false);
-    let _ = catch_unwind(AssertUnwindSafe(|| inspect_value(arg, var, val, val_len)));
+    let mut drop_var = false;
+    if *ptr::addr_of!(PROBING) {
+        PROBING = false; // reached; the variable is not the client's
+    } else {
+        drop_var = catch_unwind(AssertUnwindSafe(|| process(arg, var, val, val_len))).unwrap_or(false);
+        let _ = catch_unwind(AssertUnwindSafe(|| inspect_value(arg, var, val, val_len)));
+    }
 
     if drop_var {
         // The core decided Block: drop THIS variable (return 0, do not chain) to

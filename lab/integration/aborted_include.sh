@@ -50,5 +50,5 @@ echo
 echo "=================== aborted_include results =================="
 cat "$ALL"
 echo
-awk -F'\t' '{tot++; c[$3]++} END{printf "rows: %d   PASS: %d   FAIL: %d   NOT-RUN: %d\n", tot, c["PASS"], c["FAIL"], c["NOT-RUN"]}' "$ALL"
+awk -F'\t' '{tot++; c[$3]++} END{printf "rows: %d   PASS: %d   FAIL: %d   SKIP: %d   NOT-RUN: %d\n", tot, c["PASS"], c["FAIL"], c["SKIP"], c["NOT-RUN"]}' "$ALL"
 if grep -q "	FAIL	" "$ALL"; then exit 1; fi

@@ -19,6 +19,11 @@
 #   uerrh (handled E_USER_ERROR), req (missing require),
 #   disci (the client stops reading, ignore_user_abort on),
 #   shutdown (virtual() called as a shutdown function: no script frame)
+# The quiet-* rows need the whole page as well: virtual() nested in virtual(),
+# from a destructor, through call_user_func, with an ob_start callback, inside a
+# fiber whose include uses a fiber of its own, and an include that suspends the
+# outer fiber. fiber-abort is an abort inside a virtual() called from a fiber; it
+# ends the worker like the others. Fibers need PHP 8.1.
 # And parse (the included file does not parse): no event, same worker. PHP itself
 # does not return to the outer script there, with Howdah or without.
 # Before PHP 8.0 nothing may end the worker. Under off-key and off-mode neither,
@@ -37,7 +42,7 @@
 # cannot pass. After every case one plain request must answer 200.
 #
 # Args: $1 cargo feature (php7|php8); $2 results TSV.
-# Rows: phpver <TAB> scenario <TAB> PASS|FAIL <TAB> detail
+# Rows: phpver <TAB> scenario <TAB> PASS|FAIL|SKIP <TAB> detail
 set -u
 FEATURE="$1"
 RESULTS="$2"
@@ -81,6 +86,51 @@ register_shutdown_function('after');
 PHP
 echo '<?php echo "inc";' > "$APP/inc.php"
 echo '<?php echo "a-"; virtual("/inc.php"); echo "-b";' > "$APP/xb/page.html"; chmod 755 "$APP/xb/page.html"
+cat > "$APP/cuf.php" <<'PHP'
+<?php echo "a-";
+call_user_func('virtual', "/i_" . $_GET["t"] . ".php");
+file_put_contents('/work/marker/resumed', getmypid());
+echo "-OUTER-DONE";
+PHP
+cat > "$APP/ob.php" <<'PHP'
+<?php ob_start(function ($b) { file_put_contents('/work/marker/shape', '1'); return $b; });
+echo "a-";
+virtual("/i_" . $_GET["t"] . ".php");
+file_put_contents('/work/marker/resumed', getmypid());
+echo "-OUTER-DONE";
+PHP
+cat > "$APP/dtor.php" <<'PHP'
+<?php class AtEnd { function __destruct() {
+    virtual("/i_" . $_GET["t"] . ".php");
+    file_put_contents('/work/marker/resumed', getmypid());
+    echo "-OUTER-DONE";
+} }
+echo "a-";
+$keep = new AtEnd();
+PHP
+cat > "$APP/fib.php" <<'PHP'
+<?php echo "a-";
+$fiber = new Fiber(function () {
+    virtual("/i_" . $_GET["t"] . ".php");
+    file_put_contents('/work/marker/resumed', getmypid());
+    echo "-OUTER-DONE";
+});
+$fiber->start();
+PHP
+cat > "$APP/susp.php" <<'PHP'
+<?php echo "a-";
+$fiber = new Fiber(function () {
+    virtual("/i_" . $_GET["t"] . ".php");
+    file_put_contents('/work/marker/resumed', getmypid());
+});
+$fiber->start();
+if ($fiber->isSuspended()) {
+    file_put_contents('/work/marker/shape', '1');
+    echo "-main-";
+    $fiber->resume();
+}
+echo "-OUTER-DONE";
+PHP
 inc() { # $1 name, $2 code
   printf '<?php file_put_contents("/work/marker/started", "1");\n%s\n' "$2" > "$APP/i_$1.php"
 }
@@ -96,6 +146,9 @@ printf '<?php\nif (\n' > "$APP/i_parse.php"
 inc time 'set_time_limit(1); while (true) {}'
 inc mem 'ini_set("memory_limit", "8M"); str_repeat("x", 90000000);'
 inc deep 'virtual("/i_uerr.php");'
+inc nestok 'virtual("/i_normal.php"); echo "nest-done";'
+inc ownfiber '$own = new Fiber(function () { Fiber::suspend(); echo "own-resumed"; }); $own->start(); $own->resume();'
+inc suspend 'echo "one"; Fiber::suspend(); echo "two";'
 send='for ($i = 0; $i < 100; $i++) { echo str_repeat("d", 20000); flush(); usleep(2000); } file_put_contents("/work/marker/ended", "1");'
 inc disc "$send"
 inc disci "ignore_user_abort(true); $send"
@@ -166,9 +219,9 @@ const LOG = '/work/events.log';
 const ERR = '/work/php.err';
 const REASON = 'worker ended: a script included with virtual() was aborted (CVE-2026-150630)';
 
-function row($name, $ok, $detail) {
+function row($name, $ok, $detail) { result($name, $ok ? 'PASS' : 'FAIL', $detail); }
+function result($name, $res, $detail) {
     global $ver, $tsv;
-    $res = $ok ? 'PASS' : 'FAIL';
     $detail = preg_replace('/[^\x20-\x7e]+/', ' ', $detail);
     file_put_contents($tsv, "$ver\t$name\t$res\t$detail\n", FILE_APPEND);
     fwrite(STDERR, "  [$ver] $name $res: $detail\n");
@@ -208,6 +261,7 @@ $proof = array(
     'normal' => '/inc/', 'exit' => '/bye/', 'exc' => '/Uncaught Exception: lab/', 'caught' => '/caught/',
     'uerr' => '/lab-uerr/', 'uerrh' => '/handled/', 'req' => '/no-such-file/', 'parse' => '/Parse error:.*i_parse\.php/',
     'time' => '/Maximum execution time/', 'mem' => '/Allowed memory size/', 'deep' => '/lab-uerr/',
+    'nestok' => '/inc.*nest-done/s', 'ownfiber' => '/own-resumed/', 'suspend' => '/one.*-main-.*two/s',
 );
 $aborts = array('uerr', 'time', 'mem', 'disc', 'deep');
 $others = array('normal', 'exit', 'exc', 'caught', 'uerrh', 'req', 'disci');
@@ -226,6 +280,7 @@ function run($page, $t) {
         if (!is_array($j)) { $o['bad']++; } elseif ($j['rule'] === 'aborted_include') { $o['lines'][] = $j; }
     }
     $o['resumed'] = marker('resumed');
+    $o['resp'] = $resp;
     if ($t === 'disc') { $how = marker('ended') === 'none'; }
     elseif ($t === 'disci') { $how = marker('ended') === '1'; }
     else { $how = (bool) preg_match($proof[$t], $resp . file_get_contents(ERR)); }
@@ -248,6 +303,15 @@ function goes_on($page, $t, $prefix = '') {
     $o = run($page, $t);
     $ok = $o['ran'] && !$o['lines'] && $o['bad'] === 0 && $o['p0'] === $o['p1'] && $o['resumed'] === $o['p0'];
     row("$prefix$page-$t", $ok, $o['detail']);
+}
+// goes_on, and the whole page arrived. With $shape, a marker must also show that
+// the case happened as it is named.
+function complete($name, $page, $t, $shape = false) {
+    $o = run($page, $t);
+    $whole = strpos($o['resp'], '-OUTER-DONE') !== false;
+    $seen = !$shape || marker('shape') === '1';
+    $ok = $o['ran'] && $whole && $seen && !$o['lines'] && $o['bad'] === 0 && $o['p0'] === $o['p1'] && $o['resumed'] === $o['p0'];
+    row("quiet-$name", $ok, 'whole_page=' . var_export($whole, true) . ($shape ? ' shape=' . var_export($seen, true) : '') . " {$o['detail']}");
 }
 // Not an abort, but PHP does not come back to the outer script either.
 function parse_error($page, $prefix = '') {
@@ -293,7 +357,22 @@ foreach (array('v', 'vf') as $page) {
     foreach ($others as $t) { goes_on($page, $t); }
     parse_error($page);
 }
-if ($set === 'on') { goes_on('shut', 'normal'); }
+if ($set === 'on') {
+    goes_on('shut', 'normal');
+    complete('nested-virtual', 'v', 'nestok');
+    complete('destructor', 'dtor', 'normal');
+    complete('call-user-func', 'cuf', 'normal');
+    complete('ob-callback', 'ob', 'normal', true);
+    if (PHP_VERSION_ID >= 80100) {
+        complete('fiber-own-fiber', 'fib', 'ownfiber');
+        complete('fiber-suspended', 'susp', 'suspend', true);
+        ends('fib', 'uerr', null, 'fiber-abort-');
+    } else {
+        foreach (array('quiet-fiber-own-fiber', 'quiet-fiber-suspended', 'fiber-abort-fib-uerr') as $n) {
+            result($n, 'SKIP', 'fibers need PHP 8.1');
+        }
+    }
+}
 PHP
 client() { php -n "$WORK/client.php" "$PHPVER" "$RESULTS" "$1" || record "client-$1" FAIL "the client script failed"; }
 

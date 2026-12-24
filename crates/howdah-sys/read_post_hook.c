@@ -127,16 +127,15 @@ const char *howdah_request_content_type(void) {
     return SG(request_info).content_type;
 }
 
-/* Where in the request lifecycle a body read is happening, for the glue's
- * late-drain check: bit 0 = PG(modules_activated) (set once every RINIT has
- * run; php_request_startup clears it before the next request's body can be
- * read), bit 1 = PG(during_request_startup) (set by php_request_startup,
- * cleared when the script starts). After a request's post-deactivate, a read
- * that sees 1 (activated, not starting up) is PHP draining the finished
- * request's unread body in sapi_deactivate, not a new request. Both fields
- * exist on every supported generation. */
-int howdah_request_phase(void) {
-    return (PG(modules_activated) ? 1 : 0) | (PG(during_request_startup) ? 2 : 0);
+/* 1 from the end of php_request_startup() until sapi_deactivate() is done with
+ * the request. PHP sets SG(sapi_started) even when startup failed, and clears it
+ * only after it has drained the unread body, on every generation from 5.4 to 8.6.
+ * So a body read that sees 0 is a new request's early read, and one that sees 1
+ * after our post_deactivate is the drain of the finished request.
+ * PG(modules_activated) cannot tell them apart: it is still 0 after a failed
+ * startup. */
+int howdah_sapi_started(void) {
+    return SG(sapi_started) ? 1 : 0;
 }
 
 /* 1 iff PHP resolved this request's body with its multipart/form-data reader,

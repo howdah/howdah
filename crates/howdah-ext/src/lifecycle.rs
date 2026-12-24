@@ -95,23 +95,23 @@ pub(crate) unsafe extern "C" fn request_start() {
 /// Before every body read. PHP reads the body of a POST that is not multipart
 /// before `input_filter_init`, so for those this is the first sign of a new
 /// request. The late drain of a finished request also reads with `STARTED` unset,
-/// but with PHP's modules still marked active (phase bit 0). A read inside
-/// another read is a nested request's: `request_start` deals with that one, and
-/// needs the outer request's values untouched.
+/// but PHP clears `sapi_started` only after it, even when the request failed to
+/// start. The drain must change nothing: a request nested in it still needs the
+/// finished request's values and temp files. A read inside another read is a
+/// nested request's: `request_start` deals with that one.
 ///
 /// # Safety
 /// Called by PHP's body reader (NTS).
 pub(crate) unsafe extern "C" fn before_read() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if sys::howdah_in_read_post() == 0 && sys::howdah_request_phase() & 1 == 0 {
+        if sys::howdah_in_read_post() == 0 && sys::howdah_sapi_started() == 0 {
             begin();
         }
     }));
 }
 
-/// Once per request, before anything can end the worker: open the log if that is
-/// still to do, forget the previous request's temp files and remember who sent
-/// this one.
+/// Once per request, before anything can end the worker: forget the previous
+/// request's temp files and remember who sent this one.
 unsafe fn begin() {
     if STARTED {
         return;

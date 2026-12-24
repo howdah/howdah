@@ -15,12 +15,23 @@
 #                 input_filter_init; the event must still name this request.
 #   early-read-kept  the same, after a request that kept its upload in place with
 #                 move_uploaded_file($tmp, $tmp): that file must survive.
+#   after-failed-startup  early-read, right after another client's request ran out of
+#                 memory during startup: the event must still name this request.
+#   drain-after-failed-startup  a file part, a field that runs PHP out of memory, then
+#                 the malformed chunk: PHP meets it while it drains the rest of the
+#                 body. 0 files left.
+#   xbithack      an executable .html page under "xbithack on" that includes a PHP
+#                 file with virtual(). Apache starts a real nested request for it.
 #   event-*       the same trigger with HEAD, a made-up method, a 3,000-byte path
 #                 and raw UTF-8 bytes: what the event says about the request.
 #   uploads       bad-flush while the script holds an upload: 0 files left.
 #   uploads-reading  malformed chunk after a complete file part: 0 files left.
 # Rows that must not: the quiet-* cases, keepalive, off-key and off-mode. The
 # off-* rows also show that the nested request really runs without the guard.
+#   xbithack-off-*  without the guard the same page renders in one worker. Not run on
+#                 5.6, where the nested request crashes PHP.
+#   ordinary-event-after-failed-startup  another rule's event for the next request
+#                 must name that request too (post_scan.rs, late_drain).
 #   late-drain    malformed body the script never reads. Kept or replaced are
 #                 both fine; at most one event, no crash, next request clean.
 #   no-crash      no child died from a signal while the guard was on.
@@ -73,6 +84,9 @@ file_put_contents('/work/marker/outer', getmypid());
 file_get_contents('php://input');
 file_put_contents('/work/marker/finished', '1');
 PHP
+mkdir -p "$APP/xb" "$APP/limited"
+cp "$APP/virt.php" "$APP/xb/page.html"; chmod 755 "$APP/xb/page.html"
+cp "$APP/post.php" "$APP/limited/post.php"
 cat > "$APP/keep.php" <<'PHP'
 <?php $tmp = $_FILES['f']['tmp_name']; if (move_uploaded_file($tmp, $tmp)) echo "kept pid=", getmypid();
 PHP
@@ -98,7 +112,14 @@ LimitRequestLine 8190
 </IfModule>
 ErrorDocument 400 /err.php
 ErrorDocument 404 /err.php
+ErrorDocument 413 /err.php
 ErrorDocument 500 /err.php
+<Directory /var/www/html/xb>
+  php_admin_flag xbithack on
+</Directory>
+<Directory /var/www/html/limited>
+  LimitRequestBody 1000
+</Directory>
 <Directory /var/www/html/small>
   php_admin_value memory_limit 4M
 </Directory>
@@ -236,7 +257,18 @@ $form = 'multipart/form-data; boundary=B';
 function body_in_script($method, $path = '/badread.php') { return raw(array(chunked($path, 'application/octet-stream', $method) . chunk('abc'), "zz\r\n")); }
 function late_page() { return substr(marker('err'), -6) === ' after'; }
 
+$big = "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" . str_repeat('m', 6000000);
+// The request ran out of memory while PHP was still starting it.
+function startup_failed() { return strpos(file_get_contents(ERR), 'Allowed memory size') !== false; }
+$xb = function () { return req('GET', '/xb/page.html'); };
+
 if ($set !== 'on') {
+    if (PHP_VERSION_ID < 70000) {
+        result("xbithack-$set", 'SKIP', 'the nested request crashes this PHP without the guard');
+    } else {
+        $o = run($xb);
+        row("xbithack-$set", !$o['lines'] && $o['bad'] === 0 && $o['kept'] && preg_match('/a-.*inc.*-b/s', $o['resp']), $o['detail']);
+    }
     // Not ended by Howdah: the nested error page ran to its last line in the
     // outer request's worker. With the guard on it never starts.
     touch('/work/stop');
@@ -251,6 +283,9 @@ if ($set !== 'on') {
 
 quiet('get', function () { return req('GET', '/pid.php'); }, '/pid=\d+$/');
 quiet('upload', function () use ($part, $file) { return raw(mp("$part$file--B--\r\n")); }, '/post 1 files 1$/');
+// Over LimitRequestBody: mod_php runs a 413 page inside the PHP request it already
+// has, before the script, so the answer is the page and then the script's output.
+quiet('body-limit', function () use ($part, $file) { return raw(mp("$part$file--B--\r\n", '/limited/post.php')) . ' err=' . marker('err'); }, '/error pagepost 0 files 0 err=\d+ during$/s');
 quiet('valid-chunked', function () use ($part, $form) { return raw(array(chunked('/post.php', $form) . chunk($part), chunk("--B--\r\n") . "0\r\n\r\n")); }, '/post 1 files 0$/');
 quiet('errordoc-missing-file', function () { return req('GET', '/nope.html'); }, '/ 404 .*error page$/s');
 quiet('errordoc-missing-php', function () { return req('GET', '/nope.php'); }, '/ 404 .*error page$/s');
@@ -258,7 +293,7 @@ quiet('script-404', function () { return req('GET', '/s404.php'); }, '/ 404 .*ow
 quiet('virtual', function () { return req('GET', '/virt.php'); /* chunked: the flush in virtual() splits it */ }, '/a-.*inc.*-b/s');
 quiet('uncaught-exception', function () { return req('GET', '/fatal.php'); }, '/Uncaught/i');
 quiet('client-leaves', function () use ($part) { return raw(substr(mp($part . str_repeat('q', 5000)), 0, 300), true); }, '/^LEFT$/');
-quiet('startup-memory-error', function () { return raw(mp("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" . str_repeat('m', 6000000) . "\r\n--B--\r\n", '/small/post.php')) . ' log: ' . file_get_contents(ERR); }, '/log: .*Allowed memory size/s');
+quiet('startup-memory-error', function () use ($big) { return raw(mp("$big\r\n--B--\r\n", '/small/post.php')) . ' log: ' . file_get_contents(ERR); }, '/log: .*Allowed memory size/s');
 quiet('bad-header-after-end', function () { $r = req('GET', '/badhdr.php'); return $r . ' err=' . marker('err'); }, '/ 500 .*err=\d+ \w+$/s');
 
 fires('bad-chunk', function () use ($part, $form) { return raw(array(chunked('/post.php?q=secret', $form) . chunk($part), "zz\r\n")); }, READING, 'POST', '/post.php');
@@ -281,6 +316,31 @@ fires('early-read-kept', function () use ($part, $file, $early, &$kept) {
     $same = preg_match('/kept pid=(\d+)$/', $kept, $m) && $m[1] === $o['p0'];
     return array($same && count($left) === 1 && filesize($left[0]) === 30000, 'files_left=' . count($left) . ' kept_by=' . ($m ? $m[1] : 'none'));
 });
+
+$ran_out = false;
+fires('after-failed-startup', function () use ($big, $early, &$ran_out) {
+    raw(mp("$big\r\n--B--\r\n", '/small/post.php'), false, '127.0.0.9');
+    $ran_out = startup_failed();
+    return $early();
+}, READING, 'POST', '/post.php', function () use (&$ran_out) { return array($ran_out, 'startup_failed=' . var_export($ran_out, true)); });
+$seen = 0;
+fires('drain-after-failed-startup', function () use ($form, $file, $big, &$seen, &$ran_out) {
+    return raw(array(chunked('/small/post.php', $form) . chunk($file . $big),
+        function () use (&$seen, &$ran_out) { usleep(300000); $seen = count(glob('/work/up/*')); $ran_out = startup_failed(); }, "zz\r\n"));
+}, READING, 'POST', '/small/post.php', function () use (&$seen, &$ran_out) {
+    $left = count(glob('/work/up/*'));
+    return array($ran_out && $seen === 1 && $left === 0, 'startup_failed=' . var_export($ran_out, true) . " files_before=$seen files_left=$left");
+});
+$o = run(function () use ($big, $part, &$ran_out) {
+    raw(mp("$big\r\n--B--\r\n", '/small/post.php'), false, '127.0.0.9');
+    $ran_out = startup_failed();
+    return raw(mp("--B\r\nContent-Disposition: form-data; name=\"__howdah_selftest__\"\r\n\r\n1\r\n--B--\r\n"));
+});
+$who = array();
+foreach (file(LOG, FILE_IGNORE_NEW_LINES) as $l) { $j = json_decode($l, true); if ($j && $j['rule'] === 'self_test') { $who[] = "{$j['client_ip']} {$j['uri']}"; } }
+row('ordinary-event-after-failed-startup', $ran_out && $o['kept'] && $who === array('127.0.0.1 /post.php'), 'startup_failed=' . var_export($ran_out, true) . ' named=[' . implode(', ', $who) . "] {$o['detail']}");
+
+fires('xbithack', $xb, RUNNING, 'GET', '/xb/page.html');
 
 $long = str_repeat('a', 2986);
 foreach (array('head' => array('HEAD', ''), 'method' => array('FROBNICATE', ''), 'long-path' => array('GET', "/$long"), 'utf8-path' => array('GET', "/caf\xc3\xa9\"q")) as $n => $c) {

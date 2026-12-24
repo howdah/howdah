@@ -295,10 +295,10 @@ extern "C" {
     /// 1 iff the SAPI is php-fpm (`fpm-fcgi`).
     pub fn howdah_sapi_is_fpm() -> ::std::ffi::c_int;
 
-    /// Bit 0: `PG(modules_activated)`; bit 1: `PG(during_request_startup)`.
-    /// See `read_post_hook.c`: the glue uses it to tell PHP's drain of a
-    /// finished request's unread body from a new request's body read.
-    pub fn howdah_request_phase() -> ::std::ffi::c_int;
+    /// `SG(sapi_started)`: 0 while a request is starting up, 1 from then until
+    /// PHP has drained its unread body, also when startup failed. See
+    /// `read_post_hook.c`: it tells that drain from a new request's body read.
+    pub fn howdah_sapi_started() -> ::std::ffi::c_int;
 
     /// 1 iff PHP resolved this request's body as `multipart/form-data` (its
     /// `post_entry` is the multipart reader). The glue arms the byte scanner only

@@ -90,6 +90,8 @@
     // The 1.10 lifecycle guards (Layer 1): governed by the top-level keys of the
     // same names.
     nested_request: 'other', aborted_include: 'other',
+    // The body gate's rule (Layer 1): governed by [body_gate] mode.
+    multipart_not_allowed: 'multipart',
     // 1.7.1: fastcgi_smuggle is a real [rules] key (Layer 1); the others are
     // governed by their own knobs ([sinks.*] / [inspect]) and are no-ops here.
     fastcgi_smuggle: 'multipart',
@@ -118,10 +120,14 @@
   var CGI_ARG_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Set [inspect] cgi_arg (block by default, detect to log only, off to disable) instead.';
   var NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Use the Layer 2 per-class override ([inspect.rule_modes]), the sink’s own mode ([sinks.<sink>] mode), or the Layer 4 [behavior] mode instead.';
 
+  // Catalog rules the core rejects under [rules]: the body gate is set with
+  // [body_gate] mode.
+  var NOT_UNDER_RULES = { multipart_not_allowed: 1 };
+
   // The [rules] keys are built from the core's catalog at runtime so the form
   // can never offer a rule the core rejects, or miss one it accepts.
   function rulesKeys(catalog) {
-    return (catalog || []).map(function (r) {
+    return (catalog || []).filter(function (r) { return !NOT_UNDER_RULES[r.name]; }).map(function (r) {
       var layer = RULE_LAYER[r.name] || 'other';
       var backstop = !!BACKSTOP_RULES[r.name];
       var noop = layer === 'inspect' || layer === 'sinks' || layer === 'behavior' || backstop;

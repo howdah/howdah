@@ -1053,6 +1053,38 @@ int32_t howdah_nested_request_armed(struct howdah_ctx *ctx);
 int32_t howdah_aborted_include_armed(struct howdah_ctx *ctx);
 
 /**
+ * The body gate's effective mode: 0 off (also under a global `off`), 1
+ * observe, 2 block. 0 for NULL and on panic.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_body_gate_mode(struct howdah_ctx *ctx);
+
+/**
+ * Judge a multipart body sent to `uri` (the client's request URI, query string
+ * and all): 0 the path is listed or the gate is off, 1 not listed (observe), 2
+ * refused (block). A refusal is recorded like any Layer 1 block, so
+ * `howdah_take_log_line` returns its line. A NULL or empty `uri` is not listed.
+ * NULL ctx or panic is 0 (fail open).
+ *
+ * # Safety
+ * `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+ */
+int32_t howdah_body_gate_check(struct howdah_ctx *ctx, const char *uri, size_t len);
+
+/**
+ * Observe mode: the `proposed:` log line for `uri`, or NULL when the gate is
+ * not observing, the path is listed or may not be shown, its entry was already
+ * proposed by this worker, or the table of proposed entries is full. Caller
+ * owns the string; free with `howdah_free_str`.
+ *
+ * # Safety
+ * `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+ */
+char *howdah_body_gate_propose(struct howdah_ctx *ctx, const char *uri, size_t len);
+
+/**
  * 1 iff some exception has a `script_sha256` facet that could apply to
  * `script` (so the glue should hash the file); else 0. NULL / panic is 0.
  *

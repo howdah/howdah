@@ -76,6 +76,7 @@ pub fn rule_layer(r: RuleId) -> u8 {
         | RuleId::FatalRecycle
         | RuleId::NestedRequest
         | RuleId::AbortedInclude
+        | RuleId::MultipartNotAllowed
         | RuleId::PostTooLarge
         | RuleId::NestingBudget
         | RuleId::ParseMemoryEstimate => 1,
@@ -180,6 +181,7 @@ fn rule_name(r: RuleId) -> &'static str {
         RuleId::FatalRecycle => "fatal_recycle",
         RuleId::NestedRequest => "nested_request",
         RuleId::AbortedInclude => "aborted_include",
+        RuleId::MultipartNotAllowed => "multipart_not_allowed",
         RuleId::PostTooLarge => "post_too_large",
         RuleId::NestingBudget => "nesting_budget",
         RuleId::ParseMemoryEstimate => "parse_memory_estimate",
@@ -666,11 +668,12 @@ mod tests {
             (RuleId::FatalRecycle, 1),
             (RuleId::NestedRequest, 1),
             (RuleId::AbortedInclude, 1),
+            (RuleId::MultipartNotAllowed, 1),
             (RuleId::PostTooLarge, 1),
             (RuleId::NestingBudget, 1),
             (RuleId::ParseMemoryEstimate, 1),
         ];
-        assert_eq!(rule_catalog().len(), 56);
+        assert_eq!(rule_catalog().len(), 57);
         assert_eq!(want.len(), rule_catalog().len(), "layer table and rule_catalog differ");
         for r in rule_catalog() {
             let w = want.iter().find(|(x, _)| x == r).unwrap_or_else(|| panic!("{r:?} has no layer in this table")).1;

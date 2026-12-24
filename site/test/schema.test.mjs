@@ -71,8 +71,10 @@ test('every schema default equals the core default', () => {
 
 test('rules section covers the catalog with matching severities and a layer each', () => {
   const rules = sectionKeys('rules');
-  assert.equal(rules.length, catalog.length);
-  for (const c of catalog) {
+  // The body gate's rule is set with [body_gate] mode; the core rejects it here.
+  const settable = catalog.filter((c) => c.name !== 'multipart_not_allowed');
+  assert.equal(rules.length, settable.length);
+  for (const c of settable) {
     const r = rules.find((k) => k.key === c.name);
     assert.ok(r, c.name + ' missing from schema');
     assert.equal(r.severity, c.severity, c.name);

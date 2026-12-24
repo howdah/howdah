@@ -570,6 +570,10 @@ pub enum RuleId {
     /// instead of returning to the outer script (CVE-2026-150630). Critical,
     /// Layer 1. Reported directly by the glue.
     AbortedInclude,
+    /// A multipart body was sent to a path that is not in `[body_gate]
+    /// multipart_paths`, so PHP never parsed it. Standard, Layer 1. Judged by
+    /// the gate's own mode, not by `[rules]`.
+    MultipartNotAllowed,
 }
 
 impl RuleId {
@@ -615,7 +619,8 @@ impl RuleId {
             | RuleId::PharSignature
             | RuleId::SoapRequest
             | RuleId::InputReachesSink
-            | RuleId::SqlInjectionAtQuery => Severity::Standard,
+            | RuleId::SqlInjectionAtQuery
+            | RuleId::MultipartNotAllowed => Severity::Standard,
             _ => Severity::Critical,
         }
     }
@@ -627,7 +632,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 56] = [
+    const ALL: [RuleId; 57] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -684,6 +689,7 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::FatalRecycle,
         RuleId::NestedRequest,
         RuleId::AbortedInclude,
+        RuleId::MultipartNotAllowed,
     ];
     &ALL
 }
@@ -960,10 +966,11 @@ mod tests {
                 | RuleId::ParseMemoryEstimate
                 | RuleId::FatalRecycle
                 | RuleId::NestedRequest
-                | RuleId::AbortedInclude => {}
+                | RuleId::AbortedInclude
+                | RuleId::MultipartNotAllowed => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 56);
+        assert_eq!(rule_catalog().len(), 57);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -1019,6 +1026,7 @@ mod tests {
         assert_eq!(RuleId::MaxFiles.severity(), Severity::Critical);
         assert_eq!(RuleId::NestedRequest.severity(), Severity::Critical);
         assert_eq!(RuleId::AbortedInclude.severity(), Severity::Critical);
+        assert_eq!(RuleId::MultipartNotAllowed.severity(), Severity::Standard);
         assert_eq!(RuleId::MaxPartHeaders.severity(), Severity::Critical);
     }
 

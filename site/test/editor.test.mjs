@@ -129,6 +129,8 @@ test('inherit rule modes are not written', () => {
 
 test('load_accepts_every_rule_id', () => {
   for (const r of catalog) {
+    // Set with [body_gate] mode; the core rejects it under [rules].
+    if (r.name === 'multipart_not_allowed') continue;
     const v = validate('[rules]\n' + r.name + ' = "block"');
     assert.equal(v.ok, true, r.name);
     const loaded = E.loadFromCanonical(v.config, catalog);

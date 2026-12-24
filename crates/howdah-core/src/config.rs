@@ -1056,6 +1056,27 @@ impl BehaviorConfig {
 
 /// Parsed Howdah configuration.
 ///
+/// `[body_gate] mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateMode {
+    #[default]
+    Off,
+    Observe,
+    Block,
+}
+
+/// `[body_gate]`: which request paths may send a multipart body. Its `mode` is
+/// independent of the global mode, except that a global `off` disables it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BodyGateConfig {
+    pub mode: GateMode,
+    /// Absolute path globs (`exceptions::glob`). Empty under `block` refuses
+    /// every multipart body.
+    pub multipart_paths: Vec<String>,
+}
+
 /// Serializes to the same shape as the TOML file (`rule_modes` as `rules`),
 /// which is what the wasm validator hands the config editor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1105,6 +1126,8 @@ pub struct Config {
     /// End the mod_php worker when a script included with `virtual()` was
     /// aborted (CVE-2026-150630, PHP 8.0+). On by default, with the same gates.
     pub aborted_include: bool,
+    /// Refuse multipart bodies on paths the operator did not list.
+    pub body_gate: BodyGateConfig,
 }
 
 #[derive(Deserialize)]
@@ -1126,6 +1149,7 @@ struct RawConfig {
     drain_unread_body: bool,
     nested_request: bool,
     aborted_include: bool,
+    body_gate: BodyGateConfig,
 }
 
 impl Default for RawConfig {
@@ -1148,6 +1172,7 @@ impl Default for RawConfig {
             drain_unread_body: c.drain_unread_body,
             nested_request: c.nested_request,
             aborted_include: c.aborted_include,
+            body_gate: c.body_gate,
         }
     }
 }
@@ -1217,6 +1242,15 @@ impl Config {
                 )));
             }
         }
+        for p in &raw.body_gate.multipart_paths {
+            crate::exceptions::glob::Glob::parse(p)
+                .map_err(|e| ConfigError(format!("body_gate.multipart_paths entry: {e}")))?;
+        }
+        if raw.rules.contains_key(&RuleId::MultipartNotAllowed) {
+            return Err(ConfigError(
+                "rules.multipart_not_allowed: the body gate is set with [body_gate] mode, not under [rules]".to_string(),
+            ));
+        }
         crate::exceptions::Exceptions::validate(&raw.exceptions).map_err(ConfigError)?;
         // `fastcgi_smuggle` defaults to detect (log only): the always-on body drain
         // is the enforcement; a false block of an upload is the costlier error.
@@ -1242,6 +1276,7 @@ impl Config {
             drain_unread_body: raw.drain_unread_body,
             nested_request: raw.nested_request,
             aborted_include: raw.aborted_include,
+            body_gate: raw.body_gate,
         })
     }
 
@@ -1316,6 +1351,7 @@ impl Config {
             drain_unread_body: true,
             nested_request: true,
             aborted_include: true,
+            body_gate: BodyGateConfig::default(),
         }
     }
 }
@@ -2336,6 +2372,51 @@ self_test = "off"
         assert!(a.nested_request && !a.aborted_include);
         assert!(Config::from_toml("nested_request = \"no\"").is_err());
         assert!(Config::from_toml("aborted_include = \"no\"").is_err());
+    }
+
+    // ---- [body_gate] --------------------------------------------------------
+
+    #[test]
+    fn body_gate_defaults_to_off_with_no_paths() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.body_gate.mode, GateMode::Off);
+        assert!(c.body_gate.multipart_paths.is_empty());
+        assert_eq!(c.body_gate, Config::safe_defaults().body_gate);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["body_gate"], serde_json::json!({"mode": "off", "multipart_paths": []}));
+    }
+
+    #[test]
+    fn body_gate_parses_and_block_may_list_nothing() {
+        let c = Config::from_toml("[body_gate]\nmode = \"block\"\n").unwrap();
+        assert_eq!(c.body_gate.mode, GateMode::Block);
+        assert!(c.body_gate.multipart_paths.is_empty());
+        let c = Config::from_toml("[body_gate]\nmode = \"observe\"\nmultipart_paths = ['/up', '/files/*/add']\n").unwrap();
+        assert_eq!(c.body_gate.mode, GateMode::Observe);
+        assert_eq!(c.body_gate.multipart_paths, ["/up", "/files/*/add"]);
+    }
+
+    #[test]
+    fn body_gate_rejects_bad_globs_and_modes() {
+        for bad in ["'up'", "\"/a\\nb\"", "''"] {
+            let e = Config::from_toml(&format!("[body_gate]\nmultipart_paths = [{bad}]\n")).unwrap_err();
+            assert!(e.to_string().contains("body_gate.multipart_paths"), "{bad}: {e}");
+        }
+        assert!(Config::from_toml("[body_gate]\nmode = \"detect\"\n").is_err());
+        assert!(Config::from_toml("[body_gate]\npaths = []\n").is_err());
+    }
+
+    #[test]
+    fn body_gate_is_not_set_through_rules_or_exceptions() {
+        for mode in ["off", "detect", "block"] {
+            let e = Config::from_toml(&format!("[rules]\nmultipart_not_allowed = \"{mode}\"\n")).unwrap_err();
+            assert!(e.to_string().contains("[body_gate] mode"), "{e}");
+        }
+        for rule in ["multipart_not_allowed", "limits.multipart_not_allowed"] {
+            let t = format!("[[exceptions]]\nrule = \"{rule}\"\nuri_prefix = \"/up\"\nreason = \"r\"\n");
+            let e = Config::from_toml(&t).unwrap_err();
+            assert!(e.to_string().contains("multipart_paths"), "{e}");
+        }
     }
 
     // ---- [sinks] observe ----------------------------------------------------

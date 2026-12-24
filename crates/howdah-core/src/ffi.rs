@@ -23,7 +23,8 @@ use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{Config, Mode};
+use crate::config::{Config, GateMode, Mode};
+use crate::exceptions::glob::Glob;
 use crate::exceptions::{EventFacts, Exceptions, Match};
 use crate::input::InputState;
 use crate::inspect::{class_rule, scan, InspectClass, Source};
@@ -339,6 +340,10 @@ pub struct howdah_ctx {
     observe_seen: crate::sinks::propose::SeenTable,
     /// Observe: the "table full" line was written.
     observe_full_noted: bool,
+    /// Compiled `[body_gate] multipart_paths`.
+    gate_paths: Vec<Glob>,
+    /// `[body_gate]` observe: the entries already proposed by this worker.
+    gate_seen: crate::sinks::propose::SeenTable,
 }
 
 fn describe(r: RuleId) -> &'static str {
@@ -396,6 +401,7 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::FatalRecycle => "worker recycled after a poisoning-class fatal",
         RuleId::NestedRequest => "PHP request started inside another request",
         RuleId::AbortedInclude => "script included with virtual() was aborted",
+        RuleId::MultipartNotAllowed => "multipart body refused: path is not in [body_gate] multipart_paths",
         RuleId::PostTooLarge => "request body exceeds post_max_size",
         RuleId::NestingBudget => "too many array-nesting levels across request inputs",
         RuleId::ParseMemoryEstimate => "estimated parse memory exceeds the memory_limit-based ceiling",
@@ -440,6 +446,8 @@ impl howdah_ctx {
         let correlate_mode = config.sinks.input_correlation_mode(config.mode);
         let sql_mode = config.sinks.sql_query_mode(config.mode);
         let observe = config.sinks.observes(config.mode);
+        // Validated by `from_toml`; a bad entry in a hand-built config lists nothing.
+        let gate_paths = config.body_gate.multipart_paths.iter().filter_map(|p| Glob::parse(p).ok()).collect();
         howdah_ctx {
             config,
             state: None,
@@ -473,7 +481,54 @@ impl howdah_ctx {
             observe,
             observe_seen: crate::sinks::propose::SeenTable::new(),
             observe_full_noted: false,
+            gate_paths,
+            gate_seen: crate::sinks::propose::SeenTable::new(),
         }
+    }
+
+    fn body_gate_mode(&self) -> GateMode {
+        if self.config.mode == Mode::Off {
+            GateMode::Off
+        } else {
+            self.config.body_gate.mode
+        }
+    }
+
+    /// 0 the path is listed or the gate is off; else the gate's mode (1
+    /// observe, 2 block).
+    fn body_gate_verdict(&self, uri: &[u8]) -> i32 {
+        let listed = || {
+            crate::body_gate::request_path(uri)
+                .is_some_and(|p| self.gate_paths.iter().any(|g| g.matches(p)))
+        };
+        match self.body_gate_mode() {
+            GateMode::Off => 0,
+            _ if listed() => 0,
+            mode => mode as i32,
+        }
+    }
+
+    /// [`Self::body_gate_verdict`], recording a refusal. The gate has its own
+    /// mode, so `rules::decide` (global mode, `[rules]`) is not consulted.
+    fn body_gate_check(&mut self, uri: &[u8]) -> i32 {
+        let verdict = self.body_gate_verdict(uri);
+        if verdict == GateMode::Block as i32 {
+            let rule = RuleId::MultipartNotAllowed;
+            let hit = LimitHit { rule, severity: rule.severity(), detail: String::new() };
+            self.fold(Some(&hit), Action::Block, None);
+        }
+        verdict
+    }
+
+    /// The observe line for an unlisted path, once per proposed entry.
+    fn body_gate_propose(&mut self, uri: &[u8]) -> Option<String> {
+        use crate::sinks::propose::Seen;
+        if self.body_gate_verdict(uri) != GateMode::Observe as i32 {
+            return None;
+        }
+        let reason = crate::body_gate::proposal(crate::body_gate::request_path(uri)?)?;
+        (self.gate_seen.note(reason.as_bytes()) == Seen::New)
+            .then(|| self.record(RuleId::MultipartNotAllowed, Action::Log, reason))
     }
 
     /// A Layer 3 event line: [`Self::record`], plus the executing `script`
@@ -3379,6 +3434,68 @@ pub unsafe extern "C" fn howdah_aborted_include_armed(ctx: *mut howdah_ctx) -> i
         i32::from(c.config.aborted_include && c.config.mode != Mode::Off)
     }))
     .unwrap_or(0)
+}
+
+/// The body gate's effective mode: 0 off (also under a global `off`), 1
+/// observe, 2 block. 0 for NULL and on panic.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_body_gate_mode(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| (*ctx).body_gate_mode() as i32)).unwrap_or(0)
+}
+
+/// Judge a multipart body sent to `uri` (the client's request URI, query string
+/// and all): 0 the path is listed or the gate is off, 1 not listed (observe), 2
+/// refused (block). A refusal is recorded like any Layer 1 block, so
+/// `howdah_take_log_line` returns its line. A NULL or empty `uri` is not listed.
+/// NULL ctx or panic is 0 (fail open).
+///
+/// # Safety
+/// `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_body_gate_check(ctx: *mut howdah_ctx, uri: *const c_char, len: usize) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let uri: &[u8] = if uri.is_null() { &[] } else { std::slice::from_raw_parts(uri as *const u8, len) };
+        (*ctx).body_gate_check(uri)
+    }))
+    .unwrap_or_else(|_| {
+        report_panic(ctx);
+        0
+    })
+}
+
+/// Observe mode: the `proposed:` log line for `uri`, or NULL when the gate is
+/// not observing, the path is listed or may not be shown, its entry was already
+/// proposed by this worker, or the table of proposed entries is full. Caller
+/// owns the string; free with `howdah_free_str`.
+///
+/// # Safety
+/// `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_body_gate_propose(
+    ctx: *mut howdah_ctx,
+    uri: *const c_char,
+    len: usize,
+) -> *mut c_char {
+    if ctx.is_null() || uri.is_null() {
+        return std::ptr::null_mut();
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let line = (*ctx).body_gate_propose(std::slice::from_raw_parts(uri as *const u8, len));
+        line.and_then(|s| CString::new(s).ok()).map_or(std::ptr::null_mut(), CString::into_raw)
+    }))
+    .unwrap_or_else(|_| {
+        report_panic(ctx);
+        std::ptr::null_mut()
+    })
 }
 
 /// 1 iff some exception has a `script_sha256` facet that could apply to
@@ -7203,6 +7320,132 @@ mod tests {
             howdah_free(d);
             howdah_free(off);
         }
+    }
+
+    // ---- [body_gate] ----------------------------------------------------------
+
+    fn gate_check(c: *mut howdah_ctx, uri: &[u8]) -> i32 {
+        unsafe { howdah_body_gate_check(c, uri.as_ptr() as _, uri.len()) }
+    }
+
+    fn gate_propose(c: *mut howdah_ctx, uri: &[u8]) -> Option<String> {
+        unsafe {
+            let p = howdah_body_gate_propose(c, uri.as_ptr() as _, uri.len());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            howdah_free_str(p);
+            Some(s)
+        }
+    }
+
+    #[test]
+    fn body_gate_block_refuses_an_unlisted_path_and_logs_it() {
+        let c = init("[body_gate]\nmode = \"block\"\n");
+        begin(c);
+        assert_eq!(gate_check(c, b"/other?token=SECRET"), 2);
+        let line = take(c).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["rule"], "multipart_not_allowed");
+        assert_eq!(v["action"], "block");
+        assert_eq!(v["layer"], 1);
+        assert_eq!(v["reason"], "multipart body refused: path is not in [body_gate] multipart_paths");
+        assert!(!line.contains("SECRET"), "{line}");
+        // The request stays blocked, as after any Layer 1 block.
+        assert_eq!(feed(c, b""), HOWDAH_BLOCK);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn body_gate_listed_paths_pass() {
+        let c = init("[body_gate]\nmode = \"block\"\nmultipart_paths = ['/up/*']\n");
+        begin(c);
+        assert_eq!(gate_check(c, b"/up/a"), 0);
+        assert_eq!(gate_check(c, b"/up/a?x=1"), 0);
+        assert!(take(c).is_none());
+        assert_eq!(gate_check(c, b"/up/a/b"), 2);
+        assert!(take(c).is_some());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn body_gate_refuses_a_path_that_is_not_plain_even_when_all_are_listed() {
+        let c = init("[body_gate]\nmode = \"block\"\nmultipart_paths = ['/**']\n");
+        begin(c);
+        assert_eq!(gate_check(c, b"/a/b"), 0);
+        for bad in [&b"/a/../b"[..], b"/a%2fb", b"//a", b""] {
+            assert_eq!(gate_check(c, bad), 2, "{bad:x?}");
+        }
+        assert_eq!(unsafe { howdah_body_gate_check(c, std::ptr::null(), 0) }, 2);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn body_gate_mode_is_its_own_except_for_global_off() {
+        for (toml, mode, verdict) in [
+            ("", 0, 0),
+            ("mode = \"block\"\n", 0, 0),
+            ("[body_gate]\nmode = \"observe\"\n", 1, 1),
+            ("mode = \"block\"\n[body_gate]\nmode = \"observe\"\n", 1, 1),
+            ("mode = \"detect\"\n[body_gate]\nmode = \"block\"\n", 2, 2),
+            ("mode = \"off\"\n[body_gate]\nmode = \"block\"\n", 0, 0),
+        ] {
+            let c = init(toml);
+            begin(c);
+            assert_eq!(unsafe { howdah_body_gate_mode(c) }, mode, "{toml:?}");
+            assert_eq!(gate_check(c, b"/other"), verdict, "{toml:?}");
+            assert_eq!(take(c).is_some(), verdict == 2, "{toml:?}");
+            unsafe { howdah_free(c) };
+        }
+        assert_eq!(unsafe { howdah_body_gate_mode(std::ptr::null_mut()) }, 0);
+        assert_eq!(gate_check(std::ptr::null_mut(), b"/other"), 0);
+        assert!(gate_propose(std::ptr::null_mut(), b"/other").is_none());
+    }
+
+    #[test]
+    fn body_gate_proposes_each_path_once() {
+        let c = init("[body_gate]\nmode = \"observe\"\nmultipart_paths = ['/listed']\n");
+        begin(c);
+        let line = gate_propose(c, b"/orders/1/files?token=SECRET").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["rule"], "multipart_not_allowed");
+        assert_eq!(v["action"], "log");
+        assert_eq!(v["reason"], "proposed: [body_gate] multipart_paths = ['/orders/*/files']");
+        // The same entry, from a later request and another order number.
+        begin(c);
+        assert!(gate_propose(c, b"/orders/1/files").is_none());
+        assert!(gate_propose(c, b"/orders/2/files").is_none());
+        // Nothing to propose for a listed or a withheld path.
+        assert!(gate_propose(c, b"/listed").is_none());
+        assert!(gate_propose(c, b"/a%2fb").is_none());
+        // A proposal is not a finding on the request.
+        assert!(take(c).is_none());
+        assert_eq!(feed(c, b""), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn body_gate_proposes_nothing_unless_observing() {
+        for toml in ["", "[body_gate]\nmode = \"block\"\n", "mode = \"off\"\n[body_gate]\nmode = \"observe\"\n"] {
+            let c = init(toml);
+            begin(c);
+            assert!(gate_propose(c, b"/other").is_none(), "{toml:?}");
+            unsafe { howdah_free(c) };
+        }
+    }
+
+    #[test]
+    fn body_gate_stops_proposing_when_the_table_is_full() {
+        use crate::sinks::propose::SEEN_SLOTS;
+        let c = init("[body_gate]\nmode = \"observe\"\n");
+        begin(c);
+        for i in 0..SEEN_SLOTS {
+            assert!(gate_propose(c, format!("/p{i}").as_bytes()).is_some(), "{i}");
+        }
+        assert!(gate_propose(c, b"/one-more").is_none());
+        assert!(gate_propose(c, b"/p0").is_none());
+        unsafe { howdah_free(c) };
     }
 
     #[test]

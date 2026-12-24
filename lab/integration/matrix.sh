@@ -78,7 +78,7 @@ for V in $VERSIONS; do
   if [ -n "$(echo "$CLIFPM" | tr -d ' ')" ]; then
     echo "== running matrix in $DEV (feature=$FEATURE, sapis='$CLIFPM') =="
     # /src read-only; container writes rows to a per-version tmp file we cat in.
-    OD="$ROOT/lab/integration/.matrix-out"; mkdir -p "$OD"; chmod 777 "$OD"; : > "$OD/rows.tsv"; chmod 666 "$OD/rows.tsv"
+    OD="$ROOT/lab/integration/.matrix-out/$$"; mkdir -p "$OD"; chmod 777 "$OD"; : > "$OD/rows.tsv"; chmod 666 "$OD/rows.tsv"
     docker run --rm -v "$ROOT":/src:ro -v "$OD":/out \
       "$DEV" sh /src/lab/integration/matrix_container.sh "$FEATURE" "$CLIFPM" /out/rows.tsv \
       || echo "## WARN $V: container exited non-zero" >> "$RESULTS"
@@ -100,7 +100,7 @@ for V in $VERSIONS; do
     fi
     if [ -n "$APDEV" ]; then
       echo "== running apache matrix in $APDEV =="
-      OD="$ROOT/lab/integration/.matrix-out"; mkdir -p "$OD"; chmod 777 "$OD"; : > "$OD/rows-ap.tsv"; chmod 666 "$OD/rows-ap.tsv"
+      OD="$ROOT/lab/integration/.matrix-out/$$"; mkdir -p "$OD"; chmod 777 "$OD"; : > "$OD/rows-ap.tsv"; chmod 666 "$OD/rows-ap.tsv"
       docker run --rm -v "$ROOT":/src:ro -v "$OD":/out \
         "$APDEV" sh /src/lab/integration/matrix_apache_container.sh "$FEATURE" /out/rows-ap.tsv \
         || echo "## WARN $V apache: container exited non-zero" >> "$RESULTS"

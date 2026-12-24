@@ -1,0 +1,59 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { REPO } from '../../lib/site';
+---
+<Layout
+  title="Howdah 1.9.1: correcting MySQL escaping on gb18030"
+  description="CVE-2026-151070 lets a correctly escaped value end its SQL string on a gb18030 MySQL connection. Howdah 1.9.1 corrects the escaping inside PHP, on by default, back to PHP 5.6."
+  path="/blog/howdah-1-9-1/"
+>
+  <article class="post">
+    <div class="pagehead">
+      <div class="wrap">
+        <p class="crumbs"><a href="/">Home</a> / <a href="/blog/">Blog</a> / <span aria-current="page">Howdah 1.9.1</span></p>
+        <h1>Howdah 1.9.1: correcting MySQL escaping on <code>gb18030</code></h1>
+        <p class="lede"><time datetime="2026-12-23">23 December 2026</time></p>
+      </div>
+    </div>
+
+    <div class="wrap prose">
+      <p>The PHP releases of 17 December fix a bug in how PHP escapes strings for MySQL, CVE-2026-151070. On a connection that uses the <code>gb18030</code> character set, a value that went through <code>mysqli_real_escape_string</code> or <code>PDO::quote</code> could still end its string and be read as SQL. Howdah 1.9.1 corrects the escaping inside PHP. The correction is on by default.</p>
+
+      <h2>Are you affected?</h2>
+      <p>Only if your MySQL connection uses <code>gb18030</code>, a character set for Chinese text. The application can set it, or it can come from the database server's default. If you use <code>utf8mb4</code>, <code>latin1</code> or <code>gbk</code>, you are not affected by this bug.</p>
+      <p>PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 contain the fix. If you can upgrade, do that. PHP 5.6 to 8.1 have the same bug and no longer receive upstream fixes, though your distribution may have added its own: Ubuntu 22.04 already has, in PHP 8.1. Howdah tests the engine itself, not the version number, so it handles both cases.</p>
+      <p>Singapore's Cyber Security Agency describes this CVE as reportedly being exploited. It does not name a source, and we have not seen it confirmed elsewhere.</p>
+
+      <h2>What goes wrong</h2>
+      <p>In <code>gb18030</code>, some bytes start a character that is two or four bytes long. When such a byte is not followed by the rest of its character, PHP copied it without escaping it. The database then joins that byte to the next one it sees, which is the backslash PHP added in front of a quote. The backslash is gone, and the quote ends the string.</p>
+
+      <h2>What Howdah does</h2>
+      <ul class="facts">
+        <li><strong>It escapes the broken byte</strong> the way patched PHP does. This covers mysqli, <code>mysql_real_escape_string</code> on PHP 5.6, <code>PDO::quote</code> and PDO's emulated prepared statements.</li>
+        <li><strong>It changes nothing else.</strong> Other character sets and well-formed <code>gb18030</code> text still go through PHP's own code.</li>
+        <li><strong>It stands aside on patched PHP.</strong> Howdah tests the engine first and installs nothing if the bug is absent.</li>
+        <li><strong>It logs</strong> at most one <code>mysql_escape</code> line per request, without the value. A visitor with garbled text can cause one, so the line is never marked as a block and does not feed ban lists.</li>
+      </ul>
+      <p><code>[sinks.mysql_escape] mode</code> takes <code>fix</code> (the default), <code>detect</code> or <code>off</code>. <code>detect</code> only logs; it does not protect.</p>
+
+      <h2>What we tested</h2>
+      <p>The lab runs PHP 5.6, 7.0, 7.4, 8.3, 8.4 and 8.6 against MySQL 8.0. Without Howdah the bug shows on every version, through every one of the four escaping paths tested. With the default configuration it does not. 3,000 random byte strings all stayed inside their quotes, 20,000 well-formed strings escaped to the same bytes as before, and patched PHP 8.3.38 was left alone.</p>
+
+      <h2>What it does not cover</h2>
+      <ul class="facts">
+        <li>mysqli or <code>pdo_mysql</code> built against MySQL's own client library instead of PHP's built-in one. Update that library.</li>
+        <li>Code that escapes by hand, for example with <code>addslashes</code>.</li>
+        <li><code>mysql_real_escape_string</code> uses the corrected function, but the lab did not run it on its own.</li>
+      </ul>
+      <p>Real prepared statements, with PDO's emulation turned off, do not depend on escaping and remain the better fix in application code.</p>
+
+      <h2>Upgrade</h2>
+      <p>Debian and Ubuntu: <code>apt-get update &amp;&amp; apt-get upgrade</code>. RHEL family: the yum equivalent. Restart php-fpm or Apache, then look for "MySQL gb18030 escaping" in <code>phpinfo()</code>. Fresh installs start at the <a href="/install/">install picker</a>, builds are on the <a href="/downloads/">downloads page</a>, and every release is signed (see <a href="/docs/verify/">verifying a release</a>). The source and this site are on <a href={REPO}>GitHub</a>.</p>
+    </div>
+  </article>
+</Layout>
+
+<style>
+  .prose { max-width: 46rem; padding-bottom: 1rem; }
+  .prose h2 { margin-top: 2rem; }
+</style>

@@ -40,6 +40,7 @@ RUN set -eux; \
         --with-openssl --enable-soap --with-zlib --with-curl \
         --enable-phar --enable-simplexml --enable-dom --enable-ftp \
         --enable-session --enable-mbstring --with-libxml \
+        --enable-mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
         --disable-cgi; \
     make -j"$(nproc)"; \
     make install; \

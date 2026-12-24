@@ -106,6 +106,9 @@ pub const HOWDAH_SINK_PHAR_SIG: i32 = 14;
 /// flag byte (bit 0: truncated) then each element followed by a NUL (see
 /// `sinks::parse_argv`). Mirrored in howdah_sink.h.
 pub const HOWDAH_SINK_COMMAND_ARGV: i32 = 15;
+/// gb18030 escaping corrected or reported (CVE-2026-151070). `arg` is empty: the
+/// value never leaves the shim.
+pub const HOWDAH_SINK_MYSQL_ESCAPE: i32 = 16;
 
 // SSRF event kinds (`howdah_sink_check_ssrf_kind_at`). RANGE is the original
 // check-time reserved-range verdict; REBIND judges the address a connection
@@ -382,6 +385,7 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::DangerousCallback => "string callback naming a command or code execution function",
         RuleId::Xxe => "XML external entity or entity bomb parsed with a dangerous libxml flag",
         RuleId::TlsVerify => "curl TLS certificate verification disabled",
+        RuleId::MysqlEscape => "broken gb18030 byte that unpatched PHP leaves unescaped in a MySQL string",
         RuleId::TlsSchemeCase => "mixed-case https/ftps URL scheme that PHP would send in plaintext",
         RuleId::PharSignature => "phar archive signature downgraded to a keyless digest while an OpenSSL public key is pinned",
         RuleId::SoapRequest => "soap request with a prolog DTD or a malformed array dimension",
@@ -1425,6 +1429,17 @@ impl howdah_ctx {
                     }
                 }),
             ),
+            // The shim calls this only after it saw the bytes differ.
+            SinkId::MysqlEscape => (
+                RuleId::MysqlEscape,
+                Some(
+                    if sinks.mysql_escape_mode(self.config.mode) == crate::config::MysqlEscapeMode::Fix {
+                        format!("broken gb18030 byte escaped correctly via {n}")
+                    } else {
+                        format!("broken gb18030 byte left unescaped by PHP (detect only, not fixed) via {n}")
+                    },
+                ),
+            ),
             // `arg` is a glue-computed token, never the path or archive bytes:
             // `downgrade` (blockable) or `indeterminate` (log only).
             SinkId::PharSig => (
@@ -1462,7 +1477,7 @@ impl howdah_ctx {
         }
         // Observe covers the log-first sinks; the two guards with their own
         // enforced-by-default mode keep it.
-        let observed = self.observe && !matches!(sink, SinkId::PharSig | SinkId::SchemeCase);
+        let observed = self.observe && !matches!(sink, SinkId::PharSig | SinkId::SchemeCase | SinkId::MysqlEscape);
         // tls is detect-only in this release: a block mode is logged as log.
         let action = match mode {
             Mode::Block
@@ -2578,6 +2593,7 @@ pub unsafe extern "C" fn howdah_sink_check(
         HOWDAH_SINK_XML => SinkId::Xml,
         HOWDAH_SINK_TLS => SinkId::Tls,
         HOWDAH_SINK_SCHEME_CASE => SinkId::SchemeCase,
+        HOWDAH_SINK_MYSQL_ESCAPE => SinkId::MysqlEscape,
         HOWDAH_SINK_PHAR_SIG => SinkId::PharSig,
         _ => return HOWDAH_ALLOW,
     };
@@ -2829,6 +2845,44 @@ pub unsafe extern "C" fn howdah_scheme_case_len(url: *const c_char, len: usize) 
     .unwrap_or(0)
 }
 
+/// `[sinks.mysql_escape]` mode for the shim: 0 off, 1 detect (log only), 2 fix.
+/// NULL ctx or panic is 0.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_mysql_escape_mode(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let c = &*ctx;
+        match c.config.sinks.mysql_escape_mode(c.config.mode) {
+            crate::config::MysqlEscapeMode::Off => 0,
+            crate::config::MysqlEscapeMode::Detect => 1,
+            crate::config::MysqlEscapeMode::Fix => 2,
+        }
+    }))
+    .unwrap_or(0)
+}
+
+/// 1 iff `s` holds a gb18030 lead byte that starts no valid 2 or 4 byte
+/// character. Pure; NULL is 0. A panic is 1: the caller then takes the
+/// corrected path, which is also right for well-formed text.
+///
+/// # Safety
+/// `s` NULL or valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_gb18030_stray_lead(s: *const c_char, len: usize) -> i32 {
+    if s.is_null() || len == 0 {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        i32::from(crate::sinks::gb18030::has_stray_lead(std::slice::from_raw_parts(s as *const u8, len)))
+    }))
+    .unwrap_or(1)
+}
+
 /// 1 iff the given sink (`HOWDAH_SINK_*`) is armed (effective mode != off);
 /// NULL ctx, unknown sink or panic is 0. Never stashes a log line. Used by the
 /// glue to decide, once per process, whether to install the phar/ssrf hooks.
@@ -2855,6 +2909,7 @@ pub unsafe extern "C" fn howdah_sink_armed(ctx: *mut howdah_ctx, sink: i32) -> i
         HOWDAH_SINK_XML => SinkId::Xml,
         HOWDAH_SINK_TLS => SinkId::Tls,
         HOWDAH_SINK_SCHEME_CASE => SinkId::SchemeCase,
+        HOWDAH_SINK_MYSQL_ESCAPE => SinkId::MysqlEscape,
         HOWDAH_SINK_PHAR_SIG => SinkId::PharSig,
         _ => return 0,
     };
@@ -3335,6 +3390,7 @@ pub unsafe extern "C" fn howdah_sink_check_at(
         HOWDAH_SINK_XML => SinkId::Xml,
         HOWDAH_SINK_TLS => SinkId::Tls,
         HOWDAH_SINK_SCHEME_CASE => SinkId::SchemeCase,
+        HOWDAH_SINK_MYSQL_ESCAPE => SinkId::MysqlEscape,
         HOWDAH_SINK_PHAR_SIG => SinkId::PharSig,
         _ => return HOWDAH_ALLOW,
     };
@@ -5927,6 +5983,34 @@ mod tests {
         assert_eq!(unsafe { howdah_sink_armed(c, HOWDAH_SINK_SCHEME_CASE) }, 0);
         assert_eq!(sink(c, HOWDAH_SINK_SCHEME_CASE, "https", url), HOWDAH_ALLOW);
         unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn mysql_escape_sink_fix_detect_off() {
+        let c = init("");
+        assert_eq!(unsafe { howdah_mysql_escape_mode(c) }, 2);
+        assert_eq!(sink(c, HOWDAH_SINK_MYSQL_ESCAPE, "escape_string", b""), HOWDAH_LOG);
+        let line = take_sink(c).unwrap();
+        assert!(line.contains("\"rule\":\"mysql_escape\"") && line.contains("\"action\":\"log\""), "{line}");
+        assert!(line.contains("escaped correctly"), "{line}");
+        unsafe { howdah_free(c) };
+        // Never a block, whatever the global mode: a ban list must not feed on it.
+        let c = init("mode=\"block\"\n[sinks]\nmode=\"block\"\nobserve=true");
+        assert_eq!(sink(c, HOWDAH_SINK_MYSQL_ESCAPE, "escape_string", b""), HOWDAH_LOG);
+        assert!(!take_sink(c).unwrap().contains("proposed"));
+        unsafe { howdah_free(c) };
+        let c = init("[sinks.mysql_escape]\nmode=\"detect\"");
+        assert_eq!(unsafe { howdah_mysql_escape_mode(c) }, 1);
+        assert_eq!(sink(c, HOWDAH_SINK_MYSQL_ESCAPE, "escape_string", b""), HOWDAH_LOG);
+        assert!(take_sink(c).unwrap().contains("not fixed"));
+        unsafe { howdah_free(c) };
+        let c = init("[sinks.mysql_escape]\nmode=\"off\"");
+        assert_eq!(unsafe { howdah_mysql_escape_mode(c) }, 0);
+        assert_eq!(sink(c, HOWDAH_SINK_MYSQL_ESCAPE, "escape_string", b""), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+        let b = b"\x81'";
+        assert_eq!(unsafe { howdah_gb18030_stray_lead(b.as_ptr() as _, b.len()) }, 1);
+        assert_eq!(unsafe { howdah_gb18030_stray_lead(std::ptr::null(), 3) }, 0);
     }
 
     #[test]

@@ -458,6 +458,9 @@ allow_paths = []          # directories include/require may load from
 [sinks.sql_query]         # sql_injection_at_query: a request value changes the structure of a database query. See below.
 # mode = "detect"         # detect (default, log only) | block | off. Its OWN mode: not inherited from sinks.mode.
 
+[sinks.mysql_escape]      # gb18030 escaping on unpatched PHP (CVE-2026-151070). See below.
+# mode = "fix"            # fix (default) | detect (log only, does NOT protect) | off. Its OWN mode: not inherited from sinks.mode.
+
 # New in 1.3. Both are OFF by default and are armed only by an explicit
 # per-sink mode (neither sinks.mode nor howdah.mode arms them).
 [sinks.phar]              # phar:// guard
@@ -494,8 +497,8 @@ does for Layer 4:
   worker.
 
 It does not touch the guards that block by default: `xxe`, `soap_request`,
-the include/open firewall (`wrapper`, `poison`), `phar.signature` and
-`scheme_case` keep their own modes and keep blocking. (This differs from
+the include/open firewall (`wrapper`, `poison`), `phar.signature`,
+`scheme_case` and `mysql_escape` keep their own modes and keep protecting. (This differs from
 Layer 4, whose observe also relaxes its file guards.) A sink that is `off`
 stays off: to observe `unserialize`, `phar` or `ssrf`, set its `mode` to
 `"detect"` as well.
@@ -1290,6 +1293,42 @@ report builder or any console whose job is to run the SQL it is sent.
 - **Not exercised against a live server:** the pgsql hooks and `pdo_pgsql`.
   mysqli, `mysql_query` and `pdo_mysql` were run against MariaDB 10.11, not
   against MySQL itself. See [coverage](coverage.md).
+
+### MySQL escaping on `gb18030` connections (`mysql_escape`)
+
+PHP before 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 escapes strings wrongly on
+a `gb18030` MySQL connection (CVE-2026-151070). A broken multibyte character
+is passed through unescaped; the server then joins it to the backslash PHP adds
+next, and the quote after that ends the string. Correctly escaped input can
+become SQL injection. PHP 5.6 to 8.1 have the bug and get no upstream fix
+(some distributions backport one).
+
+```toml
+[sinks.mysql_escape]
+mode = "fix"              # fix (default) | detect | off
+```
+
+- **`fix`** escapes the broken byte the way patched PHP does and logs it.
+- **`detect`** only logs. PHP's own output is used, so it does **not** protect.
+- **Who is affected:** only connections that use `gb18030`, set by the
+  application or taken from the server's default. Every other charset, and
+  well-formed `gb18030` text, is escaped by PHP's own code, unchanged.
+- **Covers** `mysqli_real_escape_string`, `mysql_real_escape_string` (5.6),
+  `PDO::quote` and PDO's emulated prepared statements.
+- **Patched PHP is left alone.** Howdah tests the engine once per worker and
+  installs nothing when the bug is absent. `phpinfo()` shows the state in the
+  row "MySQL gb18030 escaping (mysql_escape)".
+- **Event:** at most one `mysql_escape` line per request, always with
+  `action: "log"`. A visitor with garbled text can cause one, so it is not an
+  attack signal on its own. The value is never logged.
+- **Exceptions** (`rule = "sinks.mysql_escape"`) silence the line. The escaping
+  is still corrected; only `mode` turns that off.
+- **Not covered:** a `pdo_mysql` or `mysqli` built against `libmysqlclient`
+  instead of mysqlnd, and code that escapes strings itself (`addslashes`).
+  PHP 5.4 and 5.5 do not support `gb18030` and are not affected.
+
+Prepared statements with emulation off do not depend on escaping at all and
+remain the better fix in application code.
 
 ### Legacy-era sinks
 

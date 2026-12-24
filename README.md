@@ -12,7 +12,7 @@ tool: it recognizes and blocks abusive input. It is not a hacking tool, and it
 is not a replacement for patching PHP. Upgrade when you can; use Howdah when you
 can't, or until you can.
 
-> **Status: 1.9.0 is released** — Layer 1 (request-parsing limits), Layer 2 (input
+> **Status: 1.9.1 is released** — Layer 1 (request-parsing limits), Layer 2 (input
 > inspection, log-only), Layer 3 (sink hardening, log-first) and Layer 4
 > (after-breach behaviour, log-first). 1.9 sharpens detection inside PHP: a
 > log-only Layer 3 rule that judges SQL injection at the query the application
@@ -20,7 +20,8 @@ can't, or until you can.
 > JSON bodies, raw bodies and request headers, sink guards that can no longer
 > be walked past with a non-string argument or a `proc_open` array command,
 > and an observe mode that proposes Layer 3 allowlist entries from real
-> traffic. 1.8 added tools for the aftermath of a
+> traffic. 1.9.1 corrects the MySQL string escaping of unpatched PHP on `gb18030`
+> connections (CVE-2026-151070), on by default. 1.8 added tools for the aftermath of a
 > compromise: a log-only Layer 3 rule that flags a request value reaching a
 > command, code or include sink verbatim (`input_reaches_sink`), the acting
 > script's SHA-256, mtime and owner on Layer 4 event lines, and `howdah-check
@@ -38,7 +39,7 @@ can't, or until you can.
 > cleanly, plus preventive Layer-1 multipart limits; against a vulnerable PHP
 > build the PHP2Shell exploit can no longer land with Howdah active. Signed
 > tarballs for PHP 5.4 to 8.6 are on the
-> [v1.9.0 release page](https://github.com/howdah/howdah/releases/tag/v1.9.0).
+> [v1.9.1 release page](https://github.com/howdah/howdah/releases/tag/v1.9.1).
 > See the [changelog](CHANGELOG.md).
 > Defaults may still change.
 > Start in `detect` mode. Not every PHP version has been tested:

@@ -100,8 +100,11 @@ if [ "$FROM_SOURCE" -eq 1 ]; then
       BUILD_TRIPLE="--build=$ARCH-unknown-linux-gnu"
       note "config.guess cannot identify this host; passing $BUILD_TRIPLE"
     fi
+    # mysqlnd is enabled for its HEADERS only (mysql_escape_hook.c compiles
+    # against them); compression off keeps zlib out of the build deps.
     # shellcheck disable=SC2086
     ./configure $BUILD_TRIPLE --prefix="$PREFIX" --disable-all --without-pear \
+      --enable-mysqlnd --disable-mysqlnd-compression-support \
       --disable-cgi --disable-phpdbg --enable-cli >/tmp/phpconf.log 2>&1 \
       || { tail -25 /tmp/phpconf.log >&2; die "PHP ./configure failed"; }
     make install-headers install-build install-programs >/tmp/phphdr.log 2>&1 \

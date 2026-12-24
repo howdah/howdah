@@ -71,6 +71,7 @@ impl Layer {
             | RuleId::Xxe
             | RuleId::TlsVerify
             | RuleId::TlsSchemeCase
+            | RuleId::MysqlEscape
             | RuleId::PharSignature
             | RuleId::SoapRequest
             | RuleId::InputReachesSink

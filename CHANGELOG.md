@@ -5,6 +5,30 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-23
+
+### Security
+
+- **CVE-2026-151070** (`gb18030` MySQL escaping bypass, PHP security releases
+  of 2026-12-17): new Layer 3 rule `mysql_escape`, on by default. On a
+  `gb18030` connection, unpatched mysqlnd leaves a broken multibyte character
+  unescaped, so a correctly escaped value can still end its string literal.
+  Howdah now escapes it the way patched PHP does, for mysqli,
+  `mysql_real_escape_string`, `PDO::quote` and emulated prepared statements, on
+  PHP 5.6 to 8.6. Other charsets and well-formed text are unchanged, and nothing
+  is installed on a PHP that has the upstream fix. `[sinks.mysql_escape] mode`:
+  `fix` (default), `detect`, `off`. Builds against `libmysqlclient` are not
+  covered. Lab: `lab/integration/mysql_escape.sh` (MySQL 8.0).
+
+### Changed
+
+- `serde_json` updated for RUSTSEC-2026-0649, -0650 and -0659. Howdah was not
+  exposed: it only writes JSON with this library and never parses untrusted
+  input with it.
+- Release builds from PHP source headers now configure with
+  `--enable-mysqlnd`: the new hook needs mysqlnd's headers. The extension still
+  loads on a PHP without mysqlnd.
+
 ## [1.9.0] - 2026-12-06
 
 ### Added

@@ -23,6 +23,8 @@
  * the packed array, not a command line: one flag byte (bit 0 = truncated),
  * then each element followed by a NUL. See sinks::parse_argv in howdah-core. */
 #define HOWDAH_SINK_COMMAND_ARGV    15
+/* gb18030 escaping corrected or reported (mysql_escape_hook.c); `arg` is empty. */
+#define HOWDAH_SINK_MYSQL_ESCAPE    16
 /* Bounds on what is packed (mirror ARGV_MAX_* in howdah-core/src/sinks.rs). */
 #define HOWDAH_ARGV_MAX_ELEMS       64
 #define HOWDAH_ARGV_MAX_BYTES       8192

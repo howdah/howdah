@@ -94,6 +94,9 @@ static mut SINKS_OBSERVE: bool = false;
 /// `[sinks.xml] external_entities = "deny"` in force (decided once).
 static mut XML_DENY: bool = false;
 
+/// The phpinfo text of a guard whose request-start hook is gone.
+const HOOK_REPLACED: &str = "off (hook replaced by another extension)";
+
 const SUCCESS: c_int = 0;
 /// Zend's `FAILURE` (-1): what MINIT returns to refuse the load.
 const FAILURE: c_int = -1;
@@ -234,7 +237,7 @@ pub(crate) unsafe fn maybe_begin() {
 /// # Safety
 /// Called by PHP once per request at shutdown.
 unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
-    let _ = catch_unwind(AssertUnwindSafe(|| gate::propose()));
+    let mut refused = *ptr::addr_of!(input_filter::INPUT_BLOCKED);
     // NB: on a multipart request whose body is clean but where only a GET/COOKIE
     // variable tripped an input block, the multipart END path has already set
     // ENDED (and written any log line), so this guard is false and the
@@ -244,7 +247,7 @@ unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
         // Nothing to close: the core request was begun without a boundary, so
         // request_end has no framing to find truncated (input-only requests
         // and hard-aborted multipart requests alike).
-        let end_action = core::howdah_request_end(CTX);
+        refused |= core::howdah_request_end(CTX) == core::HOWDAH_BLOCK;
         let line = rfc1867::take_log_line();
         if let Some(l) = line.as_deref() {
             response::write_log_line(l);
@@ -253,14 +256,15 @@ unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
         // Layer-4 exec-dir verdict leaves the core request open) never gets a
         // second body here.
         let already = (*ptr::addr_of!(DEFERRED)).delivered();
-        if !already
-            && (*ptr::addr_of!(input_filter::INPUT_BLOCKED) || end_action == core::HOWDAH_BLOCK)
-        {
+        if !already && refused {
             let (rule, request_id) = line.as_deref().map(rfc1867::parse_line).unwrap_or_default();
             let status = if rule.is_empty() { 403 } else { response::status_for_rule(&rule) };
             // Best-effort: headers may already be sent; emit_block never bails.
             let _ = catch_unwind(AssertUnwindSafe(|| response::emit_block(status, &request_id)));
         }
+    }
+    if !refused {
+        let _ = catch_unwind(AssertUnwindSafe(|| gate::propose()));
     }
     clear_request_state();
     SUCCESS
@@ -294,6 +298,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     lifecycle::request_active();
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::Relaxed) && !CTX.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| check_request_hook()));
         let _ = catch_unwind(AssertUnwindSafe(|| {
             INSPECT_ARMED.store(core::howdah_inspect_armed(CTX) != 0, Ordering::Relaxed);
             if core::howdah_sink_armed(CTX, core::HOWDAH_SINK_PHAR) != 0 {
@@ -506,6 +511,36 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     // keep the script from running. No longjmp anywhere on this path.
     deliver_startup_refusal();
     SUCCESS
+}
+
+/// First RINIT: an extension loaded after Howdah may have replaced the
+/// request-start hook (`sapi_register_input_filter()` does, without calling the
+/// previous one). Then the guards that depend on it are off, so say so in
+/// phpinfo and once in the SAPI error log. Judged by whether the hook ran for
+/// this request, not by who is installed: another extension may chain ours.
+///
+/// # Safety
+/// Called from the first `rinit` of a process.
+unsafe fn check_request_hook() {
+    let (gate_on, nested_on) = (gate::on(), lifecycle::nested_guard_on());
+    if sys::howdah_request_starts() != 0 || !(gate_on || nested_on) {
+        return;
+    }
+    let mut lost = Vec::new();
+    if gate_on {
+        DISP_GATE = Some(cstring(HOOK_REPLACED));
+        lost.push("[body_gate]");
+    }
+    if nested_on {
+        DISP_NESTED = Some(cstring(HOOK_REPLACED));
+        lost.push("nested_request");
+    }
+    let c = cstring(&format!(
+        "howdah: another extension replaced Howdah's request-start hook, so these guards are off: {}. \
+         Load howdah.so after that extension, then restart php-fpm/Apache.",
+        lost.join(", ")
+    ));
+    sys::howdah_sys_log_err(c.as_ptr());
 }
 
 /// Layer-4 RINIT main-script exec-dir check. When the EXEC_DIR facet is armed,

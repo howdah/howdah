@@ -88,19 +88,33 @@ function run($raw, $port) {
         if ($l !== '') { $j = json_decode($l, true); $o['events'][] = is_array($j) ? $j : array('rule' => 'NOT-JSON', 'action' => '', 'reason' => $l); }
     }
     $o['detail'] = "status={$o['status']} ran=" . (int) $o['ran'] . ' stored=' . (int) $o['stored'] . " left={$o['left']} events=" . count($o['events'])
-        . ($o['events'] ? ' first=' . $o['events'][0]['rule'] . '/' . $o['events'][0]['reason'] : '') . ' body=' . substr($o['body'], 0, 160);
+        . ($o['events'] ? ' first=' . $o['events'][0]['rule'] . '/' . $o['events'][0]['reason'] : '') . ' body=' . substr($o["body"], 0, 160);
     return $o;
 }
-function pid($port) {
-    if (!($f = connect($port))) { return 'none'; }
-    send($f, request('GET', '/pid'));
+// The body of the answer to one request on its own connection.
+function ask($port, $raw) {
+    if (!($f = connect($port))) { return ''; }
+    send($f, $raw);
     list(, $b) = receive($f);
     fclose($f);
+    return $b;
+}
+function pid($port) {
+    $b = ask($port, request('GET', '/pid'));
     return preg_match('/pid=(\d+)/', $b, $m) ? $m[1] : 'none';
+}
+// The refusal is the whole answer. PHP's built-in server before 8.0 is the known
+// exception: it answers any refused request with the 403 and then a 404 page of its
+// own (see the l1-refusal row, which has nothing to do with the gate).
+function refusal_body($body) {
+    global $ver, $sapi;
+    $own = "Howdah blocked this request\\.\nstatus: 403\nrequest_id: [0-9a-f]+\n";
+    $tail = $sapi === 'cli-server' && version_compare($ver, '8.0', '<') ? '(HTTP\/1\.[01] 404 .*)?' : '';
+    return (bool) preg_match("/^$own$tail\\z/s", $body);
 }
 function refused($o) {
     $e = $o['events'] ? $o['events'][0] : null;
-    return $o['status'] === 403 && strpos($o['body'], 'Howdah blocked') !== false && !$o['ran'] && !$o['stored'] && $o['left'] === 0
+    return $o['status'] === 403 && refusal_body($o['body']) && !$o['ran'] && !$o['stored'] && $o['left'] === 0
         && count($o['events']) === 1 && $e['rule'] === 'multipart_not_allowed' && $e['action'] === 'block' && $e['reason'] === REASON
         && !preg_match('/labf/', $o['log']);
 }
@@ -114,7 +128,9 @@ function proposals($o) {
     }
     return $p;
 }
-function upload($path, $port, $type = FORM) { return run(request('POST', $path, $type, form()), $port); }
+function upload($path, $port, $type = FORM, $headers = '') { return run(request('POST', $path, $type, form(), $headers), $port); }
+// Lines in PHP's error log that say another extension replaced the hook.
+function hook_warnings() { return preg_match_all('/howdah: .*request-start hook/', (string) file_get_contents('/work/php.err'), $m); }
 
 // A refused upload of $size bytes, then an ordinary GET on the same client
 // connection. With $socks, both must also use one FastCGI connection: the
@@ -133,26 +149,21 @@ function refused_then_get($port, $size, $socks) {
     fclose($f);
     $after = $socks ? sockets($port) : '';
     $log = file_get_contents(LOG);
-    $ok = $s1 === 403 && strpos($b1, 'Howdah blocked') !== false && !$ran && $again && $s2 === 200 && strpos($b2, 'uri=/next ') !== false
+    $ok = $s1 === 403 && refusal_body($b1) && !$ran && $again && $s2 === 200 && strpos($b2, 'uri=/next ') !== false
         && substr_count($log, 'multipart_not_allowed') === 1 && strpos($log, 'fastcgi_smuggle') === false;
     if ($socks) { $ok = $ok && $before !== '' && $before === $after; }
     return array($ok, "first=$s1 reusable=" . (int) $again . " ran=" . (int) $ran . " next=$s2 " . substr($b2, 0, 60)
         . ($socks ? " sockets=$before -> $after" : '') . ' log=' . substr($log, 0, 200));
 }
 function sockets($port) {
-    $f = connect($port);
-    send($f, request('GET', '/sockets'));
-    list(, $b) = receive($f);
-    fclose($f);
+    $b = ask($port, request('GET', '/sockets'));
     return preg_match('/sockets=(\S+)/', $b, $m) ? $m[1] : '';
 }
-function info_row($want) {
+function info_row($want, $which = 'phpinfo') {
     global $port;
-    $f = connect($port);
-    send($f, request('GET', '/info'));
-    list(, $b) = receive($f);
-    fclose($f);
-    row('phpinfo', strpos($b, "ROW:$want.") !== false, substr($b, 0, 200));
+    $b = ask($port, request('GET', '/info'));
+    $key = $which === 'phpinfo' ? 'ROW' : 'NESTED';
+    row($which, strpos($b, "$key:$want.") !== false, substr($b, 0, 200));
 }
 // The upload-progress entry PHP stores in the session while it parses a body.
 function progress($path, $id) {
@@ -177,6 +188,18 @@ case 'block':
     // The front controller itself is not listed either.
     $o = upload('/index.php', $port);
     row('unlisted-front-controller', refused($o), $o['detail']);
+    $o = upload('/admin/save', $port, FORM, "Request-Uri: /up\r\n");
+    row('client-header-is-not-the-path', refused($o), $o['detail']);
+    if ($sapi === 'fpm') {
+        $o = upload('/up', 8081);
+        row('uri-missing', refused($o), $o['detail']);
+    }
+    // An ordinary Layer 1 refusal, on a listed path: the answer has the same shape.
+    $many = '';
+    for ($i = 0; $i < 6; $i++) { $many .= part("f$i", 'x', true); }
+    $o = run(request('POST', '/up', FORM, "$many--B--\r\n"), $port);
+    row('l1-refusal', $o['status'] === 403 && refusal_body($o['body']) && !$o['ran'] && $o['events'] && $o['events'][0]['rule'] === 'max_files',
+        'second_404=' . (int) (strpos($o['body'], ' 404 ') !== false) . " {$o['detail']}");
     $odd = 'Multipart/Form-Data; boundary=B; charset=x';
     $o = upload('/up', $port, $odd);
     row('odd-type-listed', worked($o), $o['detail']);
@@ -212,15 +235,48 @@ case 'keep-conn':
     row('reused-connection', $ok, $d);
     break;
 case 'mbstring':
-    $f = connect($port);
-    send($f, request('GET', '/pid'));
-    list(, $b) = receive($f);
-    fclose($f);
+    $b = ask($port, request('GET', '/pid'));
     row('translation-on', strpos($b, 'translation=1 ') !== false, $b);
     $o = upload('/up', $port);
     row('listed', worked($o), $o['detail']);
     $o = upload('/admin/save', $port);
     row('unlisted', refused($o), $o['detail']);
+    break;
+case 'detect':
+case 'raw-post-data':
+    $o = upload('/admin/save', $port);
+    row('unlisted', refused($o), $o['detail']);
+    $o = upload('/up', $port);
+    row('listed', worked($o), $o['detail']);
+    break;
+case 'failed-startup':
+    // PHP runs out of memory while it parses the body, and before 8.0 this server
+    // skips the end of such a request. The next one must not propose its path.
+    file_put_contents('/work/php.err', '');
+    file_put_contents(LOG, '');
+    ask($port, request('POST', '/lost/upload', FORM, part('a', str_repeat('m', 6000000)) . "--B--\r\n"));
+    $out = strpos(file_get_contents('/work/php.err'), 'Allowed memory size') !== false;
+    $next = ask($port, request('GET', '/next'));
+    ask($port, request('GET', '/pid'));
+    $log = file_get_contents(LOG);
+    row('path-not-carried-over', $out && strpos($next, 'uri=/next ') !== false && strpos($log, 'proposed') === false, 'ran_out_of_memory=' . (int) $out . ' next=' . substr($next, 0, 60) . ' log=' . substr($log, 0, 300));
+    break;
+case 'hook-replaced':
+    $off = 'off (hook replaced by another extension)';
+    if ($sapi === 'fpm') { info_row($off); } else { info_row('off'); info_row($off, 'nested-row'); }
+    $o = upload('/admin/save', $port);
+    row('one-warning', worked($o) && hook_warnings() === 1, 'warnings=' . hook_warnings() . " {$o['detail']}");
+    break;
+case 'hook-replaced-unused':
+    info_row('off');
+    info_row('off (not mod_php)', 'nested-row');
+    row('no-warning', hook_warnings() === 0, 'warnings=' . hook_warnings());
+    break;
+case 'hook-chained':
+    info_row('block, 2 path(s)');
+    if ($sapi !== 'fpm') { info_row('armed', 'nested-row'); }
+    $o = upload('/admin/save', $port);
+    row('works-without-warning', refused($o) && hook_warnings() === 0, 'warnings=' . hook_warnings() . " {$o['detail']}");
     break;
 case 'no-post-reading':
     info_row('block, 2 path(s)');
@@ -252,6 +308,13 @@ case 'observe':
     row('after-200', worked($o) && count(proposals($o)) === 1, implode(' | ', proposals($o)) . " {$o['detail']}");
     $o = upload('/up', $port);
     row('listed-not-proposed', worked($o) && !proposals($o), implode(' | ', proposals($o)) . " {$o['detail']}");
+    // Too many headers: Howdah sees them only when the script reads $_SERVER. The
+    // second upload shows that this path is proposed without them.
+    $h = '';
+    for ($i = 0; $i < 60; $i++) { $h .= "X-Lab-$i: 1\r\n"; }
+    $o = upload('/flood/upload', $port, FORM, $h);
+    $p = upload('/flood/upload', $port);
+    row('blocked-late-not-proposed', worked($o) && !proposals($o) && count(proposals($p)) === 1, implode(' | ', proposals($o)) . " {$o['detail']}");
     if ($sapi === 'fpm') {
         $o = upload('/other/upload', 8081);
         row('uri-missing-not-proposed', worked($o) && !proposals($o), implode(' | ', proposals($o)) . " {$o['detail']}");

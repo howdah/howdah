@@ -235,6 +235,9 @@ extern "C" {
     /// Take the request-start callback off again. Called from MSHUTDOWN.
     pub fn howdah_uninstall_request_hook();
 
+    /// How many times the request-start callback's hook ran in this process.
+    pub fn howdah_request_starts() -> ::std::ffi::c_ulong;
+
     /// Ask `refuse` before PHP parses this request's multipart body; 1 from it
     /// keeps the body unparsed. Call from the request-start callback. 1 if the
     /// body is multipart and is now gated, else 0.

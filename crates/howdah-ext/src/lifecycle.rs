@@ -79,6 +79,14 @@ pub(crate) unsafe fn arm(mod_php: bool, nested_request: bool) {
     NESTED_ARMED = nested_request;
 }
 
+/// Whether the nested-request guard is on: configured, and running under mod_php.
+///
+/// # Safety
+/// Single-threaded (NTS); after [`arm`].
+pub(crate) unsafe fn nested_guard_on() -> bool {
+    NESTED_ARMED && MOD_PHP
+}
+
 /// The `sapi_module.input_filter_init` callback: a request is starting.
 ///
 /// # Safety
@@ -87,7 +95,7 @@ pub(crate) unsafe extern "C" fn request_start() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // First, while OUTER and the temp-file table still belong to the request
         // this one started in.
-        if NESTED_ARMED && MOD_PHP {
+        if nested_guard_on() {
             if sys::howdah_in_read_post() != 0 {
                 end_worker(RuleId::NestedRequest, WHILE_READING);
             }

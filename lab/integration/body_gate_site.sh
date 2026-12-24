@@ -42,6 +42,7 @@ if ($path === '/info') {
     ob_start(); phpinfo(INFO_MODULES); $h = ob_get_clean();
     if (preg_match('/Body gate[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m) || preg_match('/^Body gate.* => (.*)$/m', $h, $m)) { echo 'ROW:', trim($m[1]), '.'; }
     else { echo 'ROW:MISSING howdah=', extension_loaded('howdah') ? 'loaded' : 'absent'; }
+    if (preg_match('/Nested request guard[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m) || preg_match('/^Nested request guard.* => (.*)$/m', $h, $m)) { echo ' NESTED:', trim($m[1]), '.'; }
     exit;
 }
 if ($path === '/sockets') {
@@ -60,10 +61,22 @@ if (isset($_GET['parse'])) {
 PHP
 
 LIST="multipart_paths = ['/up', '/files/*/add']"
-printf '[body_gate]\nmode = "block"\n%s\n' "$LIST" > "$WORK/block.toml"
-printf '[body_gate]\nmode = "observe"\n%s\n' "$LIST" > "$WORK/observe.toml"
+printf '[limits]\nmax_files = 5\n[body_gate]\nmode = "block"\n%s\n' "$LIST" > "$WORK/block.toml"
+printf '[limits]\nmax_request_headers = 40\n[body_gate]\nmode = "observe"\n%s\n' "$LIST" > "$WORK/observe.toml"
+printf 'mode = "detect"\n[body_gate]\nmode = "block"\n%s\n' "$LIST" > "$WORK/detect.toml"
+# The memory error of the failed-startup row must be PHP's own.
+printf '[rules]\nparse_memory_estimate = "off"\n[body_gate]\nmode = "observe"\n' > "$WORK/failed-startup.toml"
+printf 'mode = "block"\n' > "$WORK/no-gate.toml"
 printf 'mode = "off"\n[body_gate]\nmode = "block"\n%s\n' "$LIST" > "$WORK/off.toml"
 printf "[body_gate]\nmode = \"block\"\nmultipart_paths = ['/index.php']\n" > "$WORK/script-path.toml"
+
+# other_ext <name> [cc flag...]: build body_gate_other_ext.c as $WORK/<name>.so.
+other_ext() {
+  _n=$1; shift
+  # shellcheck disable=SC2046
+  cc -shared -fPIC "$@" -DCOMPILE_DL_OTHER $(php-config --includes) -o "$WORK/$_n.so" lab/integration/body_gate_other_ext.c 2>"$WORK/cc.err" \
+    || { record "$_n/build" FAIL "$(head -3 "$WORK/cc.err" | tr '\n\t' '  ')"; exit 1; }
+}
 
 # write_ini <config name> [ini line...]: what every server in the lab runs with.
 write_ini() {
@@ -85,6 +98,7 @@ session.upload_progress.min_freq=0
 EOT
   shift
   for _l in "$@"; do echo "$_l" >> "$INI"; done
+  : > "$WORK/php.err"
 }
 # The client runs without the lab's ini files. In 5.4 json is a separate module.
 JSON=""; php -n -m | grep -q '^json$' || JSON="-d extension=json.so"

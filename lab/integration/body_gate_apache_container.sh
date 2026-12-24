@@ -47,5 +47,12 @@ apache block block
 apache no-post-reading block enable_post_data_reading=0
 apache observe observe
 apache off off
+apache detect detect
+if [ "$FEATURE" = php5 ]; then apache raw-post-data block always_populate_raw_post_data=1; fi
+case "$PHPVER" in 8.3.*)
+  other_ext replaces; other_ext chains -DCHAIN
+  apache hook-replaced no-gate "extension=$WORK/replaces.so"
+  apache hook-chained block "extension=$WORK/chains.so"
+esac
 if grep -q 'panic' "$WORK/php.err" /out/apache.err; then record no-panic FAIL "a panic was caught"; else record no-panic PASS "no panic note in any log"; fi
 if grep -qE 'exit signal' /out/apache.err; then record no-crash FAIL "$(grep 'exit signal' /out/apache.err | head -1)"; else record no-crash PASS "no Apache child died from a signal"; fi

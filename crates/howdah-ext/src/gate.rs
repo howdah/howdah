@@ -43,6 +43,14 @@ pub(crate) unsafe fn init() -> String {
     }
 }
 
+/// Whether `[body_gate]` is observing or blocking.
+///
+/// # Safety
+/// Single-threaded (NTS); after [`init`].
+pub(crate) unsafe fn on() -> bool {
+    ON
+}
+
 /// Gate this request's body if it is multipart. Opens nothing in the core: most
 /// requests have no multipart body.
 ///
@@ -50,6 +58,8 @@ pub(crate) unsafe fn init() -> String {
 /// Called by PHP during request startup (NTS), after the nested-request check.
 pub(crate) unsafe fn arm() {
     if ON {
+        // PHP's built-in server can skip the end of a request that failed to start.
+        reset();
         sys::howdah_gate_arm(refuse);
     }
 }
@@ -77,10 +87,11 @@ unsafe extern "C" fn refuse() -> c_int {
     .unwrap_or(0)
 }
 
-/// RSHUTDOWN: propose this request's path, unless the answer was an error.
+/// RSHUTDOWN of a request Howdah did not refuse: propose its path, unless the
+/// answer was an error.
 ///
 /// # Safety
-/// Called during request shutdown (NTS), before the core request is ended.
+/// Called during request shutdown (NTS), before the request's state is cleared.
 pub(crate) unsafe fn propose() {
     let Some(uri) = (*ptr::addr_of_mut!(PENDING)).take() else {
         return;

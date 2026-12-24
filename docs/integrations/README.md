@@ -86,6 +86,8 @@ fail2ban and CrowdSec do not see `nested_request` if they read only syslog. Let 
 log to a file, or let the tool read the web server's error log too. The second way is
 not tested here.
 
+Under php-fpm these lines are lost unless the pool sets `catch_workers_output = yes`.
+
 ## Trust in the log
 
 Howdah writes the event log from the PHP worker, so the worker user can write

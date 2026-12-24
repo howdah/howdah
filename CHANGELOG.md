@@ -22,6 +22,9 @@ All notable changes to Howdah are documented here. The format follows
 
 ### Changed
 
+- `serde_json` updated for RUSTSEC-2026-0649, -0650 and -0659. Howdah was not
+  exposed: it only writes JSON with this library and never parses untrusted
+  input with it.
 - Release builds from PHP source headers now configure with
   `--enable-mysqlnd`: the new hook needs mysqlnd's headers. The extension still
   loads on a PHP without mysqlnd.

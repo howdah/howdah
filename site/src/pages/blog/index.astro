@@ -2,6 +2,8 @@
 import Layout from '../../layouts/Layout.astro';
 
 const posts = [
+  // Release of 1.10.0: uncomment, and set the date here and in howdah-1-10.astro.
+  // { href: '/blog/howdah-1-10/', title: 'Howdah 1.10: choosing where PHP accepts uploads', date: '2026-12-24', summary: 'Refuse multipart bodies on every path you did not list, before PHP parses them (off by default). On Apache mod_php, two guards end a worker before damaged memory is used again (CVE-2026-151113, CVE-2026-150630). Broken text in requests is logged. The post says what can break on upgrade and what is not covered.' },
   { href: '/blog/howdah-1-9-1/', title: 'Howdah 1.9.1: correcting MySQL escaping on gb18030', date: '2026-12-23', summary: 'On a gb18030 connection, unpatched PHP can let a correctly escaped value end its SQL string (CVE-2026-151070). 1.9.1 corrects the escaping inside PHP, on by default, back to PHP 5.6.' },
   { href: '/blog/howdah-1-9/', title: 'Howdah 1.9: judging SQL injection at the query', date: '2026-12-06', summary: 'A log-only rule that judges SQL injection at the query the application actually sends, request-to-sink correlation extended to JSON bodies, raw bodies and headers, two closed gaps in the sink guards, and an observe mode that proposes Layer 3 allowlist entries. The post says what changes if you already block, and what is not verified yet.' },
   { href: '/blog/howdah-1-8/', title: 'Howdah 1.8: tools for the day after a compromise', date: '2026-12-05', summary: 'A log-only rule that flags request input reaching a command or code sink unchanged, the acting script\'s hash, mtime and owner on Layer 4 events, and howdah-check scan with a restorable quarantine. Nothing new blocks by default, and the post lists what is not verified yet.' },

@@ -115,11 +115,11 @@ function cell(sapi: any) {
         </>
       ))}
 
-      <h2 id="cves-2026-11-19">PHP 2026-11-19 CVEs (1.7.1)</h2>
-      <p>The 1.7.1 wave answers the PHP security release of 2026-11-19. Each row says what Howdah does, its shipped default and the honest caveat; none is stronger than its caveat. PHP 8.6 is a new supported version: it is built NTS from source, because the official <code>php:8.6</code> image is ZTS and Howdah is NTS-only.</p>
-      <div class="tablewrap" tabindex="0" role="region" aria-label="PHP 2026-11-19 CVE coverage (scrolls sideways on narrow screens)">
+      <h2 id="cves-2026-11-19">PHP CVEs of November and December 2026 (1.7.1 to 1.10)</h2>
+      <p>1.7.1 answered the PHP security release of 2026-11-19; 1.9.1 and 1.10 add CVEs from the release of 2026-12-17. Each row says what Howdah does, its shipped default and the honest caveat; none is stronger than its caveat. For the rows marked &ldquo;New in 1.10&rdquo;, the PHP versions named are the ones run in the lab. The labs use harmless input, not working exploits. Howdah does not fix PHP: install the PHP update when you can. PHP 8.6 is a new supported version: it is built NTS from source, because the official <code>php:8.6</code> image is ZTS and Howdah is NTS-only.</p>
+      <div class="tablewrap" tabindex="0" role="region" aria-label="PHP CVE coverage, November and December 2026 (scrolls sideways on narrow screens)">
         <table>
-          <caption class="sr-only">Per-CVE coverage for the PHP 2026-11-19 security release</caption>
+          <caption class="sr-only">Per-CVE coverage for the PHP security releases of 2026-11-19 and 2026-12-17</caption>
           <thead>
             <tr><th scope="col">CVE</th><th scope="col">What Howdah does</th><th scope="col">Default</th><th scope="col">Honest caveat</th></tr>
           </thead>
@@ -157,6 +157,7 @@ function cell(sapi: any) {
       <ul class="limits limits-no">
         <li><strong>CVE-2012-1823 <code>-s</code> source disclosure, and CVE-2019-11043.</strong> <p>The <code>cgi_arg_injection</code> check refuses the php-cgi argument-injection <em>code-execution</em> shape (<code>-d auto_prepend_file</code>) at RINIT, before the script runs. But php-cgi handles the <code>-s</code> source-disclosure form inside its own startup, before any extension loads, so that form is out of reach; CVE-2019-11043 (php-fpm) is the same case. Keep a web-server or front-proxy rule for them.</p></li>
         <li><strong>Threaded PHP (ZTS).</strong> <p>Howdah is built for NTS PHP only, so FrankenPHP and Apache's threaded MPMs with <code>mod_php</code> are not supported. A test build failed under concurrent requests (<a href={`${REPO}/blob/main/docs/zts.md`}>docs/zts.md</a>).</p></li>
+        <li><strong>Native code inside the PHP process.</strong> <p>If an attacker gets native code to run there, it can go around every hook Howdah has. Howdah does not make PHP memory-safe. Limit that case from outside PHP, for example with seccomp or AppArmor/SELinux.</p></li>
         <li><strong>Anything that never runs through PHP.</strong> <p>Layer 4 sees only PHP. A process PHP launches and then detaches, a reverse shell that forks away, or a dropper that never ran through PHP is invisible to it.</p></li>
       </ul>
 

@@ -57,6 +57,19 @@ logs the forwarded address; a request from any other address keeps its own,
 whatever `X-Forwarded-For` it sends; without the module, `client_ip` is the
 hop. Also put the proxy's address in the ban tool's ignore list.
 
+## Refusals that a normal visitor can cause
+
+Three rules from 1.10 write `block` lines that do not always mean an attack. Look at
+your log for them before you ban on it:
+
+- `multipart_not_allowed`: someone used a form whose path is missing from
+  `[body_gate] multipart_paths`. Finish the `observe` phase first.
+- `nested_request`: an `xbithack` page that calls `virtual()` (mod_php only).
+- `aborted_include`: a visitor left, or a script timed out, during a `virtual()`
+  include (mod_php only).
+
+[config.md](../config.md#nested_request) says what to do about each.
+
 ## Trust in the log
 
 Howdah writes the event log from the PHP worker, so the worker user can write

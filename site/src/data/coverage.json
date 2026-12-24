@@ -577,14 +577,14 @@
       "title": "FPM request smuggling, 9.2",
       "does": "Drains the unread request body at teardown, removing the leftover-body desync precondition; + fastcgi_smuggle signature",
       "def": "drain on; signature detect",
-      "caveat": "No-op on PHP 5.4 (no SG(post_read)); demonstrated for the malformed/oversize-multipart trigger the advisory describes. The fastcgi_smuggle signature logs by default; opt into block only after validating against your traffic (raw binary bodies can rarely match)"
+      "caveat": "No-op on PHP 5.4 (no SG(post_read)); demonstrated for the malformed/oversize-multipart trigger the advisory describes. The fastcgi_smuggle signature logs by default; opt into block only after validating against your traffic (raw binary bodies can rarely match). New in 1.10: the body gate, when set to block, also refuses multipart bodies before PHP parses them, on paths you did not list"
     },
     {
       "cve": "CVE-2026-115560",
       "title": "session serializer mismatch, 9.2",
       "does": "Withholds a `|`-bearing upload-progress key from PHP's session tracker so it never reaches unserialize",
       "def": "neutralize in all modes but off; block=403",
-      "caveat": "Covers the documented injection point (the progress key value), 5.4–8.6"
+      "caveat": "Covers the documented injection point (the progress key value), 5.4–8.6. New in 1.10: on paths the body gate refuses, PHP makes no upload-progress entry at all (lab: php-fpm and CLI server on 5.4/5.6/7.0/7.4/8.3/8.4/8.6, mod_php on 5.6/7.4/8.3)"
     },
     {
       "cve": "CVE-2026-128064",
@@ -620,6 +620,34 @@
       "does": "Escapes a broken gb18030 lead byte the way patched PHP does",
       "def": "fix",
       "caveat": "New in 1.9.1. Lab-proven on PHP 5.6/7.0/7.4/8.3/8.4/8.6 against MySQL 8.0 with mysqli, PDO::quote and emulated prepares; mysqlnd only, not libmysqlclient builds; stands aside on patched PHP"
+    },
+    {
+      "cve": "CVE-2026-151113",
+      "title": "nested PHP request under mod_php (PHP 2026-12-17)",
+      "does": "Ends the worker before the second request runs (nested_request)",
+      "def": "on",
+      "caveat": "New in 1.10. Apache mod_php only. Lab with harmless requests: a request that starts while another reads its body was stopped on 5.6, 7.4 and 8.3; one caused by an invalid response header on 7.4 and 8.3. The client gets no response. Pages that use xbithack with virtual() trip it too"
+    },
+    {
+      "cve": "CVE-2026-150630",
+      "title": "aborted include under mod_php (PHP 2026-12-17)",
+      "does": "Ends the worker when a script included with virtual() was aborted (aborted_include)",
+      "def": "on",
+      "caveat": "Partial, new in 1.10. PHP 8.0 and later only, and only virtual(): PHP that the SSI filter includes is not covered. Lab: mod_php 8.3.30 only"
+    },
+    {
+      "cve": "CVE-2026-109619",
+      "title": "request state left half-built by a fatal error",
+      "does": "Recycles the worker after such an error (recycle_on_fatal)",
+      "def": "opt-in (recycle_on_fatal)",
+      "caveat": "Partial: opt-in; the visitor who hit the error gets no response. Lab with ordinary fatal errors, not the exploit, on php-fpm and mod_php"
+    },
+    {
+      "cve": "CVE-2026-129182",
+      "title": "fatal error while PHP restores its settings, 8.4–8.5",
+      "does": "Recycles the worker after a fatal at that point (recycle_on_fatal)",
+      "def": "opt-in (recycle_on_fatal)",
+      "caveat": "Partial: opt-in. The lab raises the fatal with a test extension instead of the PHP bug; the worker was replaced on php-fpm 8.4.27 and mod_php 8.3.30. Not run on 8.5 or on mod_php 8.4"
     },
     {
       "cve": "CVE-2026-129481",
@@ -668,8 +696,16 @@
       "why": "needs a ZTS build; Howdah is NTS-only"
     },
     {
-      "cve": "CVE-2026-129182, CVE-2026-129501, CVE-2026-129438, CVE-2026-48841",
+      "cve": "CVE-2026-129501, CVE-2026-129438, CVE-2026-48841",
       "why": "the 8.4/8.5-only bugs"
+    },
+    {
+      "cve": "CVE-2026-128988",
+      "why": "shell escaping with old multibyte charsets. Nothing is stopped. input_encoding (1.10) may log some of the input, but that was not tested"
+    },
+    {
+      "cve": "CVE-2026-150691",
+      "why": "Howdah has no check for it"
     }
   ],
   "runtimeSource": "lab/integration/runtime-results.tsv",

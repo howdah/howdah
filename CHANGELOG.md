@@ -5,7 +5,57 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Body gate** (`[body_gate]`, off by default): say which paths may receive
+  `multipart/form-data` bodies. With `mode = "block"` every other path answers 403
+  before PHP parses the body, so no temporary file and no upload-progress entry is
+  made. `mode = "observe"` refuses nothing and logs a proposed `multipart_paths`
+  entry for each path that would need one. A listed path accepts multipart from
+  anyone, before your application checks a login. New rule `multipart_not_allowed`.
+  Lab: `lab/integration/body_gate.sh`, php-fpm and CLI server on PHP 5.4 to 8.6,
+  mod_php on 5.6, 7.4 and 8.3.
+- **`nested_request`** (on by default, Apache mod_php only, CVE-2026-151113): end the
+  worker when Apache starts a second PHP request inside it, before that request
+  runs. Lab: mod_php 5.6, 7.4 and 8.3.
+- **`aborted_include`** (on by default, Apache mod_php with PHP 8.0 or later,
+  CVE-2026-150630): end the worker when a PHP script included with `virtual()` was
+  aborted. PHP included by the SSI filter is not covered. Lab: mod_php 8.3.
+- **`input_encoding`** (on by default, log only): log a GET or POST value or a
+  request path that is not valid in the site's charset or holds a NUL byte. It
+  stops nothing. Settings: `[inspect] encoding` and `[inspect] charset`.
+- A warning in PHP's error log when another extension has replaced Howdah's hooks.
+  It names the checks that no longer work. `phpinfo()` shows the body gate and the
+  mod_php guards as off in that case.
+- The config editor has the new settings. It loads and keeps `[body_gate]`.
+
+### Changed
+
+Check these before you upgrade:
+
+- **mod_php with `xbithack`:** an executable `.html` page that calls `virtual()` on a
+  PHP file really starts a second PHP request, so `nested_request` now ends the
+  worker and the visitor gets an incomplete page. Such pages seemed to work on PHP
+  7.4 and 8.3. Use `include` instead of `virtual()`, or set `nested_request = false`.
+- **New log lines by default:** `input_encoding` (action `log`). A site in
+  ISO-8859-1 or Windows-1252 whose `default_charset` is still `UTF-8` gets one for
+  every request with accented text. Correct `default_charset`, or set
+  `[inspect] charset = "single-byte"`. These lines come on top of the one line that
+  Layers 1 and 2 write per request, and they use the `[log] exec` rate limit.
+- **New `block` lines by default on mod_php:** `nested_request` and
+  `aborted_include`. A normal visitor can cause them, for example by closing the
+  browser during a `virtual()` include. Look for them if you ban addresses from the
+  log.
+
 ### Fixed
+
+- When Howdah ends a worker, or php-fpm stops one after a request failed to start,
+  the temporary upload files of that request are deleted. Before, they stayed on
+  disk. Limits: 64 files, paths up to 255 bytes, and not the file PHP was writing at
+  that moment.
+- The documentation said that `recycle_on_fatal` turns itself off on a PHP with the
+  out-of-memory fix. It does not, on purpose: 8.3.36, 8.4.27 and 8.5.12 have that
+  fix and still have CVE-2026-129481.
 
 - A missing event log file is created by the PHP worker again, as
   `docs/config.md` says. With `oom_exit` or `recycle_on_fatal` armed, the

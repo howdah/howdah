@@ -153,7 +153,9 @@ docker run --rm --network <your network> ghcr.io/howdah/howdah:1.6.1-php8.3 \
 before Howdah's limit is reached; that is PHP protecting itself, and
 `howdah-check` then says "not blocked". Behind php-fpm the second check can
 also say "refused (HTTP 403) but not by Howdah" when Howdah did refuse it: see
-"Known limitations".
+"Known limitations". With `[body_gate] mode = "block"` (new in 1.10), give it the
+URL of a path in `multipart_paths`; on another path the marker is reported as not
+flagged, because the gate refuses the request first.
 
 ## Verify an image against the signed release
 

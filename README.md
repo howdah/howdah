@@ -59,8 +59,20 @@ older issues such as CVE-2023-0662) before they exhaust worker memory.
   (`howdah-ext`), with unwinding panics caught at the FFI boundary.
 - Logs are privacy-conscious: shape and counts, not request contents.
 
+From 1.10, Layer 1 also has:
+
+- **A body gate** (`[body_gate]`, off by default): refuse multipart bodies on every
+  path you did not list, before PHP parses them. Run `observe` first.
+- **Two guards for Apache mod_php**, on by default, that end a worker instead of
+  letting it go on with damaged memory: `nested_request` (CVE-2026-151113) and
+  `aborted_include` (CVE-2026-150630, PHP 8.0+, `virtual()` only). The first can
+  break pages that use `xbithack` with `virtual()`; see
+  [docs/config.md](docs/config.md#nested_request).
+
 What it does **not** do: it is not a general-purpose signature WAF, it does not fix the
-underlying PHP bug, and it does not detect XSS. Layer 2 (in 1.1, see below) detects and logs
+underlying PHP bug, it does not make PHP memory-safe, and it does not detect XSS. Native code
+that runs inside the PHP process can go around every hook Howdah has; limit that from outside,
+for example with seccomp or AppArmor/SELinux. Layer 2 (in 1.1, see below) detects and logs
 SQL injection, path traversal and command/code injection in request values, but it does not
 block by default — Layer 1's request-shape limits and the 1.6 out-of-memory backstop are what act out of the
 box. In that default configuration Howdah stops the PHP2Shell exploit (CVE-2026-109618) on unpatched PHP: run
@@ -72,7 +84,8 @@ against a vulnerable build with Howdah active, the exploit does not land. See
 Layer 2 ships in 1.1. It inspects decoded GET/POST/cookie/path values
 for SQL injection, path traversal and command/code injection. It **detects and
 logs; it does not block by default**, and the matched value is never logged.
-Signature inspection is best-effort and can be bypassed. See the `[inspect]`
+Signature inspection is best-effort and can be bypassed. From 1.10 it also logs request
+text that is not valid in the site's charset (`input_encoding`, log only). See the `[inspect]`
 section of [docs/config.md](docs/config.md) and the [CHANGELOG](CHANGELOG.md).
 
 ## Layer 3: sink hardening (1.2, extended in 1.3)

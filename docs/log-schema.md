@@ -107,8 +107,8 @@ so treat it as untrusted text when you display it.
 
 | `layer` | What it is | Rules |
 |---|---|---|
-| 1 | Request-shape limits: multipart, input shape, request headers, the self-test marker, and the out-of-memory backstop | `max_parts`, `max_files`, `max_part_headers`, `max_part_header_bytes`, `max_field_name_len`, `max_filename_len`, `parse_memory_budget`, `malformed_multipart`, `upload_progress_abuse`, `self_test`, `max_input_vars`, `max_input_nesting_depth`, `max_input_key_bytes`, `max_request_headers`, `max_request_header_bytes`, `out_of_memory`, `startup_fatal`, `post_too_large`, `nesting_budget`, `parse_memory_estimate` |
-| 2 | Input inspection (the content classes are log-only by default; `cgi_arg_injection` blocks by default) | `sql_injection`, `path_traversal`, `command_injection`, `cgi_arg_injection` |
+| 1 | Request-shape limits: multipart, input shape, request headers, the self-test marker, the body gate, and the guards that end a worker | `max_parts`, `max_files`, `max_part_headers`, `max_part_header_bytes`, `max_field_name_len`, `max_filename_len`, `parse_memory_budget`, `malformed_multipart`, `upload_progress_abuse`, `self_test`, `max_input_vars`, `max_input_nesting_depth`, `max_input_key_bytes`, `max_request_headers`, `max_request_header_bytes`, `out_of_memory`, `startup_fatal`, `fatal_recycle`, `fastcgi_smuggle`, `post_too_large`, `nesting_budget`, `parse_memory_estimate`, `nested_request`, `aborted_include`, `multipart_not_allowed` |
+| 2 | Input inspection (the content classes are log-only by default; `cgi_arg_injection` blocks by default) | `sql_injection`, `path_traversal`, `command_injection`, `cgi_arg_injection`, `status_injection`, `input_encoding` (always logged as `log`) |
 | 3 | Sink hardening (log-only by default; `xxe` and the include/open wrapper firewall `include_wrapper`/`file_open` block by default) | `command_exec`, `include`, `eval`, `unserialize`, `phar`, `ssrf`, `include_wrapper`, `file_open`, `input_reaches_sink`, `sql_injection_at_query`, `tls_scheme_case`, `phar_signature`, `soap_request`, `mysql_escape` (corrects the escaping by default, always logged as `log`), and the legacy-era sinks `mail_injection`, `preg_eval`, `create_function`, `assert_string`, `dangerous_callback`, `xxe`, `tls_verify` |
 | 4 | After-breach behaviour (log-only by default; inert until its lists are set; the file guards `file_delete` and the upload tier of `php_write` block by default, `secret_read` is opt-in) | `upload_exec`, `unexpected_binary`, `unexpected_egress`, `php_write`, `file_delete`, `secret_read` |
 
@@ -143,6 +143,33 @@ operator's locus, since PHP never gets to write its own message). In the rare
 genuine host out-of-memory (an `mmap` failure, not `memory_limit`), the system
 allocator the log writer uses may itself fail, so the line can be lost — the
 worker still exits (fail-stop).
+
+`fatal_recycle` is the same kind of line for `recycle_on_fatal`: `action: "block"`
+when the worker was ended, `"log"` with `recycle_observe = true`. When the error
+came after the script had ended, `client_ip`, `method` and `uri` are empty and the
+`reason` names no file.
+
+`nested_request` and `aborted_include` (Apache mod_php only, new in 1.10) are
+written just before Howdah ends a worker. Both are always `action: "block"`, and the
+client gets no complete response. `client_ip`, `method` and `uri` are those of the
+request the client sent, not of the inner one; `uri` is cut at 512 bytes. The
+`reason` is one of:
+
+- `worker ended: a PHP request started while another was reading its body (CVE-2026-151113)`
+- `worker ended: a PHP request started while another was running (CVE-2026-151113)`
+- `worker ended: a script included with virtual() was aborted (CVE-2026-150630)`
+
+An ordinary visitor can cause them on some sites; see
+[config.md](config.md#nested_request) before you ban addresses on these rules.
+
+`multipart_not_allowed` (new in 1.10) comes from the body gate
+([`[body_gate]`](config.md#body_gate--which-paths-may-receive-uploads-off-by-default)).
+With `mode = "block"` it is `action: "block"` with the reason `multipart body refused:
+path is not in [body_gate] multipart_paths`. With `mode = "observe"` it is a
+proposal, always `action: "log"`: `proposed: [body_gate] multipart_paths =
+['/orders/*/files']`. As in every line, `uri` is the path the SAPI reports, which
+under php-fpm is the script (`/index.php`), not always the path the client asked for.
+The gate itself judges the client's path, and a proposal names that one.
 
 The Layer 4 file guards (`file_delete`, `secret_read`, and the upload tier of
 `php_write`) write a `reason` that names the guarded function, a path
@@ -205,6 +232,12 @@ key or header name, or a table or column name.
 A Layer 2 line names where the pattern was found: `<class> pattern in get
 variable '<name>'` (likewise `post`, `cookie`), `in path`, or `in json body
 value` for a string value of a JSON request body, which names no key.
+
+An `input_encoding` line (new in 1.10) is always `action: "log"`. Its `reason` is
+`GET variable '<name>' is not valid <charset>`, `POST variable '<name>' holds a NUL
+byte`, or the same about `request path`. The value is never in the line. For a finding
+about the path, `uri` is the client's path as it was sent, still percent-encoded and
+cut at 512 bytes.
 
 Layer 4 in observe mode (`[behavior] observe = true`) writes its proposals
 as ordinary `action: "log"` lines whose `reason` starts with `proposed: `.
@@ -353,5 +386,7 @@ at the time is the best substitute.
   PHP user, for the file destination) can alter it. Ship lines off the host
   if you need tamper evidence ([integrations](integrations/README.md)).
 - Only security events are logged, not every request.
-- Layers 1 and 2 write at most one line per request (the most severe hit);
-  each Layer 3 or Layer 4 event is its own line.
+- Layers 1 and 2 write at most one line per request (the most severe hit).
+  These come on top of that one: `input_encoding` (at most one per
+  request), a body gate proposal, and the lines written when a worker is ended.
+  Each Layer 3 or Layer 4 event is its own line.

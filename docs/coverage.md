@@ -612,24 +612,32 @@ another request on that state; the 1.6 out-of-memory backstop already
 `lab/integration/recycle.sh` on PHP 5.4-8.5. On every supported web SAPI the
 worker takes the immediate exit (the 500 is not flushed before teardown there
 anyway), so the producing request's response is dropped; the next-request
-window is closed either way.
+window is closed either way. It stays armed on engines with that fix, because
+8.3.36, 8.4.27 and 8.5.12 still have CVE-2026-129481.
 
-## PHP 2026-11-19 CVEs (1.7.1)
+## PHP CVEs of November and December 2026 (1.7.1 to 1.10)
 
-The 1.7.1 wave answers the PHP security release of 2026-11-19. Each row says
+1.7.1 answered the PHP security release of 2026-11-19; 1.9.1 and 1.10 add
+CVEs from the release of 2026-12-17. Each row says
 what Howdah does, its shipped default and the honest caveat; none is stronger
-than its caveat. PHP 8.6 is a new supported version: it is built NTS from
+than its caveat. For the rows marked "New in 1.10", the PHP versions named are
+the ones run in the lab. The labs use harmless input, not working exploits. Howdah does not fix
+PHP: install the PHP update when you can. PHP 8.6 is a new supported version: it is built NTS from
 source (the official php:8.6 image is ZTS and Howdah is NTS-only).
 
 | CVE | What Howdah does | Default | Honest caveat |
 |---|---|---|---|
-| **CVE-2026-129289** (FPM request smuggling, 9.2) | Drains the unread request body at teardown, removing the leftover-body desync precondition; + fastcgi_smuggle signature | drain on; signature detect | No-op on PHP 5.4 (no SG(post_read)); demonstrated for the malformed/oversize-multipart trigger the advisory describes. The fastcgi_smuggle signature logs by default; opt into block only after validating against your traffic (raw binary bodies can rarely match) |
-| **CVE-2026-115560** (session serializer mismatch, 9.2) | Withholds a `\|`-bearing upload-progress key from PHP's session tracker so it never reaches unserialize | neutralize in all modes but off; block=403 | Covers the documented injection point (the progress key value), 5.4–8.6 |
+| **CVE-2026-129289** (FPM request smuggling, 9.2) | Drains the unread request body at teardown, removing the leftover-body desync precondition; + fastcgi_smuggle signature | drain on; signature detect | No-op on PHP 5.4 (no SG(post_read)); demonstrated for the malformed/oversize-multipart trigger the advisory describes. The fastcgi_smuggle signature logs by default; opt into block only after validating against your traffic (raw binary bodies can rarely match). New in 1.10: the body gate, when set to block, also refuses multipart bodies before PHP parses them, on paths you did not list |
+| **CVE-2026-115560** (session serializer mismatch, 9.2) | Withholds a `\|`-bearing upload-progress key from PHP's session tracker so it never reaches unserialize | neutralize in all modes but off; block=403 | Covers the documented injection point (the progress key value), 5.4–8.6. New in 1.10: on paths the body gate refuses, PHP makes no upload-progress entry at all (lab: php-fpm and CLI server on 5.4/5.6/7.0/7.4/8.3/8.4/8.6, mod_php on 5.6/7.4/8.3) |
 | **CVE-2026-128064** (mixed-case HTTPS/FTPS plaintext, 8.2) | Normalizes the scheme so PHP uses TLS | fix | Redirect hops not re-checked (documented gap); PHP 8.6 already fixed upstream; detect mode reports only |
 | **CVE-2026-129506** (SOAP DTD use-after-free) | Refuses SOAP requests carrying a DTD before the parser sees them | block | Lab-proven on PHP 7.4/8.0/8.1/8.3/8.6; verified hook-no-op where the dev image lacks ext-soap (5.6/7.0/8.5); code supports 5.6+. Block refuses before the parser; handle() is assumed terminal. UTF-16 bodies not scanned; compressed SOAP bodies on PHP 5.x are not inspected (gap) |
 | **CVE-2026-15353** (SOAP arraySize heap over-read) | Refuses malformed arraySize values | block | Same guard and caveats as above (lab-proven on 7.4/8.0/8.1/8.3/8.6; code supports 5.6+; handle() assumed terminal; compressed bodies on PHP 5.x not inspected) |
 | **CVE-2026-128090** (phar signature downgrade, 7.7) | Requires an OpenSSL signature when a sibling .pubkey is pinned | block | Plain `include` of a .phar not hooked (never signature-protected); whole-archive-compressed = log-only; PHP 8.6 already fixed upstream |
 | **CVE-2026-151070** (gb18030 MySQL escaping bypass (PHP 2026-12-17)) | Escapes a broken gb18030 lead byte the way patched PHP does | fix | New in 1.9.1. Lab-proven on PHP 5.6/7.0/7.4/8.3/8.4/8.6 against MySQL 8.0 with mysqli, PDO::quote and emulated prepares; mysqlnd only, not libmysqlclient builds; stands aside on patched PHP |
+| **CVE-2026-151113** (nested PHP request under mod_php (PHP 2026-12-17)) | Ends the worker before the second request runs (nested_request) | on | New in 1.10. Apache mod_php only. Lab with harmless requests: a request that starts while another reads its body was stopped on 5.6, 7.4 and 8.3; one caused by an invalid response header on 7.4 and 8.3. The client gets no response. Pages that use xbithack with virtual() trip it too |
+| **CVE-2026-150630** (aborted include under mod_php (PHP 2026-12-17)) | Ends the worker when a script included with virtual() was aborted (aborted_include) | on | Partial, new in 1.10. PHP 8.0 and later only, and only virtual(): PHP that the SSI filter includes is not covered. Lab: mod_php 8.3.30 only |
+| **CVE-2026-109619** (request state left half-built by a fatal error) | Recycles the worker after such an error (recycle_on_fatal) | opt-in (recycle_on_fatal) | Partial: opt-in; the visitor who hit the error gets no response. Lab with ordinary fatal errors, not the exploit, on php-fpm and mod_php |
+| **CVE-2026-129182** (fatal error while PHP restores its settings, 8.4–8.5) | Recycles the worker after a fatal at that point (recycle_on_fatal) | opt-in (recycle_on_fatal) | Partial: opt-in. The lab raises the fatal with a test extension instead of the PHP bug; the worker was replaced on php-fpm 8.4.27 and mod_php 8.3.30. Not run on 8.5 or on mod_php 8.4 |
 | **CVE-2026-129481** (session-shutdown UAF, 8.3–8.5) | Recycles the worker after a shutdown-phase fatal | opt-in (recycle_on_fatal) | Partial: opt-in; covers 8.3.0–8.3.36 / 8.4.0–8.4.27 / 8.5.0–8.5.12 |
 | **CVE-2026-129496** (timezone-cache UAF) | Startup posture warning (ini_risk) | warn | Flagged only, not blocked (narrow timing-dependent UAF) |
 | **CVE-2026-129474** (magic-method backtrace UAF, 8.5) | Startup posture warning (ini_risk) | warn | Flagged only |
@@ -641,7 +649,19 @@ source (the official php:8.6 image is ZTS and Howdah is NTS-only).
 - CVE-2026-129291: FPM master privilege escalation: post-exploitation
 - CVE-2026-127960: folded response headers
 - CVE-2026-126714: needs a ZTS build; Howdah is NTS-only
-- CVE-2026-129182, CVE-2026-129501, CVE-2026-129438, CVE-2026-48841: the 8.4/8.5-only bugs
+- CVE-2026-129501, CVE-2026-129438, CVE-2026-48841: the 8.4/8.5-only bugs
+- CVE-2026-128988: shell escaping with old multibyte charsets. Nothing is stopped. input_encoding (1.10) may log some of the input, but that was not tested
+- CVE-2026-150691: Howdah has no check for it
+
+**Native code.** If an attacker gets native code to run inside the PHP process,
+that code can go around every hook Howdah has. Howdah does not make PHP
+memory-safe. Limit that case from outside PHP, for example with seccomp or
+AppArmor/SELinux.
+
+**Input encoding (1.10, log only).** `input_encoding` logs request text that is not
+valid in the site's charset. It stops nothing, so no row above counts on it. From
+`lab/integration/input_encoding.sh` on PHP 5.4, 5.6, 7.4, 8.3 and 8.6 (php-fpm
+and CLI server); there are no false-positive figures from real sites yet.
 
 ## Performance and the OPcache JIT
 

@@ -13,6 +13,9 @@ All notable changes to Howdah are documented here. The format follows
   Workers running as another user could then not write their ordinary events to
   it, and those went to stderr. If you have such a file, change its owner to the
   worker's user, for example `chown www-data`.
+- Events written while a worker is being ended (`oom_exit`, `recycle_on_fatal`)
+  follow log rotation. They went through a descriptor opened at startup, so after
+  a rename they still landed in the old file until the next restart.
 
 ## [1.9.1] - 2026-12-23
 

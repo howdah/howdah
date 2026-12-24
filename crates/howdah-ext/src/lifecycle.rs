@@ -18,7 +18,7 @@ use howdah_core::rules::Action;
 use howdah_core::RuleId;
 use howdah_sys as sys;
 
-use crate::{module, oom_filter};
+use crate::oom_filter;
 
 const WHILE_READING: &str =
     "worker ended: a PHP request started while another was reading its body (CVE-2026-151113)";
@@ -117,7 +117,6 @@ unsafe fn begin() {
         return;
     }
     STARTED = true;
-    module::open_log_once();
     sys::howdah_temp_clear();
     if MOD_PHP {
         copy_request();

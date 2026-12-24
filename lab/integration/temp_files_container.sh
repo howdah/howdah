@@ -27,6 +27,10 @@
 #            a worker: with no log file yet, in a directory the worker's user
 #            owns, the worker creates the file (docs/config.md). An ordinary event
 #            and then a worker-ending one both land in it.
+#   log-rotated  the log is renamed while the server runs, as logrotate does: the
+#            next worker-ending event is in the new file, not in the renamed one.
+#   log-fallback  the worker's user cannot open the log file: a worker-ending event
+#            still reaches it through the descriptor opened at startup.
 #
 # Args: $1 cargo feature (php5|php7|php8); $2 results TSV; $3 fpm|apache.
 # Rows: phpver <TAB> sapi <TAB> scenario <TAB> PASS|FAIL|SKIP <TAB> detail
@@ -299,6 +303,29 @@ P1=$(pid_now)
 SECOND=$(grep -c '"rule":"out_of_memory"' "$LOGD/events.log" 2>/dev/null)
 D="owner=$OWNER self_test_lines=$FIRST out_of_memory_lines=$SECOND http=$CODE pid=$P0->$P1"
 if [ "$OWNER" = www-data ] && [ "$FIRST" = 1 ] && [ "$SECOND" = 1 ] && replaced; then record log-created PASS "$D"; else record log-created FAIL "$D"; fi
+server_stop
+
+ooms() { grep -c '"rule":"out_of_memory"' "$1" 2>/dev/null || true; }
+# A fresh server, so that the file exists when it starts.
+rm -f "$LOGD"/*; install -o www-data -m 640 /dev/null "$LOGD/events.log"
+server_start "$WORK/default.toml"
+P0=$(pid_now)
+mv "$LOGD/events.log" "$LOGD/events.log.1"
+CODE=$(get /up.php)
+P1=$(pid_now)
+OLD=$(ooms "$LOGD/events.log.1"); NEW=$(ooms "$LOGD/events.log")
+D="old_file_lines=$OLD new_file_lines=${NEW:-no file} http=$CODE pid=$P0->$P1"
+if [ "$OLD" = 0 ] && [ "$NEW" = 1 ] && replaced; then record log-rotated PASS "$D"; else record log-rotated FAIL "$D"; fi
+server_stop
+
+rm -f "$LOGD"/*; install -o root -m 600 /dev/null "$LOGD/events.log"
+server_start "$WORK/default.toml"
+P0=$(pid_now)
+CODE=$(get /up.php)
+P1=$(pid_now)
+NEW=$(ooms "$LOGD/events.log")
+D="owner=$(stat -c %U:%a "$LOGD/events.log") lines=$NEW http=$CODE pid=$P0->$P1"
+if [ "$NEW" = 1 ] && replaced; then record log-fallback PASS "$D"; else record log-fallback FAIL "$D"; fi
 server_stop
 INI=$INI_DEFAULT; FPM_USER=root
 echo "== [$PHPVER] $S rows done ==" >&2

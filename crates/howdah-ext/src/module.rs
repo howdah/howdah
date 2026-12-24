@@ -47,9 +47,6 @@ pub(crate) static mut MULTIPART: bool = false;
 /// Resolved log destination + `[log] exec` hook (set at MINIT; `None` before
 /// that, when `response::write_log_line` falls back to stderr).
 pub(crate) static mut LOG: Option<logsink::Settings> = None;
-/// MINIT could not open the log file for the worker-ending events; try again at
-/// this worker's first request (`open_log_once`).
-static mut LOG_FD_PENDING: bool = false;
 /// The request's deferred refusal (see `refusal.rs` and the 2026-10-24
 /// refusal-path design). A verdict decided during `php_request_startup()` is
 /// recorded here and delivered at the end of RINIT; reset by
@@ -1062,10 +1059,13 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
     let guards = catch_unwind(AssertUnwindSafe(|| install_lifecycle_guards())).unwrap_or(false);
 
     if backstop || guards {
-        // Open the log ahead of time: ending a worker is then one write(2), with
-        // no open or allocation on the OOM or signal-handler path. A file that
-        // does not exist yet is left for the worker to create (`open_log_once`).
-        LOG_FD_PENDING = !open_log_fd(false);
+        // The events written while ending a worker cannot allocate, so their
+        // path and a fallback descriptor are made ready here.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if let Some((path, fd)) = (*ptr::addr_of!(LOG)).as_ref().and_then(|s| s.prepare_raw()) {
+                oom_filter::set_log(path, fd);
+            }
+        }));
     }
 
     // CVE-2026-129289: arm the unread-body drain (`drain_unread_body`, default on;
@@ -1130,27 +1130,6 @@ unsafe fn install_oom_backstop() -> bool {
         ctx_null, recycle_on, recycle_armed_cfg, recycle_observe, &sapi, web, patched, recycle_immediate,
     )));
     armed
-}
-
-/// Open the log file for the events written while ending a worker. Returns false
-/// when there is no file to open; those events then go to stderr.
-unsafe fn open_log_fd(create: bool) -> bool {
-    let fd = catch_unwind(AssertUnwindSafe(|| (*ptr::addr_of!(LOG)).as_ref().and_then(|s| s.oom_fd(create))))
-        .unwrap_or(None);
-    oom_filter::set_log_fd(fd.unwrap_or(-1));
-    fd.is_some()
-}
-
-/// The worker's first request: create the log file if MINIT found none, so that
-/// it belongs to the user the workers run as.
-///
-/// # Safety
-/// Single-threaded (NTS) request startup.
-pub(crate) unsafe fn open_log_once() {
-    if LOG_FD_PENDING {
-        LOG_FD_PENDING = false;
-        open_log_fd(true);
-    }
 }
 
 /// Install the request-start hook (on every SAPI: it also clears the temp-file

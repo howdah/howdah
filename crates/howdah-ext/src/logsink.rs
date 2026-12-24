@@ -549,24 +549,21 @@ impl Settings {
         self.hook.as_ref().map(|h| format!("{} (at most {} per second)", h.path(), h.limit()))
     }
 
-    /// A persistent append fd on the log FILE, for the OOM backstop's
-    /// async-signal-safe `write(2)` (it cannot `open` or allocate on that path).
-    /// `None` for syslog/stderr, or when the file cannot be opened — the caller
-    /// then uses stderr. The fd deliberately outlives this call (process
-    /// lifetime). Never panics.
+    /// What `oom_filter::emit` needs to write to the log FILE without allocating:
+    /// the path as a C string, and an append descriptor to fall back on when the
+    /// worker cannot open the file itself. `None` for syslog/stderr (or a path
+    /// with a NUL byte): those events go to stderr.
     ///
-    /// Pass `create = false` at MINIT: that runs as root in the php-fpm master or
-    /// the Apache parent, and a file created there is one the workers cannot
-    /// open for their ordinary events.
-    pub fn oom_fd(&self, create: bool) -> Option<i32> {
+    /// The descriptor is opened without `create`: MINIT runs as root in the
+    /// php-fpm master or the Apache parent, and a file created there is one the
+    /// workers cannot open for their ordinary events. It lives as long as the
+    /// process.
+    pub fn prepare_raw(&self) -> Option<(CString, Option<i32>)> {
         match &self.target {
-            Target::File { path, .. } => OpenOptions::new()
-                .create(create)
-                .append(true)
-                .mode(LOG_FILE_MODE)
-                .open(path)
-                .ok()
-                .map(|f| f.into_raw_fd()),
+            Target::File { path, .. } => {
+                let fd = OpenOptions::new().append(true).open(path).ok().map(|f| f.into_raw_fd());
+                Some((CString::new(path.as_str()).ok()?, fd))
+            }
             _ => None,
         }
     }

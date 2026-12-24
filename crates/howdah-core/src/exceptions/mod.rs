@@ -55,9 +55,12 @@ impl Layer {
             | RuleId::PostTooLarge
             | RuleId::NestingBudget
             | RuleId::ParseMemoryEstimate => Layer::Limits,
-            RuleId::SqlInjection | RuleId::PathTraversal | RuleId::CommandInjection | RuleId::CgiArgInjection | RuleId::StatusInjection => {
-                Layer::Inspect
-            }
+            RuleId::SqlInjection
+            | RuleId::PathTraversal
+            | RuleId::CommandInjection
+            | RuleId::CgiArgInjection
+            | RuleId::StatusInjection
+            | RuleId::InputEncoding => Layer::Inspect,
             RuleId::CommandExec
             | RuleId::Include
             | RuleId::Eval

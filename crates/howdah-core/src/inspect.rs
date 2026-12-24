@@ -115,7 +115,7 @@ pub fn scan(value: &[u8], source: Source, limits: &InspectLimits) -> Option<Insp
     None
 }
 
-fn percent_decode(input: &[u8]) -> Vec<u8> {
+pub(crate) fn percent_decode(input: &[u8]) -> Vec<u8> {
     fn hex(b: u8) -> Option<u8> {
         match b {
             b'0'..=b'9' => Some(b - b'0'),

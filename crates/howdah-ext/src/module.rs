@@ -220,6 +220,7 @@ pub(crate) unsafe fn maybe_begin() {
     // action before ANY other hook (the multipart END path included) ends it.
     // Fail-open; the string is read by the core and never logged.
     let _ = catch_unwind(AssertUnwindSafe(|| input_filter::inspect_query_string()));
+    let _ = catch_unwind(AssertUnwindSafe(|| input_filter::begin_encoding()));
 }
 
 /// Request shutdown (RSHUTDOWN): the unified end-of-request. Runs after every
@@ -262,6 +263,14 @@ unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
             // Best-effort: headers may already be sent; emit_block never bails.
             let _ = catch_unwind(AssertUnwindSafe(|| response::emit_block(status, &request_id)));
         }
+    }
+    // Written even for a request that was ended or refused: it is its own finding.
+    if *ptr::addr_of!(BEGUN) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(l) = input_filter::take_encoding_line() {
+                response::write_log_line(&l);
+            }
+        }));
     }
     if !refused {
         let _ = catch_unwind(AssertUnwindSafe(|| gate::propose()));
@@ -492,8 +501,12 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     // lone `?` or `?&` does not) would never have begun it, so begin here when
     // there is a query to judge. Idempotent; on by default (`[inspect] cgi_arg`),
     // so the cost is one bounded scan of a short string per request that has one.
+    // The same goes for a path that `input_encoding` has to read.
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !CTX.is_null() && input_filter::has_query_string() {
+        if CTX.is_null() || *ptr::addr_of!(BEGUN) {
+            return;
+        }
+        if input_filter::has_query_string() || input_filter::has_path_to_check() {
             maybe_begin();
         }
     }));
@@ -1113,6 +1126,7 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
 
     // [body_gate]: armed per request by the request-start hook installed above.
     let _ = catch_unwind(AssertUnwindSafe(|| DISP_GATE = Some(cstring(&gate::init()))));
+    let _ = catch_unwind(AssertUnwindSafe(|| input_filter::init_encoding()));
 
     if backstop || guards {
         // The events written while ending a worker cannot allocate, so their
@@ -1466,6 +1480,8 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     if let Some(g) = (*ptr::addr_of!(DISP_GATE)).as_ref() {
         row(b"Body gate ([body_gate])\0", g.as_bytes_with_nul());
     }
+    let encoding = catch_unwind(AssertUnwindSafe(|| input_filter::describe_encoding())).unwrap_or_default();
+    row(b"Input encoding check (input_encoding)\0", cstring(&encoding).as_bytes_with_nul());
     if *ptr::addr_of!(SINKS_OBSERVE) {
         row(
             b"Layer 3 observe ([sinks] observe)\0",

@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::charset::Charset;
 use crate::exceptions::ExceptionEntry;
 use crate::inspect::{InspectClass, InspectLimits};
 use crate::limits::{Limits, RuleId};
@@ -200,6 +201,54 @@ impl LogConfig {
     }
 }
 
+const ENCODING_LOG_ONLY: &str = "input_encoding is log only in 1.10; [inspect] encoding takes \"detect\" or \"off\"";
+
+/// `[inspect] encoding`. There is no `block`: the check has no false-positive
+/// record yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", rename_all = "lowercase")]
+pub enum EncodingMode {
+    Detect,
+    Off,
+}
+
+impl TryFrom<String> for EncodingMode {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "detect" => Ok(EncodingMode::Detect),
+            "off" => Ok(EncodingMode::Off),
+            "block" => Err(ENCODING_LOG_ONLY.to_string()),
+            _ => Err(format!("unknown encoding mode {s:?}, expected \"detect\" or \"off\"")),
+        }
+    }
+}
+
+/// `[inspect] charset`: what `encoding` checks values against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CharsetSetting {
+    /// PHP's `default_charset`.
+    Auto,
+    #[serde(rename = "utf-8")]
+    Utf8,
+    Gb18030,
+    Gbk,
+}
+
+impl CharsetSetting {
+    /// The charset to check, given PHP's `default_charset`.
+    pub fn resolve(self, default_charset: &[u8]) -> Charset {
+        match self {
+            CharsetSetting::Auto => Charset::from_name(default_charset),
+            CharsetSetting::Utf8 => Charset::Utf8,
+            CharsetSetting::Gb18030 => Charset::Gb18030,
+            CharsetSetting::Gbk => Charset::Gbk,
+        }
+    }
+}
+
 /// Layer-2 input inspection settings. Its `mode` is independent of the global
 /// mode: a global `block` never arms content scanning.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -227,6 +276,10 @@ pub struct InspectConfig {
     /// the request but can NOT un-plant the entry. A `[inspect.rule_modes]
     /// status_injection` entry overrides it.
     pub status_injection: Mode,
+    /// Report GET and POST values and the request path that are not valid text
+    /// in `charset` or hold a NUL byte (`input_encoding`). Log only.
+    pub encoding: EncodingMode,
+    pub charset: CharsetSetting,
     pub limits: InspectLimits,
     /// Per-class mode overrides.
     pub rule_modes: BTreeMap<RuleId, Mode>,
@@ -243,6 +296,8 @@ impl Default for InspectConfig {
             json: true,
             cgi_arg: Mode::Block,
             status_injection: Mode::Detect,
+            encoding: EncodingMode::Detect,
+            charset: CharsetSetting::Auto,
             limits: InspectLimits::defaults(),
             rule_modes: BTreeMap::new(),
         }
@@ -290,6 +345,11 @@ impl InspectConfig {
         } else {
             self.rule_modes.get(&RuleId::StatusInjection).copied().unwrap_or(self.status_injection)
         }
+    }
+
+    /// Whether `input_encoding` runs: `encoding` is on and Layer 2 is not off.
+    pub fn encoding_on(&self, global: Mode) -> bool {
+        self.encoding == EncodingMode::Detect && self.effective_mode(global) != Mode::Off
     }
 }
 
@@ -1197,6 +1257,9 @@ impl Config {
         let raw: RawConfig = toml::from_str(s).map_err(|e| ConfigError(e.to_string()))?;
         raw.limits.validate().map_err(ConfigError)?;
         raw.inspect.limits.validate().map_err(ConfigError)?;
+        if raw.inspect.rule_modes.contains_key(&RuleId::InputEncoding) {
+            return Err(ConfigError(format!("inspect.rule_modes.input_encoding: {ENCODING_LOG_ONLY}")));
+        }
         raw.log.validate().map_err(ConfigError)?;
         for p in &raw.sinks.command_exec.allow {
             if let Some(i) = p.find('*') {
@@ -1739,6 +1802,64 @@ self_test = "off"
         assert_eq!(o.inspect.status_injection_mode(Mode::Detect), Mode::Off);
         let d = Config::from_toml("[inspect]\nenabled = false\nstatus_injection = \"block\"").unwrap();
         assert_eq!(d.inspect.status_injection_mode(Mode::Detect), Mode::Off);
+    }
+
+    #[test]
+    fn encoding_defaults_to_detect_in_the_sites_charset() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.inspect.encoding, EncodingMode::Detect);
+        assert_eq!(c.inspect.charset, CharsetSetting::Auto);
+        assert_eq!(c.inspect, Config::safe_defaults().inspect);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["inspect"]["encoding"], "detect");
+        assert_eq!(j["inspect"]["charset"], "auto");
+        for g in [Mode::Detect, Mode::Block] {
+            assert!(c.inspect.encoding_on(g), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn encoding_is_silenced_by_its_key_and_by_every_switch_above_it() {
+        for off in [
+            "[inspect]\nencoding = \"off\"",
+            "[inspect]\nenabled = false",
+            "[inspect]\nmode = \"off\"",
+            "mode = \"off\"",
+        ] {
+            let c = Config::from_toml(off).unwrap();
+            assert!(!c.inspect.encoding_on(c.mode), "{off}");
+        }
+    }
+
+    #[test]
+    fn encoding_cannot_block() {
+        for bad in [
+            "[inspect]\nencoding = \"block\"",
+            "[inspect.rule_modes]\ninput_encoding = \"block\"",
+            "[inspect.rule_modes]\ninput_encoding = \"detect\"",
+        ] {
+            let e = Config::from_toml(bad).unwrap_err().to_string();
+            assert!(e.contains("log only in 1.10"), "{bad}: {e}");
+        }
+        let e = Config::from_toml("[inspect]\nencoding = \"on\"").unwrap_err().to_string();
+        assert!(e.contains("detect") && !e.contains("log only"), "{e}");
+    }
+
+    #[test]
+    fn charset_setting_names() {
+        use crate::charset::Charset;
+        for (name, set, resolved) in [
+            ("auto", CharsetSetting::Auto, Charset::Other),
+            ("utf-8", CharsetSetting::Utf8, Charset::Utf8),
+            ("gb18030", CharsetSetting::Gb18030, Charset::Gb18030),
+            ("gbk", CharsetSetting::Gbk, Charset::Gbk),
+        ] {
+            let c = Config::from_toml(&format!("[inspect]\ncharset = \"{name}\"")).unwrap();
+            assert_eq!(c.inspect.charset, set);
+            assert_eq!(set.resolve(b"ISO-8859-1"), resolved, "{name}");
+            assert_eq!(serde_json::to_value(set).unwrap(), name);
+        }
+        assert!(Config::from_toml("[inspect]\ncharset = \"latin1\"").is_err());
     }
 
     #[test]

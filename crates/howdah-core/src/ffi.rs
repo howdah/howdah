@@ -23,7 +23,8 @@ use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{Config, GateMode, Mode};
+use crate::charset::{first_problem, Charset, Problem};
+use crate::config::{CharsetSetting, Config, GateMode, Mode};
 use crate::exceptions::glob::Glob;
 use crate::exceptions::{EventFacts, Exceptions, Match};
 use crate::input::InputState;
@@ -296,6 +297,13 @@ pub struct howdah_ctx {
     /// Layer-2 per-request aggregate scan budget; reset in `request_begin`.
     inspect_values: usize,
     inspect_bytes: usize,
+    /// Whether `input_encoding` runs, resolved once.
+    encoding_on: bool,
+    /// What it checks against: `[inspect] charset`, or PHP's `default_charset`.
+    charset: Charset,
+    /// This request's `input_encoding` line, with its action. Its own slot, so
+    /// it never hides another finding on the same value.
+    encoding_log: Option<(Action, String)>,
     /// Layer-3 per-hit sink line; dedicated slot, never shares `log`/`worst`.
     sink_log: Option<String>,
     /// A second per-call line: the `input_reaches_sink` event for the same
@@ -404,6 +412,7 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::NestedRequest => "PHP request started inside another request",
         RuleId::AbortedInclude => "script included with virtual() was aborted",
         RuleId::MultipartNotAllowed => "multipart body refused: path is not in [body_gate] multipart_paths",
+        RuleId::InputEncoding => "request input is not valid text in the site's charset",
         RuleId::PostTooLarge => "request body exceeds post_max_size",
         RuleId::NestingBudget => "too many array-nesting levels across request inputs",
         RuleId::ParseMemoryEstimate => "estimated parse memory exceeds the memory_limit-based ceiling",
@@ -439,6 +448,12 @@ unsafe fn copy_str(p: *const c_char, len: usize) -> String {
     String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, len)).into_owned()
 }
 
+/// A client's variable name as it may appear in an event reason: cut, and made
+/// valid UTF-8 (the JSON writer escapes the rest).
+fn name_for_reason(name: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(&name[..name.len().min(64)])
+}
+
 impl howdah_ctx {
     fn new(config: Config) -> Self {
         // The config was validated by `from_toml`, so this cannot fail; a
@@ -450,6 +465,8 @@ impl howdah_ctx {
         let observe = config.sinks.observes(config.mode);
         // Validated by `from_toml`; a bad entry in a hand-built config lists nothing.
         let gate_paths = config.body_gate.multipart_paths.iter().filter_map(|p| Glob::parse(p).ok()).collect();
+        let encoding_on = config.inspect.encoding_on(config.mode);
+        let charset = config.inspect.charset.resolve(b"");
         howdah_ctx {
             config,
             state: None,
@@ -467,6 +484,9 @@ impl howdah_ctx {
             input: InputState::new(),
             inspect_values: 0,
             inspect_bytes: 0,
+            encoding_on,
+            charset,
+            encoding_log: None,
             sink_log: None,
             sink_log_extra: None,
             inputs: crate::correlate::InputMemory::new(),
@@ -736,6 +756,11 @@ impl howdah_ctx {
         self.inspect_values += 1;
         self.inspect_bytes = self.inspect_bytes.saturating_add(val.len().min(limits.max_value_bytes));
 
+        match source {
+            Source::Get => self.check_encoding("GET", Some(name), val),
+            Source::Post => self.check_encoding("POST", Some(name), val),
+            _ => {}
+        }
         let Some(class) = scan(val, source, &limits) else {
             return Action::Allow;
         };
@@ -760,16 +785,56 @@ impl howdah_ctx {
             InspectClass::PathTraversal => "path_traversal",
             InspectClass::CommandInjection => "command_injection",
         };
-        let n = &name[..name.len().min(64)];
         let reason = if source == Source::Json {
             // A JSON string value has no variable name worth the name; keys
             // are not tracked.
             format!("{class_name} pattern in json body value")
         } else {
-            format!("{class_name} pattern in {} variable '{}'", source.label(), String::from_utf8_lossy(n))
+            format!("{class_name} pattern in {} variable '{}'", source.label(), name_for_reason(name))
         };
         let hit = LimitHit { rule, severity: Severity::Standard, detail: reason.clone() };
         self.apply_with_mode(&hit, mode, &overrides, &reason)
+    }
+
+    /// `input_encoding`: note the request's first value that is not valid text
+    /// in the site's charset. `name` is the variable's; `None` for the path.
+    /// Never changes the request's verdict.
+    fn check_encoding(&mut self, source: &str, name: Option<&[u8]>, val: &[u8]) {
+        if !self.encoding_on || matches!(self.encoding_log, Some((Action::Log, _))) {
+            return;
+        }
+        let max = self.config.inspect.limits.max_value_bytes;
+        let seen = &val[..val.len().min(max)];
+        let Some(problem) = first_problem(seen, self.charset, seen.len() < val.len()) else {
+            return;
+        };
+        let rule = RuleId::InputEncoding;
+        if let Some(m) = self.excepted(rule, None, None, name) {
+            if self.exceptions_log && self.encoding_log.is_none() {
+                self.encoding_log = Some((Action::Excepted, self.record(rule, Action::Excepted, m.log_reason())));
+            }
+            return;
+        }
+        let what = match name {
+            Some(n) => format!("{source} variable '{}'", name_for_reason(n)),
+            None => source.to_string(),
+        };
+        let reason = match problem {
+            Problem::Invalid => format!("{what} is not valid {}", self.charset.label()),
+            Problem::Nul => format!("{what} holds a NUL byte"),
+        };
+        self.encoding_log = Some((Action::Log, self.record(rule, Action::Log, reason)));
+    }
+
+    /// [`Self::check_encoding`] for the path of a request URI. Not charged to
+    /// the per-request budgets, which are for variables.
+    fn inspect_path_encoding(&mut self, uri: &[u8]) {
+        #[cfg(test)]
+        if tests::FORCE_PANIC.with(|f| f.get()) {
+            panic!("injected test panic");
+        }
+        let path = uri.split(|&b| b == b'?').next().unwrap_or_default();
+        self.check_encoding("request path", None, &crate::inspect::percent_decode(path));
     }
 
     /// Layer-2 php-cgi argument-injection check on the raw query string
@@ -2306,6 +2371,7 @@ pub unsafe extern "C" fn howdah_request_begin(
         c.input = InputState::new();
         c.inspect_values = 0;
         c.inspect_bytes = 0;
+        c.encoding_log = None;
         c.sink_log = None;
         c.sink_log_extra = None;
         c.forget_inputs();
@@ -2589,6 +2655,75 @@ pub unsafe extern "C" fn howdah_inspect_value(
         report_panic(ctx);
         HOWDAH_ALLOW
     })
+}
+
+/// What `input_encoding` checks against, or `None` when it is off. Rust-only, not
+/// part of the C ABI: for the glue's startup decision and phpinfo.
+///
+/// # Safety
+/// `ctx` NULL or live.
+pub unsafe fn howdah_encoding_charset(ctx: *const howdah_ctx) -> Option<CharsetSetting> {
+    if ctx.is_null() {
+        return None;
+    }
+    let c = &*ctx;
+    c.encoding_on.then_some(c.config.inspect.charset)
+}
+
+/// Tell the core PHP's `default_charset` (empty when unset), which
+/// `[inspect] charset = "auto"` follows. It can differ per request, so the glue
+/// calls this at each request's start. NULL ctx or panic is a no-op.
+///
+/// # Safety
+/// `ctx` NULL or live; `name` NULL or valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_set_default_charset(ctx: *mut howdah_ctx, name: *const c_char, len: usize) {
+    if ctx.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let name: &[u8] = if name.is_null() { &[] } else { std::slice::from_raw_parts(name as *const u8, len) };
+        let c = &mut *ctx;
+        c.charset = c.config.inspect.charset.resolve(name);
+    }));
+}
+
+/// `input_encoding` for the path of `uri` (the client's request URI): it is
+/// percent-decoded, and the query string is left out. Log only; the line comes
+/// from `howdah_take_encoding_log_line`. NULL ctx or `uri`, or a panic, is a
+/// no-op.
+///
+/// # Safety
+/// `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_inspect_path_encoding(ctx: *mut howdah_ctx, uri: *const c_char, len: usize) {
+    if ctx.is_null() || uri.is_null() {
+        return;
+    }
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        (*ctx).inspect_path_encoding(std::slice::from_raw_parts(uri as *const u8, len));
+    }));
+    if r.is_err() {
+        report_panic(ctx);
+    }
+}
+
+/// Take this request's `input_encoding` line, or NULL if none. At most one per
+/// request, separate from `howdah_take_log_line`. Caller owns the string; free
+/// with `howdah_free_str`.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_take_encoding_log_line(ctx: *mut howdah_ctx) -> *mut c_char {
+    if ctx.is_null() {
+        return std::ptr::null_mut();
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let line = (*ctx).encoding_log.take();
+        line.and_then(|(_, s)| CString::new(s).ok()).map_or(std::ptr::null_mut(), CString::into_raw)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Record one request header by LENGTHS ONLY (names and values never cross the
@@ -7345,6 +7480,253 @@ mod tests {
             howdah_free(d);
             howdah_free(off);
         }
+    }
+
+    // ---- input_encoding -------------------------------------------------------
+
+    fn encoding(c: *mut howdah_ctx) -> Option<serde_json::Value> {
+        unsafe {
+            let p = howdah_take_encoding_log_line(c);
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_str().unwrap().to_owned();
+            howdah_free_str(p);
+            Some(serde_json::from_str(&s).unwrap())
+        }
+    }
+
+    fn encoding_reason(c: *mut howdah_ctx) -> Option<String> {
+        encoding(c).map(|v| v["reason"].as_str().unwrap().to_string())
+    }
+
+    fn path_encoding(c: *mut howdah_ctx, uri: &[u8]) {
+        unsafe { howdah_inspect_path_encoding(c, uri.as_ptr() as _, uri.len()) }
+    }
+
+    fn default_charset(c: *mut howdah_ctx, name: &str) {
+        unsafe { howdah_set_default_charset(c, name.as_ptr() as _, name.len()) }
+    }
+
+    #[test]
+    fn encoding_logs_a_bad_value_and_never_blocks() {
+        // Not even where everything else blocks.
+        for toml in ["", "mode = \"block\"\n[inspect]\nmode = \"block\""] {
+            let c = init(toml);
+            begin(c);
+            assert_eq!(inspect(c, HOWDAH_SRC_GET, "q", b"SECRET\x81"), HOWDAH_ALLOW);
+            assert_eq!(unsafe { (*c).worst }, Action::Allow);
+            assert!(take(c).is_none());
+            let v = encoding(c).unwrap();
+            assert_eq!(v["rule"], "input_encoding");
+            assert_eq!(v["action"], "log");
+            assert_eq!(v["layer"], 2);
+            assert_eq!(v["reason"], "GET variable 'q' is not valid utf-8");
+            assert!(!v.to_string().contains("SECRET"), "{v}");
+            assert!(encoding(c).is_none(), "taken once");
+            unsafe { howdah_free(c) };
+        }
+    }
+
+    #[test]
+    fn encoding_reason_names_the_source_and_the_problem() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"a\0b");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' holds a NUL byte");
+        begin(c);
+        inspect(c, HOWDAH_SRC_POST, "q", b"\xff");
+        assert_eq!(encoding_reason(c).unwrap(), "POST variable 'q' is not valid utf-8");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_cuts_and_cleans_the_variable_name() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, &"n".repeat(100), b"\xff");
+        assert_eq!(encoding_reason(c).unwrap(), format!("GET variable '{}' is not valid utf-8", "n".repeat(64)));
+        begin(c);
+        let name = b"a\n\0\xff\"b";
+        unsafe { howdah_inspect_value(c, HOWDAH_SRC_GET, name.as_ptr() as _, name.len(), b"\xff".as_ptr() as _, 1) };
+        let p = unsafe { howdah_take_encoding_log_line(c) };
+        let raw = unsafe { CStr::from_ptr(p) }.to_str().expect("the line is UTF-8").to_owned();
+        unsafe { howdah_free_str(p) };
+        assert!(!raw.contains(|ch: char| ch.is_ascii_control()), "{raw:?}");
+        assert!(serde_json::from_str::<serde_json::Value>(&raw).is_ok(), "{raw}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_logs_one_line_per_request() {
+        let c = init("");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "ok", "é".as_bytes());
+        for name in ["first", "second", "third"] {
+            inspect(c, HOWDAH_SRC_GET, name, b"\xff");
+        }
+        path_encoding(c, b"/a%ff");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'first' is not valid utf-8");
+        assert!(encoding(c).is_none());
+        // An event nobody took does not reach the next request.
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        begin(c);
+        assert!(encoding(c).is_none());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_and_sql_injection_are_both_logged() {
+        let c = init("");
+        begin(c);
+        assert_eq!(inspect(c, HOWDAH_SRC_GET, "q", b"\x81' OR 1=1 --"), HOWDAH_LOG);
+        assert!(take(c).unwrap().contains("\"rule\":\"sql_injection\""));
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' is not valid utf-8");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_checks_only_get_post_and_the_path() {
+        let c = init("");
+        begin(c);
+        for src in [HOWDAH_SRC_COOKIE, HOWDAH_SRC_HEADER, HOWDAH_SRC_QUERY, HOWDAH_SRC_PATH] {
+            inspect(c, src, "x", b"\xff\0");
+            assert!(encoding(c).is_none(), "source {src}");
+        }
+        body(c, "application/json", b"{\"a\":\"\xff\",\"b\":\"\\u0000\"}", 64);
+        assert!(encoding(c).is_none());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_reads_the_path_decoded_and_without_its_query() {
+        for (uri, want) in [
+            (&b"/a%ff"[..], Some("request path is not valid utf-8")),
+            (b"/a\xff", Some("request path is not valid utf-8")),
+            (b"/a%00.php", Some("request path holds a NUL byte")),
+            (b"/a?x=%ff", None),
+            (b"/caf%C3%A9/%zz%f", None),
+            (b"/%25ff", None), // decoded once
+            (b"", None),
+        ] {
+            let c = init("");
+            begin(c);
+            path_encoding(c, uri);
+            assert_eq!(encoding_reason(c).as_deref(), want, "{uri:x?}");
+            assert_eq!(unsafe { (*c).worst }, Action::Allow);
+            unsafe { howdah_free(c) };
+        }
+    }
+
+    #[test]
+    fn encoding_keeps_the_scan_limits() {
+        let c = init("[inspect.limits]\nmax_value_bytes = 4\nmax_values = 2");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "cut", "abcé".as_bytes());
+        assert!(encoding(c).is_none(), "cut inside a character");
+        path_encoding(c, b"/ab%C3%A9");
+        assert!(encoding(c).is_none(), "path cut inside a character");
+        inspect(c, HOWDAH_SRC_GET, "whole", b"abc\xc3");
+        assert!(encoding(c).is_some(), "not cut: the value ends inside a character");
+        inspect(c, HOWDAH_SRC_GET, "third", b"\xff");
+        assert!(encoding(c).is_none(), "past max_values");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_exceptions() {
+        let exc = |facet: &str| format!("[[exceptions]]\nrule = \"inspect.input_encoding\"\n{facet}\nreason = \"r\"\n");
+        let c = init(&exc("param = \"q\""));
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        assert!(encoding(c).is_none());
+        inspect(c, HOWDAH_SRC_GET, "other", b"\xff");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'other' is not valid utf-8");
+        unsafe { howdah_free(c) };
+        // begin() sets the uri to /up.
+        let c = init(&exc("uri_prefix = \"/up\""));
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        path_encoding(c, b"/up%ff");
+        assert!(encoding(c).is_none());
+        assert!(take(c).is_none());
+        unsafe { howdah_free(c) };
+        // exceptions_log: the excepted line gives way to a real finding.
+        let c = init(&format!("exceptions_log = true\n{}", exc("param = \"q\"")));
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        assert_eq!(encoding(c).unwrap()["action"], "excepted");
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        inspect(c, HOWDAH_SRC_GET, "other", b"\xff");
+        assert_eq!(encoding(c).unwrap()["action"], "log");
+        assert!(take(c).is_none(), "the shared slot stays free");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_uses_the_configured_or_default_charset() {
+        let c = init("");
+        default_charset(c, "ISO-8859-1");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"caf\xe9");
+        assert!(encoding(c).is_none());
+        inspect(c, HOWDAH_SRC_GET, "q", b"caf\xe9\0");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' holds a NUL byte");
+        // php.ini can differ per request (.user.ini, a pool's php_value).
+        begin(c);
+        default_charset(c, "GB18030");
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xc4\xe3");
+        assert!(encoding(c).is_none());
+        inspect(c, HOWDAH_SRC_GET, "q", b"\x81'");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' is not valid gb18030");
+        begin(c);
+        default_charset(c, "");
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xc4\xe3");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' is not valid utf-8");
+        unsafe { howdah_free(c) };
+
+        let c = init("[inspect]\ncharset = \"gbk\"");
+        default_charset(c, "UTF-8");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xc4\xe3");
+        assert!(encoding(c).is_none());
+        inspect(c, HOWDAH_SRC_GET, "q", "é漢".as_bytes());
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' is not valid gbk");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_off_switches_and_null() {
+        for (toml, on) in [
+            ("", true),
+            ("[inspect]\nencoding = \"off\"", false),
+            ("[inspect]\nenabled = false", false),
+            ("[inspect]\nmode = \"off\"", false),
+            ("mode = \"off\"", false),
+        ] {
+            let c = init(toml);
+            begin(c);
+            assert_eq!(unsafe { howdah_encoding_charset(c) }.is_some(), on, "{toml}");
+            inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+            assert_eq!(encoding(c).is_some(), on, "{toml}");
+            path_encoding(c, b"/%ff");
+            assert_eq!(encoding(c).is_some(), on, "{toml}");
+            unsafe { howdah_free(c) };
+        }
+        let null = std::ptr::null_mut();
+        assert!(unsafe { howdah_encoding_charset(null) }.is_none());
+        default_charset(null, "gbk");
+        path_encoding(null, b"/%ff");
+        assert!(encoding(null).is_none());
+        let c = init("");
+        begin(c);
+        unsafe { howdah_inspect_path_encoding(c, std::ptr::null(), 5) };
+        assert!(encoding(c).is_none());
+        FORCE_PANIC.with(|f| f.set(true));
+        path_encoding(c, b"/%ff");
+        FORCE_PANIC.with(|f| f.set(false));
+        assert!(take(c).expect("panic noted").contains("panic caught"));
+        unsafe { howdah_free(c) };
     }
 
     // ---- [body_gate] ----------------------------------------------------------

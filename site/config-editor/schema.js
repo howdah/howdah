@@ -98,6 +98,8 @@
     tls_scheme_case: 'sinks', soap_request: 'sinks', phar_signature: 'sinks',
     mysql_escape: 'sinks',
     status_injection: 'inspect',
+    // 1.10: governed by [inspect] encoding, log only.
+    input_encoding: 'inspect',
     // Input-to-sink correlation: governed by [sinks.input_correlation] mode.
     input_reaches_sink: 'sinks',
     // SQL injection at the final query: governed by [sinks.sql_query] mode.
@@ -118,6 +120,7 @@
   // [sinks.<sink>] mode; a [rules] entry for those names has no effect.
   var RECYCLE_NOOP_NOTE = 'Accepted by the core but has no effect here: the recycle-after-fatal facet is turned on and off by the top-level recycle_on_fatal key, not by a per-rule mode.';
   var CGI_ARG_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Set [inspect] cgi_arg (block by default, detect to log only, off to disable) instead.';
+  var ENCODING_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. The check only logs; [inspect] encoding (detect or off) turns it on and off.';
   var NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Use the Layer 2 per-class override ([inspect.rule_modes]), the sink’s own mode ([sinks.<sink>] mode), or the Layer 4 [behavior] mode instead.';
 
   // Catalog rules the core rejects under [rules]: the body gate is set with
@@ -136,7 +139,7 @@
         // fills it in), so the editor's default is detect, not inherit.
         key: r.name, type: 'mode-or-inherit', values: MODE_OR_INHERIT, default: r.name === 'fastcgi_smuggle' ? 'detect' : 'inherit',
         severity: r.severity, layer: layer, noop: noop,
-        note: r.name === 'fatal_recycle' ? RECYCLE_NOOP_NOTE : backstop ? OOM_NOOP_NOTE : (r.name === 'cgi_arg_injection' ? CGI_ARG_NOOP_NOTE : (noop ? NOOP_NOTE : (RULE_NOTES[r.severity] || '')))
+        note: r.name === 'fatal_recycle' ? RECYCLE_NOOP_NOTE : backstop ? OOM_NOOP_NOTE : (r.name === 'cgi_arg_injection' ? CGI_ARG_NOOP_NOTE : r.name === 'input_encoding' ? ENCODING_NOOP_NOTE : (noop ? NOOP_NOTE : (RULE_NOTES[r.severity] || '')))
       };
     });
   }

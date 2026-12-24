@@ -638,6 +638,37 @@ int32_t howdah_inspect_value(struct howdah_ctx *ctx,
                              size_t val_len);
 
 /**
+ * Tell the core PHP's `default_charset` (empty when unset), which
+ * `[inspect] charset = "auto"` follows. It can differ per request, so the glue
+ * calls this at each request's start. NULL ctx or panic is a no-op.
+ *
+ * # Safety
+ * `ctx` NULL or live; `name` NULL or valid for `len` bytes.
+ */
+void howdah_set_default_charset(struct howdah_ctx *ctx, const char *name, size_t len);
+
+/**
+ * `input_encoding` for the path of `uri` (the client's request URI): it is
+ * percent-decoded, and the query string is left out. Log only; the line comes
+ * from `howdah_take_encoding_log_line`. NULL ctx or `uri`, or a panic, is a
+ * no-op.
+ *
+ * # Safety
+ * `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+ */
+void howdah_inspect_path_encoding(struct howdah_ctx *ctx, const char *uri, size_t len);
+
+/**
+ * Take this request's `input_encoding` line, or NULL if none. At most one per
+ * request, separate from `howdah_take_log_line`. Caller owns the string; free
+ * with `howdah_free_str`.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+char *howdah_take_encoding_log_line(struct howdah_ctx *ctx);
+
+/**
  * Record one request header by LENGTHS ONLY (names and values never cross the
  * ABI) and run the header count/size checks. Returns the most severe action so
  * far this request (0 Allow, 1 Log, 2 Block). Panic or NULL ctx returns 0.

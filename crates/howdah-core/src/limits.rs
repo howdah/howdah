@@ -574,6 +574,10 @@ pub enum RuleId {
     /// multipart_paths`, so PHP never parsed it. Standard, Layer 1. Judged by
     /// the gate's own mode, not by `[rules]`.
     MultipartNotAllowed,
+    /// A GET or POST value, or the request path, is not valid text in the
+    /// site's charset or holds a NUL byte. Standard, Layer 2, log only. See
+    /// `crate::charset`.
+    InputEncoding,
 }
 
 impl RuleId {
@@ -620,7 +624,8 @@ impl RuleId {
             | RuleId::SoapRequest
             | RuleId::InputReachesSink
             | RuleId::SqlInjectionAtQuery
-            | RuleId::MultipartNotAllowed => Severity::Standard,
+            | RuleId::MultipartNotAllowed
+            | RuleId::InputEncoding => Severity::Standard,
             _ => Severity::Critical,
         }
     }
@@ -632,7 +637,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 57] = [
+    const ALL: [RuleId; 58] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -690,6 +695,7 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::NestedRequest,
         RuleId::AbortedInclude,
         RuleId::MultipartNotAllowed,
+        RuleId::InputEncoding,
     ];
     &ALL
 }
@@ -967,10 +973,11 @@ mod tests {
                 | RuleId::FatalRecycle
                 | RuleId::NestedRequest
                 | RuleId::AbortedInclude
-                | RuleId::MultipartNotAllowed => {}
+                | RuleId::MultipartNotAllowed
+                | RuleId::InputEncoding => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 57);
+        assert_eq!(rule_catalog().len(), 58);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -1027,6 +1034,7 @@ mod tests {
         assert_eq!(RuleId::NestedRequest.severity(), Severity::Critical);
         assert_eq!(RuleId::AbortedInclude.severity(), Severity::Critical);
         assert_eq!(RuleId::MultipartNotAllowed.severity(), Severity::Standard);
+        assert_eq!(RuleId::InputEncoding.severity(), Severity::Standard);
         assert_eq!(RuleId::MaxPartHeaders.severity(), Severity::Critical);
     }
 

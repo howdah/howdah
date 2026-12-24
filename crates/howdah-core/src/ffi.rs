@@ -841,7 +841,8 @@ impl howdah_ctx {
         let (seen, cut) = self.scanned(val);
         if let Some(problem) = first_problem(seen, self.charset, cut) {
             let what = format!("{source} variable '{}'", name_for_reason(name));
-            self.note_encoding(EncodingFinding::Value, problem, &what, Some(name), &self.meta.uri.clone());
+            let uri = self.meta.uri.clone();
+            self.note_encoding(EncodingFinding::Value, problem, &what, Some(name), &uri, &uri);
         }
     }
 
@@ -866,7 +867,10 @@ impl howdah_ctx {
         };
         // Behind a front controller the request's own `uri` is the script.
         let shown = String::from_utf8_lossy(&path[..path.len().min(MAX_CLIENT_PATH)]);
-        self.note_encoding(EncodingFinding::Path, problem, "request path", None, &shown);
+        // An exception is judged on the whole path: what the cut drops can be what
+        // makes the path not plain.
+        let whole = String::from_utf8_lossy(path);
+        self.note_encoding(EncodingFinding::Path, problem, "request path", None, &whole, &shown);
     }
 
     /// Whether a finding of this kind would still be this request's line.
@@ -875,13 +879,21 @@ impl howdah_ctx {
     }
 
     /// Record an `input_encoding` finding, or that an exception covers it.
-    /// `name` is the variable's; `uri` is what the event shows and what a
-    /// `uri_prefix` is matched against.
-    fn note_encoding(&mut self, kind: EncodingFinding, problem: Problem, what: &str, name: Option<&[u8]>, uri: &str) {
+    /// `name` is the variable's; `uri` is what a `uri_prefix` is matched
+    /// against, and `shown` the part of it the event shows.
+    fn note_encoding(
+        &mut self,
+        kind: EncodingFinding,
+        problem: Problem,
+        what: &str,
+        name: Option<&[u8]>,
+        uri: &str,
+        shown: &str,
+    ) {
         let rule = RuleId::InputEncoding;
         if let Some(m) = self.excepted_at(rule, None, None, name, uri) {
             if self.exceptions_log && self.encoding_log.is_none() {
-                let line = self.record_at(rule, Action::Excepted, m.log_reason(), uri);
+                let line = self.record_at(rule, Action::Excepted, m.log_reason(), shown);
                 self.encoding_log = Some((EncodingFinding::Excepted, line));
             }
             return;
@@ -890,7 +902,7 @@ impl howdah_ctx {
             Problem::Invalid => format!("{what} is not valid {}", self.charset.label()),
             Problem::Nul => format!("{what} holds a NUL byte"),
         };
-        self.encoding_log = Some((kind, self.record_at(rule, Action::Log, reason, uri)));
+        self.encoding_log = Some((kind, self.record_at(rule, Action::Log, reason, shown)));
     }
 
     /// Layer-2 php-cgi argument-injection check on the raw query string
@@ -7804,6 +7816,21 @@ mod tests {
         path_encoding(c, b"/a\xff\n");
         assert_eq!(encoding(c).unwrap()["uri"], "/a\u{fffd}\n");
         unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_exception_is_judged_on_the_whole_path() {
+        let filler = "a".repeat(520);
+        for uri in [format!("/cb/{filler}%ff"), format!("/cb/{filler}/../../admin%ff"), format!("/cb/{filler}/../../admin\u{0}")] {
+            let c = init("exceptions_log = true\n[[exceptions]]\nrule = \"inspect.input_encoding\"\nuri_prefix = \"/cb/\"\nreason = \"r\"\n");
+            begin_at(c, "/index.php");
+            path_encoding(c, uri.as_bytes());
+            let v = encoding(c).expect("one event");
+            assert_eq!(v["action"], "log", "{uri}");
+            assert_eq!(v["uri"], uri[..512], "{uri}");
+            assert!(encoding(c).is_none());
+            unsafe { howdah_free(c) };
+        }
     }
 
     #[test]

@@ -54,6 +54,8 @@ case "$PHPVER" in 8.3.*)
   apache hook-replaced no-gate "extension=$WORK/replaces.so"
   apache hook-chained block "extension=$WORK/chains.so"
   FIRST="extension=$WORK/replaces.so"; apache loaded-before block; FIRST=""
+  apache graceful default
+  apache graceful-replaced default "extension=$WORK/replaces.so"
 esac
 if grep -q 'panic' "$WORK/php.err" /out/apache.err; then record no-panic FAIL "a panic was caught"; else record no-panic PASS "no panic note in any log"; fi
 if grep -qE 'exit signal' /out/apache.err; then record no-crash FAIL "$(grep 'exit signal' /out/apache.err | head -1)"; else record no-crash PASS "no Apache child died from a signal"; fi

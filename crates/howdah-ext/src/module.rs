@@ -1421,8 +1421,10 @@ unsafe extern "C" fn mshutdown(_type: c_int, _module_number: c_int) -> c_int {
     let slot = ptr::addr_of_mut!(sys::php_rfc1867_callback);
     slot.write(PRIOR);
     PRIOR = None;
-    // Restore the prior input_filter.
-    (*ptr::addr_of_mut!(sys::sapi_module)).input_filter = PRIOR_INPUT_FILTER;
+    // Restore the prior input_filter, unless another extension has put its own there.
+    if input_filter::installed() {
+        (*ptr::addr_of_mut!(sys::sapi_module)).input_filter = PRIOR_INPUT_FILTER;
+    }
     PRIOR_INPUT_FILTER = None;
     // Restore the prior zend_error_cb if the OOM backstop swapped it (no-op
     // otherwise). Before freeing the ctx, though the handler needs no ctx.

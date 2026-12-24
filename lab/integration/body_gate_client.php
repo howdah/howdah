@@ -324,6 +324,25 @@ case 'default-init-only':
     $seen = input_seen($port);
     row('works-without-warning', $seen === 1 && !hook_warnings(), "seen=$seen " . implode(' | ', hook_warnings()));
     break;
+case 'graceful':
+case 'graceful-replaced':
+    // A graceful restart shuts PHP down and starts it again in the same Apache.
+    // Twice: the second one starts from what the first one left behind.
+    $want = $set === 'graceful' ? 1 : 0;
+    row('before', input_seen($port) === $want, 'seen=' . input_seen($port));
+    $parent = trim((string) file_get_contents('/var/run/apache2/apache2.pid'));
+    foreach (array('first', 'second') as $n) {
+        file_put_contents('/work/php.err', '');
+        $p0 = pid($port);
+        exec('apache2ctl graceful 2>&1', $out, $code);
+        for ($i = 0; $i < 100 && in_array($p1 = pid($port), array($p0, 'none'), true); $i++) { usleep(100000); }
+        $seen = input_seen($port);
+        $w = count(hook_warnings());
+        $same = trim((string) file_get_contents('/var/run/apache2/apache2.pid')) === $parent;
+        row($n, $code === 0 && $p1 !== $p0 && $p1 !== 'none' && $same && $seen === $want && $w === 1 - $want,
+            "worker=$p0->$p1 same_apache=" . (int) $same . " seen=$seen warnings=$w " . implode(' ', $out));
+    }
+    break;
 case 'filter-replaced':
     // The gate does not need the filter.
     info_row('block, 2 path(s)');

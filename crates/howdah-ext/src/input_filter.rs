@@ -65,6 +65,16 @@ pub(crate) type InputFilter =
 // returns Block for an input variable; read and cleared by RSHUTDOWN.
 pub(crate) static mut INPUT_BLOCKED: bool = false;
 
+/// Is ours the filter PHP calls?
+///
+/// # Safety
+/// Single-threaded (NTS).
+pub(crate) unsafe fn installed() -> bool {
+    let ours: InputFilter = Some(filter);
+    let current = (*ptr::addr_of!(sys::sapi_module)).input_filter;
+    current.map(|f| f as usize) == ours.map(|f| f as usize)
+}
+
 /// The next variable is [`replaced`]'s made-up one.
 static mut PROBING: bool = false;
 
@@ -75,9 +85,7 @@ static mut PROBING: bool = false;
 /// # Safety
 /// Called during an active request (NTS); after MINIT.
 pub(crate) unsafe fn replaced() -> bool {
-    let ours: InputFilter = Some(filter);
-    let installed = (*ptr::addr_of!(sys::sapi_module)).input_filter;
-    if installed.map(|f| f as usize) == ours.map(|f| f as usize) {
+    if installed() {
         return false;
     }
     PROBING = true;

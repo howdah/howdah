@@ -195,6 +195,10 @@ req param - 'GET:q=ff;' "$U/?q=%ff"
 req other-param "GET variable 'r' is not valid utf-8" 'GET:q=ff,r=ff;' "$U/?q=%ff&r=%ff"
 start excepted-client fpm UTF-8 '[[exceptions]]\nrule = "inspect.input_encoding"\nclient_cidr = "127.0.0.1"\nreason = "lab"\n'
 req path - 'GET:;' "$U/dir%ff"
+start excepted-prefix fpm UTF-8 '[[exceptions]]\nrule = "inspect.input_encoding"\nuri_prefix = "/cb/"\nreason = "lab"\n'
+LONG=/cb/$(head -c 520 /dev/zero | tr '\0' a)
+req encoded-after-the-log-limit "request path is not valid utf-8" 'GET:;' "$U$LONG%ff"
+path_uri 1 "$(printf %s "$LONG" | head -c 512)"
 start key-off fpm UTF-8 '[inspect]\nencoding = "off"\n'
 row off; bad_utf8 0
 start mode-off fpm UTF-8 'mode = "off"\n'

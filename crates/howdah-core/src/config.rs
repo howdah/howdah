@@ -235,6 +235,10 @@ pub enum CharsetSetting {
     Utf8,
     Gb18030,
     Gbk,
+    /// Only the NUL check: for a site in ISO-8859-1 or the like whose
+    /// `default_charset` is still PHP's own UTF-8.
+    #[serde(rename = "single-byte")]
+    SingleByte,
 }
 
 impl CharsetSetting {
@@ -245,6 +249,7 @@ impl CharsetSetting {
             CharsetSetting::Utf8 => Charset::Utf8,
             CharsetSetting::Gb18030 => Charset::Gb18030,
             CharsetSetting::Gbk => Charset::Gbk,
+            CharsetSetting::SingleByte => Charset::Other,
         }
     }
 }
@@ -1853,10 +1858,12 @@ self_test = "off"
             ("utf-8", CharsetSetting::Utf8, Charset::Utf8),
             ("gb18030", CharsetSetting::Gb18030, Charset::Gb18030),
             ("gbk", CharsetSetting::Gbk, Charset::Gbk),
+            ("single-byte", CharsetSetting::SingleByte, Charset::Other),
         ] {
             let c = Config::from_toml(&format!("[inspect]\ncharset = \"{name}\"")).unwrap();
             assert_eq!(c.inspect.charset, set);
             assert_eq!(set.resolve(b"ISO-8859-1"), resolved, "{name}");
+            assert_eq!(set.resolve(b"UTF-8"), if name == "auto" { Charset::Utf8 } else { resolved }, "{name}");
             assert_eq!(serde_json::to_value(set).unwrap(), name);
         }
         assert!(Config::from_toml("[inspect]\ncharset = \"latin1\"").is_err());

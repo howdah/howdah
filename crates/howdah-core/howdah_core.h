@@ -649,7 +649,9 @@ void howdah_set_default_charset(struct howdah_ctx *ctx, const char *name, size_t
 
 /**
  * `input_encoding` for the path of `uri` (the client's request URI): it is
- * percent-decoded, and the query string is left out. Log only; the line comes
+ * percent-decoded, and the query string is left out. A path is invalid only when it
+ * is in UTF-8 too, which browsers use whatever the site's charset is. The event's
+ * `uri` is this path, still encoded. Log only; the line comes
  * from `howdah_take_encoding_log_line`. NULL ctx or `uri`, or a panic, is a
  * no-op.
  *

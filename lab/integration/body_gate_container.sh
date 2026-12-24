@@ -71,5 +71,5 @@ case "$PHPVER" in
   8.*) record failed-startup SKIP "from 8.0 this server ends a request that failed to start like any other" ;;
   *) cli failed-startup failed-startup memory_limit=4M ;;
 esac
-if grep -q 'panic' "$WORK/php.err" "$WORK/cli.out" "$WORK/fpm.out"; then record no-panic FAIL "a panic was caught"; else record no-panic PASS "no panic note in any log"; fi
+if grep -q 'panic' "$WORK/php.err" "$WORK/cli.out" "$WORK/fpm.out" /out/fpm.err; then record no-panic FAIL "a panic was caught"; else record no-panic PASS "no panic note in any log"; fi
 if grep -qE 'exited on signal' /out/fpm.err; then record no-crash FAIL "$(grep 'exited on signal' /out/fpm.err | head -1)"; else record no-crash PASS "no fpm worker died from a signal"; fi

@@ -301,9 +301,9 @@ pub struct howdah_ctx {
     encoding_on: bool,
     /// What it checks against: `[inspect] charset`, or PHP's `default_charset`.
     charset: Charset,
-    /// This request's `input_encoding` line, with its action. Its own slot, so
+    /// This request's `input_encoding` line, and what it is about. Its own slot, so
     /// it never hides another finding on the same value.
-    encoding_log: Option<(Action, String)>,
+    encoding_log: Option<(EncodingFinding, String)>,
     /// Layer-3 per-hit sink line; dedicated slot, never shares `log`/`worst`.
     sink_log: Option<String>,
     /// A second per-call line: the `input_reaches_sink` event for the same
@@ -446,6 +446,19 @@ unsafe fn copy_str(p: *const c_char, len: usize) -> String {
         return String::new();
     }
     String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, len)).into_owned()
+}
+
+/// Longest client path an `input_encoding` event shows, as for the events that
+/// end a worker.
+const MAX_CLIENT_PATH: usize = 512;
+
+/// What a request's one `input_encoding` line is about; a later kind replaces an
+/// earlier one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EncodingFinding {
+    Excepted,
+    Path,
+    Value,
 }
 
 /// A client's variable name as it may appear in an event reason: cut, and made
@@ -621,6 +634,11 @@ impl howdah_ctx {
 
     /// Build a log record for `rule`/`action` with this request's metadata.
     fn record(&self, rule: RuleId, action: Action, reason: String) -> String {
+        self.record_at(rule, action, reason, &self.meta.uri)
+    }
+
+    /// [`Self::record`] with another `uri`.
+    fn record_at(&self, rule: RuleId, action: Action, reason: String, uri: &str) -> String {
         log_line(&EventRecord {
             ts: now(),
             request_id: self.request_id.clone(),
@@ -628,7 +646,7 @@ impl howdah_ctx {
             action,
             client_ip: self.meta.client_ip.clone(),
             method: self.meta.method.clone(),
-            uri: self.meta.uri.clone(),
+            uri: uri.to_string(),
             reason,
         })
     }
@@ -642,6 +660,18 @@ impl howdah_ctx {
         sha: Option<&[u8; 32]>,
         param: Option<&[u8]>,
     ) -> Option<Match> {
+        self.excepted_at(rule, script, sha, param, &self.meta.uri)
+    }
+
+    /// [`Self::excepted`] with another `uri`.
+    fn excepted_at(
+        &self,
+        rule: RuleId,
+        script: Option<&str>,
+        sha: Option<&[u8; 32]>,
+        param: Option<&[u8]>,
+        uri: &str,
+    ) -> Option<Match> {
         if self.exceptions.is_empty() {
             return None;
         }
@@ -650,7 +680,7 @@ impl howdah_ctx {
             script,
             script_sha256: sha,
             param,
-            uri: &self.meta.uri,
+            uri,
             client_ip: &self.meta.client_ip,
         })
     }
@@ -757,8 +787,8 @@ impl howdah_ctx {
         self.inspect_bytes = self.inspect_bytes.saturating_add(val.len().min(limits.max_value_bytes));
 
         match source {
-            Source::Get => self.check_encoding("GET", Some(name), val),
-            Source::Post => self.check_encoding("POST", Some(name), val),
+            Source::Get => self.check_value_encoding("GET", name, val),
+            Source::Post => self.check_value_encoding("POST", name, val),
             _ => {}
         }
         let Some(class) = scan(val, source, &limits) else {
@@ -796,45 +826,71 @@ impl howdah_ctx {
         self.apply_with_mode(&hit, mode, &overrides, &reason)
     }
 
-    /// `input_encoding`: note the request's first value that is not valid text
-    /// in the site's charset. `name` is the variable's; `None` for the path.
-    /// Never changes the request's verdict.
-    fn check_encoding(&mut self, source: &str, name: Option<&[u8]>, val: &[u8]) {
-        if !self.encoding_on || matches!(self.encoding_log, Some((Action::Log, _))) {
-            return;
-        }
-        let max = self.config.inspect.limits.max_value_bytes;
-        let seen = &val[..val.len().min(max)];
-        let Some(problem) = first_problem(seen, self.charset, seen.len() < val.len()) else {
-            return;
-        };
-        let rule = RuleId::InputEncoding;
-        if let Some(m) = self.excepted(rule, None, None, name) {
-            if self.exceptions_log && self.encoding_log.is_none() {
-                self.encoding_log = Some((Action::Excepted, self.record(rule, Action::Excepted, m.log_reason())));
-            }
-            return;
-        }
-        let what = match name {
-            Some(n) => format!("{source} variable '{}'", name_for_reason(n)),
-            None => source.to_string(),
-        };
-        let reason = match problem {
-            Problem::Invalid => format!("{what} is not valid {}", self.charset.label()),
-            Problem::Nul => format!("{what} holds a NUL byte"),
-        };
-        self.encoding_log = Some((Action::Log, self.record(rule, Action::Log, reason)));
+    /// The part of `val` the scan limit allows, and whether that cut it.
+    fn scanned<'a>(&self, val: &'a [u8]) -> (&'a [u8], bool) {
+        let seen = &val[..val.len().min(self.config.inspect.limits.max_value_bytes)];
+        (seen, seen.len() < val.len())
     }
 
-    /// [`Self::check_encoding`] for the path of a request URI. Not charged to
-    /// the per-request budgets, which are for variables.
+    /// `input_encoding` for one GET or POST value. Never changes the request's
+    /// verdict.
+    fn check_value_encoding(&mut self, source: &str, name: &[u8], val: &[u8]) {
+        if !self.wants_encoding(EncodingFinding::Value) {
+            return;
+        }
+        let (seen, cut) = self.scanned(val);
+        if let Some(problem) = first_problem(seen, self.charset, cut) {
+            let what = format!("{source} variable '{}'", name_for_reason(name));
+            self.note_encoding(EncodingFinding::Value, problem, &what, Some(name), &self.meta.uri.clone());
+        }
+    }
+
+    /// `input_encoding` for the path of a request URI. Browsers send a path as
+    /// UTF-8 whatever the site's charset is, so it must be bad text in both. Not
+    /// charged to the per-request budgets, which are for variables.
     fn inspect_path_encoding(&mut self, uri: &[u8]) {
         #[cfg(test)]
         if tests::FORCE_PANIC.with(|f| f.get()) {
             panic!("injected test panic");
         }
+        if !self.wants_encoding(EncodingFinding::Path) {
+            return;
+        }
         let path = uri.split(|&b| b == b'?').next().unwrap_or_default();
-        self.check_encoding("request path", None, &crate::inspect::percent_decode(path));
+        let decoded = crate::inspect::percent_decode(path);
+        let (seen, cut) = self.scanned(&decoded);
+        let problem = match (first_problem(seen, Charset::Utf8, cut), first_problem(seen, self.charset, cut)) {
+            (Some(Problem::Invalid), Some(Problem::Invalid)) => Problem::Invalid,
+            (Some(_), Some(_)) => Problem::Nul,
+            _ => return,
+        };
+        // Behind a front controller the request's own `uri` is the script.
+        let shown = String::from_utf8_lossy(&path[..path.len().min(MAX_CLIENT_PATH)]);
+        self.note_encoding(EncodingFinding::Path, problem, "request path", None, &shown);
+    }
+
+    /// Whether a finding of this kind would still be this request's line.
+    fn wants_encoding(&self, kind: EncodingFinding) -> bool {
+        self.encoding_on && self.encoding_log.as_ref().is_none_or(|(have, _)| *have < kind)
+    }
+
+    /// Record an `input_encoding` finding, or that an exception covers it.
+    /// `name` is the variable's; `uri` is what the event shows and what a
+    /// `uri_prefix` is matched against.
+    fn note_encoding(&mut self, kind: EncodingFinding, problem: Problem, what: &str, name: Option<&[u8]>, uri: &str) {
+        let rule = RuleId::InputEncoding;
+        if let Some(m) = self.excepted_at(rule, None, None, name, uri) {
+            if self.exceptions_log && self.encoding_log.is_none() {
+                let line = self.record_at(rule, Action::Excepted, m.log_reason(), uri);
+                self.encoding_log = Some((EncodingFinding::Excepted, line));
+            }
+            return;
+        }
+        let reason = match problem {
+            Problem::Invalid => format!("{what} is not valid {}", self.charset.label()),
+            Problem::Nul => format!("{what} holds a NUL byte"),
+        };
+        self.encoding_log = Some((kind, self.record_at(rule, Action::Log, reason, uri)));
     }
 
     /// Layer-2 php-cgi argument-injection check on the raw query string
@@ -2689,7 +2745,9 @@ pub unsafe extern "C" fn howdah_set_default_charset(ctx: *mut howdah_ctx, name: 
 }
 
 /// `input_encoding` for the path of `uri` (the client's request URI): it is
-/// percent-decoded, and the query string is left out. Log only; the line comes
+/// percent-decoded, and the query string is left out. A path is invalid only when it
+/// is in UTF-8 too, which browsers use whatever the site's charset is. The event's
+/// `uri` is this path, still encoded. Log only; the line comes
 /// from `howdah_take_encoding_log_line`. NULL ctx or `uri`, or a panic, is a
 /// no-op.
 ///
@@ -4902,7 +4960,10 @@ mod tests {
         unsafe { howdah_init(toml.as_ptr() as *const c_char, toml.len()) }
     }
     fn begin(c: *mut howdah_ctx) {
-        let (ip, m, u) = ("1.2.3.4", "POST", "/up");
+        begin_at(c, "/up");
+    }
+    fn begin_at(c: *mut howdah_ctx, u: &str) {
+        let (ip, m) = ("1.2.3.4", "POST");
         let meta = RequestMeta {
             client_ip: ip.as_ptr() as _,
             client_ip_len: ip.len(),
@@ -7619,6 +7680,87 @@ mod tests {
     }
 
     #[test]
+    fn encoding_reports_a_path_only_when_it_is_invalid_in_both_charsets() {
+        for (charset, uri, want) in [
+            ("gb18030", &b"/%E4%B8%AD"[..], None), // UTF-8, as browsers send it
+            ("gbk", b"/%E4%B8%AD", None),
+            ("gb18030", b"/%E4%B8%AD/x", None),
+            ("gbk", b"/%E4%B8%AD/x", None),
+            ("gb18030", b"/%C4%E3", None), // the site's own charset
+            ("gb18030", b"/%81'", Some("request path is not valid gb18030")),
+            ("gbk", b"/%81'", Some("request path is not valid gbk")),
+            ("gb18030", b"/%E4%B8%AD%00", Some("request path holds a NUL byte")),
+            ("single-byte", b"/%ff", None),
+            ("single-byte", b"/%ff%00", Some("request path holds a NUL byte")),
+        ] {
+            let c = init(&format!("[inspect]\ncharset = \"{charset}\""));
+            begin(c);
+            path_encoding(c, uri);
+            assert_eq!(encoding_reason(c).as_deref(), want, "{charset} {uri:x?}");
+            unsafe { howdah_free(c) };
+        }
+        // A value gets no such allowance: this one is UTF-8 whose last byte pairs
+        // with the quote, which is what CVE-2026-151070 needs.
+        let c = init("[inspect]\ncharset = \"gb18030\"");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", "中'".as_bytes());
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' is not valid gb18030");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_prefers_a_value_to_the_path() {
+        let c = init("");
+        begin(c);
+        path_encoding(c, b"/a%ff");
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        inspect(c, HOWDAH_SRC_GET, "r", b"\xff");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' is not valid utf-8");
+        assert!(encoding(c).is_none());
+        // An excepted value does not hide the path.
+        unsafe { howdah_free(c) };
+        let c = init("exceptions_log = true\n[[exceptions]]\nrule = \"inspect.input_encoding\"\nparam = \"q\"\nreason = \"r\"\n");
+        begin(c);
+        path_encoding(c, b"/a%ff");
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        assert_eq!(encoding_reason(c).unwrap(), "request path is not valid utf-8");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_path_event_shows_the_clients_path() {
+        let c = init("");
+        begin_at(c, "/index.php");
+        path_encoding(c, b"/shop/caf%E9?token=SECRET");
+        assert_eq!(encoding(c).unwrap()["uri"], "/shop/caf%E9");
+        // A value event keeps the request's uri.
+        begin_at(c, "/index.php");
+        path_encoding(c, b"/shop/caf%E9");
+        inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
+        assert_eq!(encoding(c).unwrap()["uri"], "/index.php");
+        // Cut, and made valid UTF-8.
+        begin_at(c, "/index.php");
+        path_encoding(c, format!("/%ff{}", "a".repeat(4000)).as_bytes());
+        assert_eq!(encoding(c).unwrap()["uri"].as_str().unwrap().len(), 512);
+        begin_at(c, "/index.php");
+        path_encoding(c, b"/a\xff\n");
+        assert_eq!(encoding(c).unwrap()["uri"], "/a\u{fffd}\n");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn encoding_single_byte_checks_only_for_nul() {
+        let c = init("[inspect]\ncharset = \"single-byte\"");
+        default_charset(c, "UTF-8");
+        begin(c);
+        inspect(c, HOWDAH_SRC_GET, "q", b"caf\xe9");
+        assert!(encoding(c).is_none());
+        inspect(c, HOWDAH_SRC_GET, "q", b"caf\xe9\0");
+        assert_eq!(encoding_reason(c).unwrap(), "GET variable 'q' holds a NUL byte");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
     fn encoding_keeps_the_scan_limits() {
         let c = init("[inspect.limits]\nmax_value_bytes = 4\nmax_values = 2");
         begin(c);
@@ -7643,13 +7785,27 @@ mod tests {
         inspect(c, HOWDAH_SRC_GET, "other", b"\xff");
         assert_eq!(encoding_reason(c).unwrap(), "GET variable 'other' is not valid utf-8");
         unsafe { howdah_free(c) };
-        // begin() sets the uri to /up.
         let c = init(&exc("uri_prefix = \"/up\""));
-        begin(c);
+        begin_at(c, "/up");
         inspect(c, HOWDAH_SRC_GET, "q", b"\xff");
-        path_encoding(c, b"/up%ff");
         assert!(encoding(c).is_none());
         assert!(take(c).is_none());
+        // An encoded path is never trusted to be under a prefix.
+        begin_at(c, "/up%ff");
+        path_encoding(c, b"/up%ff");
+        assert!(encoding(c).is_some());
+        unsafe { howdah_free(c) };
+        // Behind a front controller the exception is judged by the client's path,
+        // the one the event shows.
+        let c = init(&exc("uri_prefix = \"/index.php\""));
+        begin_at(c, "/index.php");
+        path_encoding(c, b"/up%ff");
+        assert!(encoding(c).is_some());
+        unsafe { howdah_free(c) };
+        let c = init(&exc("client_cidr = \"1.2.3.0/24\""));
+        begin(c);
+        path_encoding(c, b"/up%ff");
+        assert!(encoding(c).is_none());
         unsafe { howdah_free(c) };
         // exceptions_log: the excepted line gives way to a real finding.
         let c = init(&format!("exceptions_log = true\n{}", exc("param = \"q\"")));

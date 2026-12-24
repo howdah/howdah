@@ -29,6 +29,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use howdah_core::charset::Charset;
+use howdah_core::config::CharsetSetting;
 use howdah_core::ffi as core;
 use howdah_sys as sys;
 
@@ -288,6 +289,9 @@ pub(crate) unsafe fn describe_encoding() -> String {
     let Some(setting) = core::howdah_encoding_charset(module::CTX) else {
         return "off".to_string();
     };
+    if setting == CharsetSetting::SingleByte {
+        return "NUL bytes only (single-byte)".to_string();
+    }
     let default = module::ini_string(b"default_charset\0").unwrap_or_default();
     match setting.resolve(default.as_bytes()) {
         Charset::Other => format!("NUL bytes only (charset {default})"),

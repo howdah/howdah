@@ -97,6 +97,12 @@ req() {
   fi
   if [ -z "$_why" ]; then record "$_name" PASS "http=$_code events=$_n"; else record "$_name" FAIL "$_why"; fi
 }
+# path_uri <1 when an event was due> <uri>: the path event of the last req names
+# the client's path, not the front controller.
+path_uri() {
+  [ "$1" = 1 ] || return 0
+  if grep '"rule":"input_encoding"' "$LOG" | grep -qF "\"uri\":\"$2\""; then record path-uri PASS "$2"; else record path-uri FAIL "$(cat "$LOG")"; fi
+}
 row() { req phpinfo - "ROW:$1;" "$U/?info=1"; }
 
 printf 'p=MARK\377' > "$WORK/bad-post"
@@ -116,7 +122,8 @@ bad_utf8() {
   req bad-post "$(w "$1" "POST variable 'p' is not valid utf-8")" 'POST:p=4d41524bff;' --data-binary "@$WORK/bad-post" "$U/"
   req bad-multipart "$(w "$1" "POST variable 'p' is not valid utf-8")" 'POST:p=4d41524bff;' -H "$MP" --data-binary "@$WORK/bad-multipart" "$U/"
   req bad-path "$(w "$1" "request path is not valid utf-8")" 'GET:;' "$U/dir%ff"
-  req three-bad "$(w "$1" "request path is not valid utf-8")" 'GET:a=ff,b=ff;' "$U/dir%ff?a=%ff&b=%ff"
+  path_uri "$1" /dir%ff
+  req three-bad "$(w "$1" "GET variable 'a' is not valid utf-8")" 'GET:a=ff,b=ff;' "$U/dir%ff?a=%ff&b=%ff"
 }
 # Ordinary input: never an event.
 good_utf8() {
@@ -127,6 +134,14 @@ good_utf8() {
   req bad-header - 'GET:;' -A "$(printf 'x\377')" "$U/"
   req json-body - 'GET:;' -H 'Content-Type: application/json' --data-binary "$(printf '{"a":"\377"}')" "$U/"
   req random-file - "POST:p=6f6b;FILE:$SHA;" -H "$MP" --data-binary "@$WORK/file" "$U/"
+}
+# Browsers send a path as UTF-8 whatever the site's charset ($1) is.
+gb_paths() {
+  req utf8-path - 'GET:;' "$U/%E4%B8%AD"
+  req utf8-path-deeper - 'GET:;' "$U/%E4%B8%AD/x"
+  req bad-path "request path is not valid $1" 'GET:;' "$U/dir%81'"
+  path_uri 1 "/dir%81'"
+  req bad-path-and-value "GET variable 'q' is not valid $1" 'GET:q=8127;' "$U/dir%81'?q=%81%27"
 }
 corpus() {
   _files=$(for f in "$CORPUS"/*.bin; do basename "$f"; done)
@@ -152,9 +167,19 @@ start gb18030 fpm gb18030
 row gb18030
 req good-get - 'GET:q=c4e381308130;' "$U/?q=%C4%E3%81%30%81%30"
 req bad-get "GET variable 'q' is not valid gb18030" 'GET:q=4d41524b8127;' "$U/?q=MARK%81%27"
+printf 'p=MARK\201\047' > "$WORK/bad-gb"
+req bad-post "POST variable 'p' is not valid gb18030" 'POST:p=4d41524b8127;' --data-binary "@$WORK/bad-gb" "$U/"
+req nul-get "GET variable 'q' holds a NUL byte" 'GET:q=4d41524b0078;' "$U/?q=MARK%00x"
+gb_paths gb18030
 start gbk-key fpm UTF-8 '[inspect]\ncharset = "gbk"\n'
 row gbk
 req good-get - 'GET:q=c4e380;' "$U/?q=%C4%E3%80"
+gb_paths gbk
+start single-byte fpm UTF-8 '[inspect]\ncharset = "single-byte"\n'
+row 'NUL bytes only (single-byte)'
+req accent-get - 'GET:q=636166e9;' "$U/?q=caf%E9"
+req accent-path - 'GET:;' "$U/caf%E9"
+req nul-get "GET variable 'q' holds a NUL byte" 'GET:q=4d41524b0078;' "$U/?q=MARK%00x"
 for cs in ISO-8859-1 Windows-1252; do
   start "$cs" fpm "$cs"
   row "NUL bytes only (charset $cs)"
@@ -168,6 +193,8 @@ done
 start excepted fpm UTF-8 '[[exceptions]]\nrule = "inspect.input_encoding"\nparam = "q"\nreason = "lab"\n'
 req param - 'GET:q=ff;' "$U/?q=%ff"
 req other-param "GET variable 'r' is not valid utf-8" 'GET:q=ff,r=ff;' "$U/?q=%ff&r=%ff"
+start excepted-client fpm UTF-8 '[[exceptions]]\nrule = "inspect.input_encoding"\nclient_cidr = "127.0.0.1"\nreason = "lab"\n'
+req path - 'GET:;' "$U/dir%ff"
 start key-off fpm UTF-8 '[inspect]\nencoding = "off"\n'
 row off; bad_utf8 0
 start mode-off fpm UTF-8 'mode = "off"\n'
@@ -178,5 +205,5 @@ row utf-8; bad_utf8 1; good_utf8
 stop
 
 SET=all
-if grep -q panic "$WORK/php.err" "$WORK/cli.out" "$WORK/fpm.out" 2>/dev/null; then record no-panic FAIL "a panic was caught"; else record no-panic PASS "no panic note in any log"; fi
+if grep -q panic "$WORK/php.err" "$WORK/cli.out" "$WORK/fpm.out" /out/fpm.err 2>/dev/null; then record no-panic FAIL "a panic was caught"; else record no-panic PASS "no panic note in any log"; fi
 if grep -q 'exited on signal' /out/fpm.err; then record no-crash FAIL "$(grep 'exited on signal' /out/fpm.err | head -1)"; else record no-crash PASS "no fpm worker died from a signal"; fi

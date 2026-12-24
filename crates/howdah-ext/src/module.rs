@@ -84,6 +84,8 @@ static mut DISP_OOM: Option<CString> = None;
 static mut DISP_RECYCLE: Option<CString> = None;
 /// The nested-request guard's state decided at MINIT (phpinfo row).
 static mut DISP_NESTED: Option<CString> = None;
+/// The aborted-include guard's state decided at first RINIT (phpinfo row).
+static mut DISP_ABORTED: Option<CString> = None;
 /// `[sinks] observe = true` in force (decided once at MINIT; phpinfo row).
 static mut SINKS_OBSERVE: bool = false;
 /// `[sinks.xml] external_entities = "deny"` in force (decided once).
@@ -449,6 +451,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
             if core::howdah_soap_armed(CTX) != 0 {
                 sys::howdah_install_soap_hook(crate::soap_filter::decide);
             }
+            install_aborted_include_guard();
             // sql_injection_at_query: swap the query functions and methods of
             // the database extensions this PHP has loaded (mysqli, PDO, mysql,
             // SQLite3, pgsql). On by default in detect; a no-op when none is
@@ -1152,6 +1155,26 @@ unsafe fn install_lifecycle_guards() -> bool {
     mod_php && (nested || core::howdah_aborted_include_armed(CTX) != 0)
 }
 
+/// Swap `virtual` for the aborted-include guard when it is armed under mod_php,
+/// and set its phpinfo row.
+///
+/// # Safety
+/// Called from the first `rinit`; `CTX` is set.
+unsafe fn install_aborted_include_guard() {
+    let armed = core::howdah_aborted_include_armed(CTX) != 0;
+    let mod_php = sapi_name() == "apache2handler";
+    DISP_ABORTED = Some(cstring(match (armed, mod_php) {
+        (true, true) => match sys::howdah_install_virtual_hook(lifecycle::include_aborted) {
+            1 => "armed",
+            0 => "off (needs PHP 8.0 or later)",
+            _ => "off (virtual() is not available)",
+        },
+        (true, false) => "off (not mod_php)",
+        _ if core::howdah_mode_off(CTX) != 0 => "off (mode = off)",
+        _ => "off (aborted_include = false)",
+    }));
+}
+
 /// The running SAPI's name, e.g. `fpm-fcgi`; empty when it has none.
 unsafe fn sapi_name() -> String {
     let p = (*ptr::addr_of!(sys::sapi_module)).name;
@@ -1381,6 +1404,9 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     }
     if let Some(n) = (*ptr::addr_of!(DISP_NESTED)).as_ref() {
         row(b"Nested request guard (nested_request)\0", n.as_bytes_with_nul());
+    }
+    if let Some(a) = (*ptr::addr_of!(DISP_ABORTED)).as_ref() {
+        row(b"Aborted include guard (aborted_include)\0", a.as_bytes_with_nul());
     }
     if *ptr::addr_of!(SINKS_OBSERVE) {
         row(

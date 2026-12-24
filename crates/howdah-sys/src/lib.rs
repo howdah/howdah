@@ -235,6 +235,12 @@ extern "C" {
     /// Take the request-start callback off again. Called from MSHUTDOWN.
     pub fn howdah_uninstall_request_hook();
 
+    /// Call `aborted` when `virtual()` returns from an include that was aborted
+    /// (see `virtual_hook.c`). Call at first RINIT. 1 installed, 0 not (below
+    /// PHP 8.0), -1 not (no internal `virtual` function). A call that started a
+    /// nested request is not taken for an aborted one.
+    pub fn howdah_install_virtual_hook(aborted: unsafe extern "C" fn()) -> ::std::ffi::c_int;
+
     /// 1 while the SAPI is reading request body bytes for PHP.
     pub fn howdah_in_read_post() -> ::std::ffi::c_int;
 

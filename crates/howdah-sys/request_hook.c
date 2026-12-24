@@ -15,15 +15,21 @@
 static unsigned int (*howdah_rq_prev)(void) = NULL;
 static void (*howdah_rq_cb)(void) = NULL;
 static int howdah_rq_installed = 0;
+static unsigned long howdah_rq_starts = 0;
 
 static unsigned int howdah_input_filter_init(void) {
     /* The previous one first: it resets the state its input filter uses. */
     unsigned int r = howdah_rq_prev ? howdah_rq_prev() : 0;
 
+    howdah_rq_starts++;
     if (howdah_rq_cb) {
         howdah_rq_cb();
     }
     return r;
+}
+
+unsigned long howdah_request_starts(void) {
+    return howdah_rq_starts;
 }
 
 /* Call once at MINIT. A second call only refreshes the callback. */

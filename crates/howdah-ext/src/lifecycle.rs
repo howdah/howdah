@@ -8,6 +8,10 @@
 //! second request in the same process, and that request's shutdown frees memory
 //! the first one still uses. The guard ends the worker before the second request
 //! runs.
+//!
+//! `aborted_include` (CVE-2026-150630): when a script included with
+//! `virtual()` is aborted, mod_php goes back to the outer script on a corrupted
+//! VM stack. The guard ends the worker instead.
 
 use std::ffi::{c_char, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -24,6 +28,9 @@ const WHILE_READING: &str =
     "worker ended: a PHP request started while another was reading its body (CVE-2026-151113)";
 const WHILE_RUNNING: &str =
     "worker ended: a PHP request started while another was running (CVE-2026-151113)";
+
+const ABORTED_INCLUDE: &str =
+    "worker ended: a script included with virtual() was aborted (CVE-2026-150630)";
 
 /// A copy of one request value, cut to `N` bytes. Fixed storage, because the
 /// event is written when the request it names can no longer be read.
@@ -140,6 +147,15 @@ pub(crate) unsafe fn request_done() {
     ACTIVE = false;
     STARTED = false;
     sys::howdah_in_read_post_clear();
+}
+
+/// Called by the `virtual` wrapper (virtual_hook.c) when the include it ran was
+/// aborted.
+///
+/// # Safety
+/// Called by PHP while a script runs (NTS).
+pub(crate) unsafe extern "C" fn include_aborted() {
+    let _ = catch_unwind(AssertUnwindSafe(|| end_worker(RuleId::AbortedInclude, ABORTED_INCLUDE)));
 }
 
 /// Log one event that names the current request, then end the worker.

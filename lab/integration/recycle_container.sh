@@ -24,6 +24,11 @@
 #     phpinfo row notes the engine stays exposed to CVE-2026-129481); only OOM
 #     differs: oom_exit stays OFF, so an OOM fatal gets PHP's own behavior.
 #
+# Both kinds of engine also run the CVE-2026-129182 shape, a fatal while PHP
+# restores an ini setting at the end of a request. A small test extension built
+# here (lab only) registers lab.fatal, whose modify handler raises E_ERROR at
+# ZEND_INI_STAGE_DEACTIVATE; a script sets it with ini_set().
+#
 # The flush-ordering finding (design §4.7, §5.6): under ENFORCE this records,
 # per SAPI, whether the producing request's 500 reached the client BEFORE the
 # recycle _exit. The extension reports its chosen delivery per SAPI in the
@@ -108,6 +113,42 @@ cat > "$APP/info.php" <<'PHP'
 if (preg_match('/Recycle after fatal[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m)) echo "RECROW:", trim($m[1]);
 else echo "RECROW:MISSING";
 PHP
+
+# The CVE-2026-129182 shape: see the header.
+cat > "$APP/inirestore.php" <<'PHP'
+<?php if (ini_set('lab.fatal', '1') !== false) echo "OK pid=", getmypid(), "\n";
+PHP
+cat > "$WORK/labfatal.c" <<'C'
+#include "php.h"
+#include "php_ini.h"
+
+static PHP_INI_MH(on_fatal)
+{
+	if (stage == ZEND_INI_STAGE_DEACTIVATE) {
+		zend_error(E_ERROR, "lab: fatal during ini restore");
+	}
+	return SUCCESS;
+}
+
+PHP_INI_BEGIN()
+	PHP_INI_ENTRY("lab.fatal", "0", PHP_INI_ALL, on_fatal)
+PHP_INI_END()
+
+static PHP_MINIT_FUNCTION(labfatal)
+{
+	REGISTER_INI_ENTRIES();
+	return SUCCESS;
+}
+
+zend_module_entry labfatal_module_entry = {
+	STANDARD_MODULE_HEADER, "labfatal", NULL, PHP_MINIT(labfatal), NULL, NULL, NULL, NULL, "0",
+	STANDARD_MODULE_PROPERTIES
+};
+ZEND_GET_MODULE(labfatal)
+C
+if ! gcc -shared -fPIC -DCOMPILE_DL_LABFATAL $(php-config --includes) -o "$WORK/labfatal.so" "$WORK/labfatal.c" 2>"$WORK/labfatal.err"; then
+  tail -12 "$WORK/labfatal.err" >&2; record $S build_labfatal FAIL "gcc failed"; exit 1
+fi
 
 # recycle enforce (oom_exit default on, so OOM still exits immediately).
 printf 'recycle_on_fatal = true\n' > "$WORK/enforce.toml"
@@ -275,5 +316,30 @@ if [ "$c" = 200 ] && ! has '"rule":"fatal_recycle"' && ! has '"rule":"out_of_mem
   record $S warning_survives PASS "warning: http=200, no recycle/backstop line, worker pid $P0 unchanged"
 else record $S warning_survives FAIL "http=$c pid=$P0->$P1 log=$(tr -d '\n' < "$LOG" | head -c 160)"; fi
 fpm_stop
+
+# -------- a fatal during ini restore (CVE-2026-129182) ---------------------------
+# Facet off: PHP raises the fatal (its error log proves it) and keeps the worker.
+# Enforce: one fatal_recycle line and a new worker. display_errors stays 0, so
+# the producing request's status says nothing and is only recorded.
+for set in off enforce; do
+  : > "$WORK/php-ini.err"
+  fpm_start -d howdah.config="$WORK/$set.toml" -d extension="$WORK/labfatal.so" -d error_log="$WORK/php-ini.err" \
+    || { record $S "ini_restore_$set" FAIL "php-fpm/nginx down"; exit 1; }
+  P0=$(pid_now); reset
+  c=$(get /inirestore.php); body=$(tr -d '\n' < "$B"); P1=$(pid_now)
+  lines=$(grep -c '"rule":"fatal_recycle"' "$LOG")
+  detail="http=$c pid=$P0->$P1 fatal_recycle_lines=$lines"
+  if [ "$set" = off ]; then
+    if [ "$body" = "OK pid=$P0" ] && grep -q 'lab: fatal during ini restore' "$WORK/php-ini.err" \
+      && [ "$lines" = 0 ] && [ -n "$P0" ] && [ "$P1" = "$P0" ]; then
+      record $S ini_restore_off PASS "facet off: the fatal is in PHP's log, worker kept; $detail"
+    else record $S ini_restore_off FAIL "$detail body=$body phplog=$(tr -d '\n' < "$WORK/php-ini.err" | head -c 160)"; fi
+  else
+    if [ "$lines" = 1 ] && has '"action":"block"' && [ -n "$P1" ] && [ "$P1" != "$P0" ]; then
+      record $S ini_restore_enforce PASS "one fatal_recycle block line, fresh worker; $detail line=$(grep '"rule":"fatal_recycle"' "$LOG")"
+    else record $S ini_restore_enforce FAIL "$detail body=$body log=$(tr -d '\n' < "$LOG" | head -c 200)"; fi
+  fi
+  fpm_stop
+done
 
 echo "== [$PHPVER] fpm-nginx rows done ==" >&2

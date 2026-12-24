@@ -43,6 +43,7 @@ fn main() {
     println!("cargo:rerun-if-changed=oom_hook.c");
     println!("cargo:rerun-if-changed=read_post_hook.c");
     println!("cargo:rerun-if-changed=request_hook.c");
+    println!("cargo:rerun-if-changed=virtual_hook.c");
     println!("cargo:rerun-if-changed=worker_exit.c");
     println!("cargo:rerun-if-changed=howdah_sink.h");
     println!("cargo:rerun-if-changed=howdah_arg.h");
@@ -61,6 +62,7 @@ fn main() {
         .file("oom_hook.c")
         .file("read_post_hook.c")
         .file("request_hook.c")
+        .file("virtual_hook.c")
         .file("worker_exit.c")
         .warnings(false);
     for inc in includes.split_whitespace() {

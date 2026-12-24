@@ -58,6 +58,9 @@ pub(crate) unsafe fn request_activated() {
 /// alone cannot tell the two apart: `SG(sapi_started)` does. PHP sets it at the
 /// end of request startup, failed or not, and clears it only after the drain.
 /// Without the latch, every read of a running script would look like a drain.
+/// PHP's built-in CLI server returns after a failed startup without running
+/// request shutdown, so `sapi_started` stays 1 there and one early POST read of
+/// the next request may be taken for a drain; development server only.
 unsafe fn late_drain() -> bool {
     if !DEACTIVATED {
         return false;

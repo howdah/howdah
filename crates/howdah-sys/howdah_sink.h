@@ -203,6 +203,14 @@ __attribute__((noreturn)) void howdah_end_worker(void);
  * sapi_module.input_filter_init at MINIT, take it off at MSHUTDOWN. */
 void howdah_install_request_hook(void (*cb)(void));
 void howdah_uninstall_request_hook(void);
+/* How many requests this process has started. It moves between two points only
+ * if a request started between them. */
+unsigned long howdah_request_starts(void);
+
+/* Swap the apache2handler function virtual() (virtual_hook.c) so that `aborted`
+ * is called when it returns from an include that was aborted. Call at first
+ * RINIT. 1 installed, 0 not (below PHP 8.0), -1 not (no internal `virtual`). */
+int howdah_install_virtual_hook(void (*aborted)(void));
 
 /* 1 while the SAPI is reading request body bytes for PHP (read_post_hook.c). A
  * read cut short by a bailout leaves it set, so clear it when a request ends. */

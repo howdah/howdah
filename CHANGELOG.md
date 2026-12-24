@@ -43,17 +43,38 @@ Check these before you upgrade:
   PHP file really starts a second PHP request, so `nested_request` now ends the
   worker and the visitor gets an incomplete page. Such pages seemed to work on PHP
   7.4 and 8.3. Use `include` instead of `virtual()`, or set `nested_request = false`.
+- **mod_php with PHP 8 and `virtual()`:** if a page includes a PHP script with
+  `virtual()` and that script ends in an unhandled `E_USER_ERROR`, a timeout or
+  PHP's memory limit, the outer page used to carry on and render to its end. Now
+  `aborted_include` ends the worker: the page is cut off, on every view that hits
+  the error. It is on by default because PHP carries on there with a broken internal
+  stack. Fix the error in the included script, or set `aborted_include = false`. An
+  uncaught exception, a missing `require` or `exit` in the included script does not
+  trigger it.
+- **`mode = "detect"` does not soften the two mod_php guards.** `nested_request` and
+  `aborted_include` end the worker under `detect` too. Only their own keys or
+  `mode = "off"` turn them off.
 - **New log lines by default:** `input_encoding` (action `log`). A site in
   ISO-8859-1 or Windows-1252 whose `default_charset` is still `UTF-8` gets one for
   every request with accented text. Correct `default_charset`, or set
   `[inspect] charset = "single-byte"`. These lines come on top of the one line that
-  Layers 1 and 2 write per request, and they use the `[log] exec` rate limit.
+  Layers 1 and 2 write per request.
+- **If you use `[log] exec`:** the program also runs for `input_encoding` events, so
+  an existing notification hook starts firing for them after the upgrade, and they
+  count toward its rate limit. Set the right charset (see above), or
+  `[inspect] encoding = "off"`.
 - **New `block` lines by default on mod_php:** `nested_request` and
   `aborted_include`. A normal visitor can cause them, for example by closing the
   browser during a `virtual()` include.
 - **Sample fail2ban filter and CrowdSec scenario:** they no longer count
   `multipart_not_allowed` and `aborted_include`, which normal visitors can cause. Copy
-  the files again if you use them. `nested_request` still counts.
+  the files again if you use them. `nested_request` still counts: a visitor who opens
+  three `xbithack` pages of the kind described above within ten minutes is banned.
+  Fix those pages or turn the guard off before you ban.
+- **With `[log] destination = "syslog"`,** `nested_request` and `aborted_include` lines
+  do not go to syslog but to the web server's error log, as `oom_exit` lines already
+  did. `[log] exec` does not run for them. See "Lines written while a worker is
+  ended" in `docs/config.md`.
 
 ### Fixed
 

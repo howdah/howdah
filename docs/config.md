@@ -141,9 +141,11 @@ that is still busy with the first one. PHP is not built for that, and on a PHP
 without the fix for CVE-2026-151113 the first request then goes on with memory that
 has been freed. Howdah ends the worker before the second request runs.
 
-**What you see.** The client's connection closes without a response. The log gets
-one `nested_request` line with action `block`; it names the first request. Apache
-starts a new worker. This also happens with the global mode `detect`, because a
+**What you see.** The client's connection closes without a response. Howdah writes
+one `nested_request` line with action `block`; it names the first request. With
+`[log] destination = "syslog"` that line goes to Apache's error log, not to syslog
+([details](#lines-written-while-a-worker-is-ended)). Apache starts a new worker.
+This also happens with the global mode `detect`, because a
 worker cannot be ended "in the log only". A global `mode = "off"` disables it.
 
 **What it can break: `xbithack`.** With `php_flag xbithack on`, Apache runs
@@ -178,9 +180,17 @@ is already gone. Howdah ends the worker instead.
 visitor who disconnects while the included script is sending output. A script that
 ends normally, calls `exit`, or ends with an exception does not count.
 
-**What you see.** The connection closes and the page stays incomplete. The log gets
-one `aborted_include` line with action `block`. A global `mode = "off"` disables the
-guard; `detect` does not.
+**What you see.** The connection closes and the page stays incomplete. Howdah writes
+one `aborted_include` line with action `block`, to the same place as a
+`nested_request` line. A global `mode = "off"` disables the guard; `detect` does not.
+
+**What it can break.** A page that includes a script with `virtual()`, where that
+script ends in an unhandled `E_USER_ERROR`, a timeout or PHP's memory limit. Without
+the guard the outer script carries on and the page renders to its end, so nobody may
+have noticed the error. With it, the page is cut off and the worker ends, on every
+view that hits the error. The guard is on by default because PHP carries on there
+with a broken internal stack. Fix the error in the included script, or set
+`aborted_include = false` and accept the risk.
 
 **Not covered.** PHP that Apache's SSI filter includes (`<!--#include -->`). And if
 you set `nested_request = false`, a `virtual()` call that started a second PHP
@@ -198,7 +208,8 @@ a lab.
 > write `block` lines with the visitor's address, and an ordinary visitor can cause
 > them: by opening an `xbithack` page, or by closing the browser during an include.
 > The sample fail2ban and CrowdSec setups from 1.10 skip `aborted_include` and count
-> `nested_request`. If you have `xbithack` pages, fix them or turn that guard off
+> `nested_request`: a visitor who opens three such `xbithack` pages within ten minutes
+> is banned. If you have `xbithack` pages, fix them or turn that guard off
 > before you ban. If you copied the samples earlier, or wrote your own rules, skip
 > `aborted_include` there too.
 
@@ -643,8 +654,8 @@ An exception on `uri_prefix` never matches a path that contains `%`, so it canno
 silence a finding about the path itself. Use `client_cidr` for that, or
 `encoding = "off"`.
 
-Anyone can cause one such line per request. If you use `[log] exec`, these events use
-up its rate limit like all others.
+Anyone can cause one such line per request. If you use `[log] exec`, your program runs
+for these events too, and they use up its rate limit like all others.
 
 `encoding = "off"` turns the check off. So do `[inspect] enabled = false`,
 `[inspect] mode = "off"` and a global `mode = "off"`. `input_encoding` is not accepted
@@ -2188,8 +2199,29 @@ compatibility rules are in [log-schema.md](log-schema.md);
   write loses events. The `syslog` destination avoids file permissions
   altogether.
 
+### Lines written while a worker is ended
+
+`oom_exit`, `recycle_on_fatal`, `nested_request` and `aborted_include` write their
+line at a moment when Howdah may not allocate memory. That line takes a shorter way
+than all others (so does the `recycle_observe` line, although no worker ends there):
+
+- With `destination = "file"` it goes to the log file, and to stderr if that fails.
+- **With `"syslog"` it does not go to syslog.** It goes to stderr, as with
+  `"stderr"`.
+- On stderr it is the bare JSON line, without the `howdah-event ` prefix.
+- **`[log] exec` does not run for it.**
+
+Under mod_php, stderr is the error log of the main server, not that of a virtual host.
+Under php-fpm the line is lost unless the pool sets `catch_workers_output = yes`.
+
+So with `"syslog"`, a tool that reads only syslog never sees these events. For
+fail2ban and CrowdSec that means `nested_request`: log to a file if you want it
+counted, or let the tool read the web server's error log as well.
+
 ### Syslog destination
 
+- The lines written while a worker is ended do not come here
+  ([above](#lines-written-while-a-worker-is-ended)).
 - Howdah sends each line to `/dev/log`, the socket journald and rsyslog read,
   framed the way glibc's `syslog()` frames it:
   `<PRI>Oct 24 18:02:54 howdah[1429]: {"action":"block",...}`. The message
@@ -2222,8 +2254,9 @@ compatibility rules are in [log-schema.md](log-schema.md);
 
 ### `exec`: a program per event
 
-Off unless `exec` is set. For every event line, after the line is written,
-Howdah starts the program and does not wait for it:
+Off unless `exec` is set. For every event line, except those
+[written while a worker is ended](#lines-written-while-a-worker-is-ended), Howdah
+starts the program after the line is written and does not wait for it:
 
 - **stdin:** the JSON line and a newline, then end of file.
 - **argv:** the program path only. No arguments.

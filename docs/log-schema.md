@@ -161,7 +161,9 @@ request the client sent, not of the inner one; `uri` is cut at 512 bytes. The
 - `worker ended: a PHP request started while another was running (CVE-2026-151113)`
 - `worker ended: a script included with virtual() was aborted (CVE-2026-150630)`
 
-An ordinary visitor can cause them on some sites; see
+With `[log] destination = "syslog"` they go to stderr, not to syslog
+([below](#lines-that-do-not-go-to-syslog)). An ordinary visitor can cause them on some
+sites; see
 [config.md](config.md#nested_request) before you ban addresses on these rules.
 
 `multipart_not_allowed` (new in 1.10) comes from the body gate
@@ -171,8 +173,10 @@ path is not in [body_gate] multipart_paths`. With `mode = "observe"` it is a
 proposal, always `action: "log"`: `proposed: [body_gate] multipart_paths =
 ['/orders/*/files']`. In both, `uri` is the path the client asked for, as it was sent
 (still percent-encoded), without the query string and cut at 512 bytes. Other rules
-log the path the SAPI reports, which under php-fpm is the script (`/index.php`). A
-gate line does so only when the server passes no `REQUEST_URI`.
+log the path the SAPI reports, which under php-fpm is the script (`/index.php`). The
+one exception is an `input_encoding` line about the request path, which also shows the
+client's path. A gate line has the SAPI's path only when the server passes no
+`REQUEST_URI`.
 
 The Layer 4 file guards (`file_delete`, `secret_read`, and the upload tier of
 `php_write`) write a `reason` that names the guarded function, a path
@@ -312,6 +316,16 @@ SYSLOG_FACILITY=16
 PRIORITY=5
 MESSAGE={"action":"log","client_ip":"","layer":3,"method":"GET","reason":"non-allowlisted command via system",...}
 ```
+
+### Lines that do not go to syslog
+
+The lines written while a worker is ended (`out_of_memory`, `startup_fatal`,
+`fatal_recycle`, `nested_request`, `aborted_include`) never go to syslog. With
+`destination = "syslog"` or `"stderr"` they go to stderr, which under mod_php is the
+error log of the main server. There they are the bare JSON line, without the
+`howdah-event ` prefix that other lines have on stderr. `[log] exec` does not run for
+them, whatever the destination. A reader that sees only syslog misses these events
+([config.md](config.md#lines-written-while-a-worker-is-ended)).
 
 ## Summarising the log: `howdah-check rules`
 

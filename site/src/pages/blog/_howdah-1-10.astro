@@ -23,6 +23,8 @@ import { REPO } from '../../lib/site';
       <h2>Before you upgrade</h2>
       <ul class="facts">
         <li><strong>mod_php with <code>xbithack</code>:</strong> an executable <code>.html</code> page that calls <code>virtual()</code> on a PHP file will stop working. Use <code>include</code> instead, or set <code>nested_request = false</code>.</li>
+        <li><strong>mod_php with PHP 8 and <code>virtual()</code>:</strong> if a script you include with <code>virtual()</code> ends in an unhandled <code>E_USER_ERROR</code>, a timeout or PHP's memory limit, the outer page used to render to its end anyway. Now it is cut off, on every view that hits the error, and the worker ends. This is on by default because PHP carries on there with a broken internal stack. Fix the error in the included script, or set <code>aborted_include = false</code>.</li>
+        <li><strong>Both mod_php guards also act under <code>mode = "detect"</code>.</strong> Only their own settings or <code>mode = "off"</code> turn them off.</li>
         <li><strong>Sites in ISO-8859-1 or Windows-1252:</strong> if PHP's <code>default_charset</code> is still <code>UTF-8</code>, you get a log line for every request with accented text. Correct it, or set <code>charset = "single-byte"</code> under <code>[inspect]</code>.</li>
         <li><strong>If you ban addresses from the log:</strong> a normal visitor can cause <code>block</code> lines of the new rules. Our sample files for fail2ban and CrowdSec now skip <code>multipart_not_allowed</code> and <code>aborted_include</code>; copy them again. In your own rules, skip those two as well.</li>
         <li><strong>The new settings need 1.10.</strong> Older versions reject a config file that has them. Upgrade all servers before you add them.</li>
@@ -42,7 +44,7 @@ multipart_paths = ["/account/avatar", "/orders/*/files"]</code></pre>
       </ul>
 
       <h2>Two guards for Apache mod_php</h2>
-      <p>Both are on by default. They do nothing on php-fpm. When one acts, the visitor's connection closes without a complete response, the log gets one line, and Apache starts a new worker.</p>
+      <p>Both are on by default. They do nothing on php-fpm. When one acts, the visitor's connection closes without a complete response, Howdah writes one log line, and Apache starts a new worker. With <code>destination = "syslog"</code> that line goes to Apache's error log instead, and <code>[log] exec</code> does not run for it.</p>
       <ul class="facts">
         <li><strong><code>nested_request</code></strong> (CVE-2026-151113): Apache can start a second PHP request inside a worker that is still busy with the first. Howdah ends the worker before the second one runs.</li>
         <li><strong><code>aborted_include</code></strong> (CVE-2026-150630, PHP 8.0 and later): a script included with <code>virtual()</code> was cut off by a timeout, by the memory limit or by a visitor who left. Howdah ends the worker instead of returning to the outer script.</li>

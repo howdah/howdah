@@ -67,9 +67,24 @@ Three rules from 1.10 write `block` lines that do not always mean an attack.
 | `aborted_include` | leaves, or waits until a script times out, during a `virtual()` include (mod_php only) | no |
 | `nested_request` | opens an `xbithack` page that calls `virtual()` (mod_php only) | yes |
 
-If you have such `xbithack` pages, change them or set `nested_request = false` before
+A visitor who opens three such `xbithack` pages within ten minutes is banned. If you
+have such pages, change them or set `nested_request = false` before
 you ban ([config.md](../config.md#nested_request)). If you installed these files
 before 1.10, copy them again: the old ones count all three rules.
+
+A request that the body gate refuses gets that one `multipart_not_allowed` line, which
+these files do not count, and later Layer 1 and 2 findings in the same request are not
+logged.
+
+## Lines that never reach syslog
+
+Howdah writes `nested_request`, `aborted_include`, `out_of_memory`, `startup_fatal` and
+`fatal_recycle` lines just before it ends a worker. With `[log] destination = "syslog"`
+they go to the web server's error log instead, as bare JSON lines, and `[log] exec` does
+not run for them ([config.md](../config.md#lines-written-while-a-worker-is-ended)). So
+fail2ban and CrowdSec do not see `nested_request` if they read only syslog. Let Howdah
+log to a file, or let the tool read the web server's error log too. The second way is
+not tested here.
 
 ## Trust in the log
 
@@ -103,7 +118,8 @@ variable named `a"client_ip":"192.0.2.66"` to check this.
 
 The event time comes from `ts`. The filter also matches the syslog form
 (`howdah[pid]: {...}`) in a file such as `/var/log/syslog`, so with
-`[log] destination = "syslog"` point `logpath` at that file.
+`[log] destination = "syslog"` point `logpath` at that file. It will not have the
+`nested_request` lines ([above](#lines-that-never-reach-syslog)).
 
 ## CrowdSec
 
@@ -125,7 +141,8 @@ applies it. As with fail2ban, only `block` lines count, except those two rules. 
 
 With `[log] destination = "syslog"`, your existing syslog acquisition already
 reads the lines, and the hub's `syslog-logs` parser hands them to this parser.
-Leave out `acquis.d/howdah.yaml` in that case.
+Leave out `acquis.d/howdah.yaml` in that case. The `nested_request` lines are not in
+syslog ([above](#lines-that-never-reach-syslog)).
 
 ## Why not `[log] exec`?
 

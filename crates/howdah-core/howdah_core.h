@@ -142,6 +142,12 @@
 #define HOWDAH_SINK_SCHEME_CASE 13
 
 /**
+ * gb18030 escaping corrected or reported (CVE-2026-151070). `arg` is empty: the
+ * value never leaves the shim.
+ */
+#define HOWDAH_SINK_MYSQL_ESCAPE 16
+
+/**
  * Phar signature downgrade with a pinned `.pubkey` (CVE-2026-128090). `arg` is
  * the glue-computed verdict token `downgrade` / `indeterminate`.
  */
@@ -769,6 +775,25 @@ int32_t howdah_scheme_case_mode(struct howdah_ctx *ctx);
  * `url` NULL or valid for `len` bytes.
  */
 size_t howdah_scheme_case_len(const char *url, size_t len);
+
+/**
+ * `[sinks.mysql_escape]` mode for the shim: 0 off, 1 detect (log only), 2 fix.
+ * NULL ctx or panic is 0.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_mysql_escape_mode(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff `s` holds a gb18030 lead byte that starts no valid 2 or 4 byte
+ * character. Pure; NULL is 0. A panic is 1: the caller then takes the
+ * corrected path, which is also right for well-formed text.
+ *
+ * # Safety
+ * `s` NULL or valid for `len` bytes.
+ */
+int32_t howdah_gb18030_stray_lead(const char *s, size_t len);
 
 /**
  * 1 iff the given sink (`HOWDAH_SINK_*`) is armed (effective mode != off);

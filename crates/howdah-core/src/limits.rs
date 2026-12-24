@@ -507,6 +507,11 @@ pub enum RuleId {
     /// A mixed-case `HTTPS://` / `FTPS://` URL that PHP would send in plaintext
     /// (CVE-2026-128064). Standard, Layer 3; normalized to lowercase by default.
     TlsSchemeCase,
+    /// A string escaped for a `gb18030` MySQL connection held a broken lead
+    /// byte that unpatched mysqlnd leaves unescaped, which lets the value end
+    /// its literal (CVE-2026-151070). Standard, Layer 3; the escaping is
+    /// corrected by default (`[sinks.mysql_escape] mode`).
+    MysqlEscape,
     /// A phar archive whose declared signature type is a keyless digest while an
     /// OpenSSL `.pubkey` is pinned beside it (CVE-2026-128090). Standard, Layer 3.
     PharSignature,
@@ -598,6 +603,7 @@ impl RuleId {
             | RuleId::Xxe
             | RuleId::TlsVerify
             | RuleId::TlsSchemeCase
+            | RuleId::MysqlEscape
             | RuleId::PharSignature
             | RuleId::SoapRequest
             | RuleId::InputReachesSink
@@ -613,7 +619,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 53] = [
+    const ALL: [RuleId; 54] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -657,6 +663,7 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::Xxe,
         RuleId::TlsVerify,
         RuleId::TlsSchemeCase,
+        RuleId::MysqlEscape,
         RuleId::PharSignature,
         RuleId::SoapRequest,
         RuleId::InputReachesSink,
@@ -931,6 +938,7 @@ mod tests {
                 | RuleId::Xxe
                 | RuleId::TlsVerify
                 | RuleId::TlsSchemeCase
+                | RuleId::MysqlEscape
                 | RuleId::PharSignature
                 | RuleId::SoapRequest
                 | RuleId::InputReachesSink
@@ -943,7 +951,7 @@ mod tests {
                 | RuleId::FatalRecycle => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 53);
+        assert_eq!(rule_catalog().len(), 54);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -986,6 +994,7 @@ mod tests {
             RuleId::Xxe,
             RuleId::TlsVerify,
             RuleId::TlsSchemeCase,
+            RuleId::MysqlEscape,
             RuleId::PharSignature,
             RuleId::SoapRequest,
             RuleId::InputReachesSink,

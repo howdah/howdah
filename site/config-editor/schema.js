@@ -91,6 +91,7 @@
     // governed by their own knobs ([sinks.*] / [inspect]) and are no-ops here.
     fastcgi_smuggle: 'multipart',
     tls_scheme_case: 'sinks', soap_request: 'sinks', phar_signature: 'sinks',
+    mysql_escape: 'sinks',
     status_injection: 'inspect',
     // Input-to-sink correlation: governed by [sinks.input_correlation] mode.
     input_reaches_sink: 'sinks',
@@ -200,6 +201,8 @@
     // 1.7.1: three independent knobs, each outside sinks.mode (a global off still silences them).
     { key: 'scheme_case.mode', type: 'enum', values: ['fix', 'detect', 'off'], default: 'fix',
       note: 'Mixed-case HTTPS/FTPS URL schemes (CVE-2026-128064: PHP treated a mixed-case scheme as plaintext). fix (default) normalizes the scheme so PHP uses TLS; detect only reports; off disables. Redirect hops are not re-checked; PHP 8.6 is already fixed upstream.' },
+    { key: 'mysql_escape.mode', type: 'enum', values: ['fix', 'detect', 'off'], default: 'fix',
+      note: 'gb18030 escaping on unpatched PHP (CVE-2026-151070: mysqlnd leaves a broken multibyte character unescaped, so a value can end its SQL string). fix (default) escapes it the way patched PHP does; detect only logs and does not protect; off disables. Only gb18030 MySQL connections are affected; patched PHP is left alone.' },
     { key: 'soap.mode', type: 'enum', values: MODES, default: 'block',
       note: 'SOAP server requests (CVE-2026-129506 DTD use-after-free, CVE-2026-15353 malformed arraySize). block (default) refuses a SOAP request carrying a DTD or a malformed arraySize before the parser sees it; detect logs only. UTF-16 bodies are not scanned.' },
     { key: 'phar.signature', type: 'enum', values: MODES, default: 'block',

@@ -4,6 +4,7 @@
 //! rest of the core). Each function answers only "is this sink use benign /
 //! allowlisted?"; the caller resolves the outcome against the configured mode.
 
+pub mod gb18030;
 pub mod legacy;
 pub mod phar_sig;
 pub mod propose;
@@ -36,6 +37,8 @@ pub enum SinkId {
     SchemeCase,
     /// Phar signature downgrade with a pinned `.pubkey` (CVE-2026-128090).
     PharSig,
+    /// gb18030 escaping corrected or reported (CVE-2026-151070).
+    MysqlEscape,
 }
 
 /// Policy outcome before mode resolution. `Allow` = allowlisted / benign;

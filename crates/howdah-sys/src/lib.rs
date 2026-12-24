@@ -115,6 +115,18 @@ extern "C" {
         mode: ::std::ffi::c_int,
     ) -> ::std::ffi::c_int;
 
+    /// Correct mysqlnd's gb18030 escaping (CVE-2026-151070; see
+    /// `mysql_escape_hook.c`). `mode` 2 fixes, 1 only reports. `stray` is the
+    /// core's classifier. Call once at first RINIT; returns `HOWDAH_MYSQL_ESCAPE_*`.
+    pub fn howdah_install_mysql_escape_hook(
+        cb: HowdahSinkDecide,
+        stray: unsafe extern "C" fn(*const ::std::ffi::c_char, usize) -> ::std::ffi::c_int,
+        mode: ::std::ffi::c_int,
+    ) -> ::std::ffi::c_int;
+
+    /// Allow one `mysql_escape` event for the next request. Call at every RINIT.
+    pub fn howdah_mysql_escape_reset();
+
     /// Install the SSRF egress trampolines (see `ssrf_hook.c`): URL sinks,
     /// socket openers and the curl handle->URL map. `armed` gates all DNS work;
     /// `decide` is the Rust verdict. Call once at MINIT.
@@ -285,6 +297,12 @@ extern "C" {
     /// extension loaded, an honest no-op). NTS only.
     pub fn howdah_install_sql_hooks(probe: HowdahSqlProbe, decide: HowdahSqlDecide) -> ::std::ffi::c_int;
 }
+
+/// `howdah_install_mysql_escape_hook` results (mirror `HOWDAH_ME_*` in
+/// `mysql_escape_hook.c`).
+pub const HOWDAH_MYSQL_ESCAPE_NO_MYSQLND: ::std::ffi::c_int = 0;
+pub const HOWDAH_MYSQL_ESCAPE_INSTALLED: ::std::ffi::c_int = 1;
+pub const HOWDAH_MYSQL_ESCAPE_NOT_NEEDED: ::std::ffi::c_int = 2;
 
 /// `howdah_install_sql_hooks` result bits (mirror `HOWDAH_SQL_FAM_*` in
 /// `howdah_sink.h`).

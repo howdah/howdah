@@ -504,6 +504,8 @@ pub struct SinkConfig {
     pub tls: LegacySinkConfig,
     /// Mixed-case TLS URL scheme normalization (default `fix`).
     pub scheme_case: SchemeCaseConfig,
+    /// gb18030 escaping correction for mysqlnd (default `fix`).
+    pub mysql_escape: MysqlEscapeConfig,
     /// SOAP request guard (default `block`): refuse a prolog DTD/DOCTYPE or a
     /// malformed SOAP-ENC `arraySize` before `ext/soap` parses it.
     pub soap: SoapConfig,
@@ -656,6 +658,32 @@ impl Default for SchemeCaseConfig {
     }
 }
 
+/// `[sinks.mysql_escape]` (CVE-2026-151070): what to do when mysqlnd would leave
+/// a broken `gb18030` lead byte unescaped. Own mode, independent of
+/// `sinks.mode`; a global `off` or `[sinks] enabled = false` still silences it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MysqlEscapeMode {
+    /// Escape the byte the way patched PHP does, and log.
+    Fix,
+    /// Log only. PHP's own output is used: detect does NOT protect.
+    Detect,
+    Off,
+}
+
+/// See [`MysqlEscapeMode`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MysqlEscapeConfig {
+    pub mode: MysqlEscapeMode,
+}
+
+impl Default for MysqlEscapeConfig {
+    fn default() -> Self {
+        MysqlEscapeConfig { mode: MysqlEscapeMode::Fix }
+    }
+}
+
 /// `[sinks.soap]`: the SOAP request guard (CVE-2026-129506 DTD use-after-free,
 /// CVE-2026-15353 malformed `arraySize` heap over-read). Enforced by default
 /// (`mode` defaults to `block`) and independent of `sinks.mode` (like
@@ -695,6 +723,7 @@ impl Default for SinkConfig {
             xml: XmlConfig::default(),
             tls: LegacySinkConfig::default(),
             scheme_case: SchemeCaseConfig::default(),
+            mysql_escape: MysqlEscapeConfig::default(),
             soap: SoapConfig::default(),
             input_correlation: CorrelationConfig::default(),
             sql_query: SqlQueryConfig::default(),
@@ -854,6 +883,10 @@ impl SinkConfig {
                 SchemeCaseMode::Off => Mode::Off,
                 _ => Mode::Detect,
             }),
+            SinkId::MysqlEscape => Some(match self.mysql_escape.mode {
+                MysqlEscapeMode::Off => Mode::Off,
+                _ => Mode::Detect,
+            }),
         };
         sub.unwrap_or(self.mode)
     }
@@ -865,6 +898,16 @@ impl SinkConfig {
             SchemeCaseMode::Off
         } else {
             self.scheme_case.mode
+        }
+    }
+
+    /// Resolved `[sinks.mysql_escape]` mode: off if the global mode is off or
+    /// sinks are disabled.
+    pub fn mysql_escape_mode(&self, global: Mode) -> MysqlEscapeMode {
+        if global == Mode::Off || !self.enabled {
+            MysqlEscapeMode::Off
+        } else {
+            self.mysql_escape.mode
         }
     }
 
@@ -2079,6 +2122,22 @@ self_test = "off"
         assert_eq!(c.sinks.scheme_case_mode(Mode::Detect), SchemeCaseMode::Fix);
         assert!(Config::from_toml("[sinks.scheme_case]\nmode=\"block\"").is_err());
         assert!(Config::from_toml("[sinks.scheme_case]\nnope=1").is_err());
+    }
+
+    #[test]
+    fn mysql_escape_modes() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.sinks.mysql_escape_mode(Mode::Detect), MysqlEscapeMode::Fix);
+        assert_eq!(c.sinks.mysql_escape_mode(Mode::Off), MysqlEscapeMode::Off);
+        // Independent of sinks.mode, silenced by enabled = false.
+        let c = Config::from_toml("[sinks]\nmode=\"off\"").unwrap();
+        assert_eq!(c.sinks.mysql_escape_mode(Mode::Detect), MysqlEscapeMode::Fix);
+        let c = Config::from_toml("[sinks]\nenabled=false").unwrap();
+        assert_eq!(c.sinks.mysql_escape_mode(Mode::Detect), MysqlEscapeMode::Off);
+        let c = Config::from_toml("[sinks.mysql_escape]\nmode=\"off\"").unwrap();
+        assert_eq!(c.sinks.effective_mode(SinkId::MysqlEscape, Mode::Detect), Mode::Off);
+        assert!(Config::from_toml("[sinks.mysql_escape]\nmode=\"block\"").is_err());
+        assert!(Config::from_toml("[sinks.mysql_escape]\nnope=1").is_err());
     }
 
     #[test]

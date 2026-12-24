@@ -75,6 +75,8 @@ static mut DISP_LEGACY: Option<CString> = None;
 /// The database families whose query functions were swapped at first RINIT
 /// for `sql_injection_at_query` (phpinfo row). `None` while the rule is off.
 static mut DISP_SQL: Option<CString> = None;
+/// Whether the gb18030 escaping correction is in place (phpinfo row).
+static mut DISP_MYSQL_ESCAPE: Option<CString> = None;
 /// The out-of-memory backstop state decided at MINIT (phpinfo row).
 static mut DISP_OOM: Option<CString> = None;
 /// The §4.7 recycle-facet state decided at MINIT (phpinfo row).
@@ -277,6 +279,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
         sys::howdah_refuse_disarm();
     }
     sys::howdah_phar_sig_reset();
+    sys::howdah_mysql_escape_reset();
     // This request's modules are active: body reads from here on are its own.
     crate::post_scan::request_activated();
     static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -305,6 +308,19 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
                     scheme_mode,
                 );
             }
+            // CVE-2026-151070: correct mysqlnd's gb18030 escaping on an engine
+            // that has the bug. First RINIT, so a shared mysqlnd is loaded.
+            let escape_mode = core::howdah_mysql_escape_mode(CTX);
+            let installed = if escape_mode != 0 {
+                Some(sys::howdah_install_mysql_escape_hook(
+                    crate::sink_filter::decide,
+                    core::howdah_gb18030_stray_lead,
+                    escape_mode,
+                ))
+            } else {
+                None
+            };
+            DISP_MYSQL_ESCAPE = Some(cstring(mysql_escape_label(installed, escape_mode == 2)));
             // SSRF trampolines: install when the L3 SSRF sink is armed OR the L4
             // behavior egress / php-write facet is armed. Egress-only operation
             // (SSRF off) needs these trampolines, and `ssrf_filter::armed` is
@@ -1198,6 +1214,19 @@ fn recycle_facet_label(
     format!("armed (enforce: {how}; SAPI {sapi}{note})")
 }
 
+/// The `MySQL gb18030 escaping` phpinfo row. `installed` is the shim's result,
+/// `None` when the rule is off.
+fn mysql_escape_label(installed: Option<c_int>, fix: bool) -> &'static str {
+    match installed {
+        None => "off ([sinks.mysql_escape] mode or the global mode)",
+        Some(sys::HOWDAH_MYSQL_ESCAPE_INSTALLED) if fix => "corrected",
+        Some(sys::HOWDAH_MYSQL_ESCAPE_INSTALLED) => "detect only: logged, NOT corrected",
+        Some(sys::HOWDAH_MYSQL_ESCAPE_NOT_NEEDED) => "not needed: this PHP does not have the bug",
+        Some(sys::HOWDAH_MYSQL_ESCAPE_NO_MYSQLND) => "not installed: mysqlnd is not loaded",
+        Some(_) => "NOT installed: this mysqlnd does not offer what the correction needs",
+    }
+}
+
 /// The `Include/eval hook` phpinfo row: what the shim reported installed, and
 /// why the plan chose it (`HOWDAH_HOOK_WHY_*`). The JIT parentheticals apply
 /// to PHP 8.0+ only (there is no JIT before); "JIT disabled by PHP" is said
@@ -1296,6 +1325,9 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     }
     if let Some(s) = (*ptr::addr_of!(DISP_SQL)).as_ref() {
         row(b"SQL query guard (sql_injection_at_query)\0", s.as_bytes_with_nul());
+    }
+    if let Some(e) = (*ptr::addr_of!(DISP_MYSQL_ESCAPE)).as_ref() {
+        row(b"MySQL gb18030 escaping (mysql_escape)\0", e.as_bytes_with_nul());
     }
     if let Some(o) = (*ptr::addr_of!(DISP_OOM)).as_ref() {
         row(b"OOM backstop (oom_exit)\0", o.as_bytes_with_nul());

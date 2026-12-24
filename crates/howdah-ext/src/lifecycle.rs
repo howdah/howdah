@@ -87,6 +87,17 @@ pub(crate) unsafe fn nested_guard_on() -> bool {
     NESTED_ARMED && MOD_PHP
 }
 
+/// Asked at the first RINIT: another extension replaced the request-start hook
+/// (`sapi_register_input_filter()` does, without calling the previous one).
+/// Judged by whether the hook ran, not by who is installed: another extension may
+/// chain ours.
+///
+/// # Safety
+/// Single-threaded (NTS).
+pub(crate) unsafe fn hook_replaced() -> bool {
+    sys::howdah_request_starts() == 0
+}
+
 /// The `sapi_module.input_filter_init` callback: a request is starting.
 ///
 /// # Safety
@@ -139,11 +150,14 @@ unsafe fn begin() {
     }
 }
 
-/// RINIT: the request's script is about to run.
+/// RINIT: the request's script is about to run. `begin` has normally run by now.
+/// It has not if another extension replaced the request-start hook and this
+/// request had no body to read, so there is no upload of its own to forget.
 ///
 /// # Safety
 /// Single-threaded (NTS) request startup.
 pub(crate) unsafe fn request_active() {
+    let _ = catch_unwind(AssertUnwindSafe(|| begin()));
     ACTIVE = true;
 }
 

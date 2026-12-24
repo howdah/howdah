@@ -130,7 +130,10 @@ function proposals($o) {
 }
 function upload($path, $port, $type = FORM, $headers = '') { return run(request('POST', $path, $type, form(), $headers), $port); }
 // Lines in PHP's error log that say another extension replaced the hook.
-function hook_warnings() { return preg_match_all('/howdah: .*request-start hook/', (string) file_get_contents('/work/php.err'), $m); }
+function hook_warnings() {
+    preg_match_all('/howdah: .*request-start hook.*/', (string) file_get_contents('/work/php.err'), $m);
+    return $m[0];
+}
 
 // A refused upload of $size bytes, then an ordinary GET on the same client
 // connection. With $socks, both must also use one FastCGI connection: the
@@ -162,8 +165,9 @@ function sockets($port) {
 function info_row($want, $which = 'phpinfo') {
     global $port;
     $b = ask($port, request('GET', '/info'));
-    $key = $which === 'phpinfo' ? 'ROW' : 'NESTED';
-    row($which, strpos($b, "$key:$want.") !== false, substr($b, 0, 200));
+    $keys = array('phpinfo' => 'ROW', 'nested-row' => 'NESTED', 'aborted-row' => 'ABORTED');
+    $key = $keys[$which];
+    row($which, strpos($b, "$key:$want.") !== false, substr($b, 0, 300));
 }
 // The upload-progress entry PHP stores in the session while it parses a body.
 function progress($path, $id) {
@@ -262,21 +266,49 @@ case 'failed-startup':
     row('path-not-carried-over', $out && strpos($next, 'uri=/next ') !== false && strpos($log, 'proposed') === false, 'ran_out_of_memory=' . (int) $out . ' next=' . substr($next, 0, 60) . ' log=' . substr($log, 0, 300));
     break;
 case 'hook-replaced':
+case 'hook-replaced-init-only':
     $off = 'off (hook replaced by another extension)';
-    if ($sapi === 'fpm') { info_row($off); } else { info_row('off'); info_row($off, 'nested-row'); }
+    if ($sapi === 'fpm') { info_row($off); $names = 'are off: \[body_gate\]\.'; }
+    else { info_row('off'); info_row($off, 'nested-row'); info_row($off, 'aborted-row'); $names = 'are off: nested_request, aborted_include\.'; }
     $o = upload('/admin/save', $port);
-    row('one-warning', worked($o) && hook_warnings() === 1, 'warnings=' . hook_warnings() . " {$o['detail']}");
+    $w = hook_warnings();
+    // The input checks are named only if the other extension took that filter too.
+    $said = $w && strpos($w[0], 'input variables') !== false;
+    row('one-warning', worked($o) && count($w) === 1 && preg_match("/$names/", $w[0]) && $said === ($set === 'hook-replaced'),
+        'warnings=' . count($w) . ' ' . implode(' | ', $w) . " {$o['detail']}");
+    if ($sapi === 'mod_php') {
+        // The table of upload files must still belong to the current request. One
+        // request keeps its upload in place; the next has no body and ends the
+        // worker (out of memory), which deletes the files in the table.
+        foreach (glob(TMP . '/*') as $x) { unlink($x); }
+        $kept = ask($port, request('POST', '/keep?keep=1', FORM, form()));
+        $p0 = pid($port);
+        ask($port, request('GET', '/oom?oom=1'));
+        $p1 = pid($port);
+        $left = count(glob(TMP . '/*'));
+        row('kept-file-survives', strpos($kept, 'kept=1 ') !== false && strpos($kept, "pid=$p0 ") !== false && $p0 !== $p1 && $left === 1,
+            "left=$left worker=$p0->$p1 $kept");
+        // And the current request's own upload is in it.
+        foreach (glob(TMP . '/*') as $x) { unlink($x); }
+        @unlink(RAN);
+        ask($port, request('POST', '/oom?oom=1', FORM, form()));
+        $p2 = pid($port);
+        $seen = (string) @file_get_contents(RAN);
+        $left = count(glob(TMP . '/*'));
+        row('own-upload-removed', strpos($seen, 'uploads=1') !== false && $p1 !== $p2 && $left === 0, "left=$left worker=$p1->$p2 script_saw=[$seen]");
+    }
     break;
 case 'hook-replaced-unused':
     info_row('off');
     info_row('off (not mod_php)', 'nested-row');
-    row('no-warning', hook_warnings() === 0, 'warnings=' . hook_warnings());
+    row('no-warning', !hook_warnings(), implode(' | ', hook_warnings()));
     break;
 case 'hook-chained':
+case 'loaded-before':
     info_row('block, 2 path(s)');
-    if ($sapi !== 'fpm') { info_row('armed', 'nested-row'); }
+    if ($sapi !== 'fpm') { info_row('armed', 'nested-row'); info_row('armed', 'aborted-row'); }
     $o = upload('/admin/save', $port);
-    row('works-without-warning', refused($o) && hook_warnings() === 0, 'warnings=' . hook_warnings() . " {$o['detail']}");
+    row('works-without-warning', refused($o) && !hook_warnings(), implode(' | ', hook_warnings()) . " {$o['detail']}");
     break;
 case 'no-post-reading':
     info_row('block, 2 path(s)');

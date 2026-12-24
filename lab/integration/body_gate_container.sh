@@ -46,10 +46,12 @@ fpm detect detect 8080
 if [ "$FEATURE" = php5 ]; then fpm raw-post-data block 8080 always_populate_raw_post_data=1; fi
 case "$PHPVER" in 8.3.*)
   # After Howdah, because its extension= line comes later.
-  other_ext replaces; other_ext chains -DCHAIN
+  other_ext replaces; other_ext chains -DCHAIN; other_ext init-only -DINIT_ONLY
   fpm hook-replaced block 8080 "extension=$WORK/replaces.so"
+  fpm hook-replaced-init-only block 8080 "extension=$WORK/init-only.so"
   fpm hook-replaced-unused no-gate 8080 "extension=$WORK/replaces.so"
   fpm hook-chained block 8080 "extension=$WORK/chains.so"
+  FIRST="extension=$WORK/replaces.so"; fpm loaded-before block 8080; FIRST=""
 esac
 
 SAPI=cli-server

@@ -513,30 +513,40 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     SUCCESS
 }
 
-/// First RINIT: an extension loaded after Howdah may have replaced the
-/// request-start hook (`sapi_register_input_filter()` does, without calling the
-/// previous one). Then the guards that depend on it are off, so say so in
-/// phpinfo and once in the SAPI error log. Judged by whether the hook ran for
-/// this request, not by who is installed: another extension may chain ours.
+/// First RINIT: if the request-start hook was replaced, the guards that depend on
+/// it are off, so say so in phpinfo and once in the SAPI error log.
+/// `install_aborted_include_guard` leaves that guard off and sets its row.
 ///
 /// # Safety
 /// Called from the first `rinit` of a process.
 unsafe fn check_request_hook() {
-    let (gate_on, nested_on) = (gate::on(), lifecycle::nested_guard_on());
-    if sys::howdah_request_starts() != 0 || !(gate_on || nested_on) {
+    if !lifecycle::hook_replaced() {
         return;
     }
     let mut lost = Vec::new();
-    if gate_on {
+    if gate::on() {
         DISP_GATE = Some(cstring(HOOK_REPLACED));
         lost.push("[body_gate]");
     }
-    if nested_on {
+    if lifecycle::nested_guard_on() {
         DISP_NESTED = Some(cstring(HOOK_REPLACED));
         lost.push("nested_request");
     }
+    if sys::PHP_VERSION_ID >= 80000 && core::howdah_aborted_include_armed(CTX) != 0 && sapi_name() == "apache2handler" {
+        lost.push("aborted_include");
+    }
+    if lost.is_empty() {
+        return;
+    }
+    let ours: input_filter::InputFilter = Some(input_filter::filter);
+    let filter = (*ptr::addr_of!(sys::sapi_module)).input_filter;
+    let inputs = if filter.map(|f| f as usize) == ours.map(|f| f as usize) {
+        ""
+    } else {
+        " Howdah's checks on input variables do not run either."
+    };
     let c = cstring(&format!(
-        "howdah: another extension replaced Howdah's request-start hook, so these guards are off: {}. \
+        "howdah: another extension replaced Howdah's request-start hook, so these guards are off: {}.{inputs} \
          Load howdah.so after that extension, then restart php-fpm/Apache.",
         lost.join(", ")
     ));
@@ -1207,6 +1217,8 @@ unsafe fn install_aborted_include_guard() {
     let armed = core::howdah_aborted_include_armed(CTX) != 0;
     let mod_php = sapi_name() == "apache2handler";
     DISP_ABORTED = Some(cstring(match (armed, mod_php) {
+        // It counts request starts to tell a nested request from an aborted include.
+        (true, true) if sys::PHP_VERSION_ID >= 80000 && lifecycle::hook_replaced() => HOOK_REPLACED,
         (true, true) => match sys::howdah_install_virtual_hook(lifecycle::include_aborted) {
             1 => "armed",
             0 => "off (needs PHP 8.0 or later)",

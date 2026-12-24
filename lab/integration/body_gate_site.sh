@@ -43,6 +43,7 @@ if ($path === '/info') {
     if (preg_match('/Body gate[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m) || preg_match('/^Body gate.* => (.*)$/m', $h, $m)) { echo 'ROW:', trim($m[1]), '.'; }
     else { echo 'ROW:MISSING howdah=', extension_loaded('howdah') ? 'loaded' : 'absent'; }
     if (preg_match('/Nested request guard[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m) || preg_match('/^Nested request guard.* => (.*)$/m', $h, $m)) { echo ' NESTED:', trim($m[1]), '.'; }
+    if (preg_match('/Aborted include guard[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m) || preg_match('/^Aborted include guard.* => (.*)$/m', $h, $m)) { echo ' ABORTED:', trim($m[1]), '.'; }
     exit;
 }
 if ($path === '/sockets') {
@@ -50,6 +51,12 @@ if ($path === '/sockets') {
     foreach (scandir('/proc/self/fd') as $fd) { $l = @readlink("/proc/self/fd/$fd"); if (strpos((string) $l, 'socket:') === 0) { $s[] = $l; } }
     sort($s); echo 'sockets=', implode(',', $s), ' '; exit;
 }
+if (isset($_GET['oom'])) {
+    file_put_contents('/work/marker/ran', ' uploads=' . count(glob(ini_get('upload_tmp_dir') . '/*')), FILE_APPEND);
+    ini_set('memory_limit', '4M');
+    $s = str_repeat('m', 8000000);
+}
+if (isset($_GET['keep'])) { $t = $_FILES['f']['tmp_name']; echo 'kept=', (int) move_uploaded_file($t, $t), ' '; }
 if (isset($_GET['status'])) { header('X-Lab: 1', true, (int) $_GET['status']); }
 echo 'pid=', getmypid(), " uri=$path translation=", ini_get('mbstring.encoding_translation'), ' post=', count($_POST), ' files=', count($_FILES);
 if (isset($_GET['parse'])) {
@@ -79,8 +86,11 @@ other_ext() {
 }
 
 # write_ini <config name> [ini line...]: what every server in the lab runs with.
+# $FIRST is a line to put before Howdah's own.
+FIRST=""
 write_ini() {
   cat > "$INI" <<EOT
+$FIRST
 extension=$WORK/howdah.so
 howdah.log=$LOG
 howdah.config=$WORK/$1.toml

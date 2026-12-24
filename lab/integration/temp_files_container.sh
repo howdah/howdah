@@ -17,6 +17,9 @@
 #            Request startup fails and php-fpm shuts the module down and exits.
 #            Without Howdah the upload is left on disk; with it (oom_exit =
 #            false, so only MSHUTDOWN can act) 0 files are left.
+#   kept-in-place-php, kept-in-place (php-fpm only): the script keeps the upload
+#            with move_uploaded_file($tmp, $tmp), then pm.max_requests retires
+#            the worker. MSHUTDOWN runs and the file must still be there.
 #
 # Args: $1 cargo feature (php5|php7|php8); $2 results TSV; $3 fpm|apache.
 # Rows: phpver <TAB> sapi <TAB> scenario <TAB> PASS|FAIL|SKIP <TAB> detail
@@ -53,6 +56,11 @@ file_put_contents('/work/marker/ran', (string) count(glob($dir . '/*')));
 $do = isset($_GET['do']) ? $_GET['do'] : '';
 if ($do === 'moved') { move_uploaded_file($_FILES['f1']['tmp_name'], '/work/kept/moved'); }
 if ($do === 'renamed') { move_uploaded_file($_FILES['f1']['tmp_name'], $dir . '/renamed'); }
+if ($do === 'kept') {
+    $tmp = $_FILES['f1']['tmp_name'];
+    if (move_uploaded_file($tmp, $tmp)) { echo "KEPT pid=", getmypid(), "\n"; }
+    exit;
+}
 if ($do === 'error') { throw new Error('uncaught for the lab'); }
 $a = array(); while (true) { $a[] = str_repeat('x', 1048576); }
 PHP
@@ -120,6 +128,7 @@ group = root
 listen = 127.0.0.1:9000
 pm = static
 pm.max_children = 1
+pm.max_requests = ${MAX_REQUESTS:-0}
 catch_workers_output = yes
 CONF
     _d=""
@@ -227,5 +236,31 @@ if [ "$MODE" = fpm ]; then
   startup_send
   check startup-fail 'failed_startup && [ "$LEFT" = 0 ] && ! has "\"action\":\"block\""'
   server_stop
+
+  # P0 is the worker that took the upload. It serves at most one more request
+  # before pm.max_requests = 2 retires it, and a GET leaves Howdah's table as it
+  # was. P1 answers only after the retired worker has finished shutting down.
+  kept_send() {
+    rm -rf "${UP:?}"/* "${MARK:?}"; : > "$LOG"
+    CODE=$(curl -s -m 60 -o "$B" -w '%{http_code}' -F "f1=@$FILES/f1" "$URL/up.php?do=kept" 2>/dev/null)
+    P0=$(sed -n 's/^KEPT pid=\([0-9][0-9]*\).*/\1/p' "$B")
+    SEEN=$(cat "$MARK" 2>/dev/null || echo none)
+    get / >/dev/null; get / >/dev/null
+    P1=$(pid_now)
+    LEFT=$(ls -A "$UP" | wc -l | tr -d ' ')
+  }
+  kept() { [ "$SEEN" = 1 ] && replaced && [ "$LEFT" = 1 ] && cmp -s "$UP"/* "$FILES/f1"; }
+
+  MAX_REQUESTS=2
+  server_start none
+  kept_send
+  check kept-in-place-php kept
+  server_stop
+
+  server_start "$WORK/default.toml"
+  kept_send
+  check kept-in-place kept
+  server_stop
+  MAX_REQUESTS=0
 fi
 echo "== [$PHPVER] $S rows done ==" >&2

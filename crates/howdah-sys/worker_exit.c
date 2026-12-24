@@ -12,7 +12,9 @@
  * max_execution_time fatals.
  *
  * Not covered: the file being written when the error struck, entries past
- * HOWDAH_TEMP_MAX, and paths of HOWDAH_TEMP_PATH bytes or more.
+ * HOWDAH_TEMP_MAX, and paths of HOWDAH_TEMP_PATH bytes or more. One file can be
+ * removed that the application meant to keep: an upload "moved" onto its own
+ * temp path, if Howdah then ends the worker during that same request.
  */
 #include <string.h>
 #include <sys/stat.h>
@@ -24,10 +26,10 @@
 #define HOWDAH_TEMP_MAX 64
 #define HOWDAH_TEMP_PATH 256
 
-/* Exit status 0 on purpose: an FPM worker that exits non-zero can be mistaken
- * for a SIGSEGV/SIGBUS crash by monitoring, and Apache prefork treats child
- * exit codes 3/7/15 specially (15 shuts the whole server down). The master
- * forks a replacement worker either way. */
+/* Exit 0 is the safe code: php-fpm's emergency_restart_threshold counts only
+ * SIGSEGV/SIGBUS (no exit code affects it), and Apache prefork treats child
+ * exit codes 3/7/15 specially (15 shuts the whole server down) — 0 avoids all
+ * of that and logs a clean child exit. */
 #define HOWDAH_EXIT_CODE 0
 
 struct howdah_temp {
@@ -38,6 +40,8 @@ struct howdah_temp {
 
 static struct howdah_temp howdah_temps[HOWDAH_TEMP_MAX];
 static int howdah_temp_count = 0;
+/* 1 once the request that filled the table has reached post_deactivate. */
+static int howdah_temp_done = 0;
 
 void howdah_temp_note(const char *path) {
     struct stat st;
@@ -49,11 +53,21 @@ void howdah_temp_note(const char *path) {
     memcpy(howdah_temps[howdah_temp_count].path, path, len + 1);
     howdah_temps[howdah_temp_count].dev = st.st_dev;
     howdah_temps[howdah_temp_count].ino = st.st_ino;
-    howdah_temp_count++; /* last: an entry is only counted once it is whole */
+    /* An entry is only counted once it is whole: the barrier stops the compiler
+     * storing the count first, where a signal could find a half-written one. */
+    __asm__ __volatile__("" ::: "memory");
+    howdah_temp_count++;
 }
 
 void howdah_temp_clear(void) {
     howdah_temp_count = 0;
+    howdah_temp_done = 0;
+}
+
+/* Leaves the table alone: PHP deletes the uploads after this, and a worker
+ * ended during its late body drain must still find them. */
+void howdah_temp_request_done(void) {
+    howdah_temp_done = 1;
 }
 
 void howdah_temp_unlink_all(void) {
@@ -67,6 +81,18 @@ void howdah_temp_unlink_all(void) {
             st.st_ino == howdah_temps[i].ino) {
             unlink(howdah_temps[i].path);
         }
+    }
+    howdah_temp_clear();
+}
+
+/* At MSHUTDOWN. A request startup that failed never reached post_deactivate, so
+ * PHP will not delete its uploads. After post_deactivate PHP does its own
+ * cleanup, and a file still in place is one the application kept, for example
+ * with move_uploaded_file($tmp, $tmp). PHP's upload hash cannot tell the two
+ * apart: before 8.x it is freed but not set to NULL. */
+void howdah_temp_shutdown(void) {
+    if (!howdah_temp_done) {
+        howdah_temp_unlink_all();
     }
     howdah_temp_clear();
 }

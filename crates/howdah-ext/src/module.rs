@@ -652,6 +652,8 @@ unsafe fn exec_dir_decision() -> Option<(c_int, String)> {
 /// # Safety
 /// Called by PHP once per request at shutdown (NTS).
 unsafe extern "C" fn post_deactivate() -> c_int {
+    // PHP deletes this request's uploads itself from here (sapi_deactivate).
+    sys::howdah_temp_request_done();
     let _ = catch_unwind(AssertUnwindSafe(|| clear_request_state()));
     // From here on a body read is PHP draining this request's unread body
     // (sapi_deactivate runs after us), until a new request shows itself.
@@ -1274,8 +1276,8 @@ unsafe fn register_ini(module_number: c_int) {
 /// Called by PHP once at module shutdown.
 unsafe extern "C" fn mshutdown(_type: c_int, _module_number: c_int) -> c_int {
     // A failed request startup makes php-fpm shut the module down and exit
-    // without running PHP's upload cleanup.
-    sys::howdah_temp_unlink_all();
+    // without running PHP's upload cleanup. A no-op after a normal request.
+    sys::howdah_temp_shutdown();
     let slot = ptr::addr_of_mut!(sys::php_rfc1867_callback);
     slot.write(PRIOR);
     PRIOR = None;

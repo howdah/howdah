@@ -210,8 +210,16 @@ extern "C" {
     /// can remove it (see `worker_exit.c`). `path` is NUL-terminated.
     pub fn howdah_temp_note(path: *const ::std::ffi::c_char);
 
-    /// Forget the recorded temp files.
+    /// Forget the recorded temp files and the done mark.
     pub fn howdah_temp_clear();
+
+    /// Mark that the request reached `post_deactivate`, so PHP cleans up its
+    /// uploads itself. Keeps the files recorded; ending the worker ignores it.
+    pub fn howdah_temp_request_done();
+
+    /// For MSHUTDOWN: `howdah_temp_unlink_all` unless the request is marked
+    /// done, then clear.
+    pub fn howdah_temp_shutdown();
 
     /// Unlink the recorded temp files that are still the same file, then forget
     /// them all. Async-signal-safe; allocates nothing.

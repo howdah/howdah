@@ -88,4 +88,4 @@ echo "=================== temp-file cleanup results ==================="
 cat "$ALL"
 echo
 awk -F'\t' '{tot++; c[$4]++} END{printf "rows: %d   PASS: %d   FAIL: %d   SKIP: %d   NOT-RUN: %d\n", tot, c["PASS"], c["FAIL"], c["SKIP"], c["NOT-RUN"]}' "$ALL"
-if grep -q "	FAIL	" "$ALL" || ! grep -q "	PASS	" "$ALL"; then exit 1; fi
+if grep -qE "	(FAIL|NOT-RUN)	" "$ALL" || ! grep -q "	PASS	" "$ALL"; then exit 1; fi

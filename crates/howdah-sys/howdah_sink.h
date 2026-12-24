@@ -185,13 +185,18 @@ void howdah_install_behavior_hooks(howdah_behavior_armed_t armed,
 
 /* The worker exit and the upload temp files it removes first (worker_exit.c).
  *   howdah_temp_note        record an uploaded file's path, device and inode.
- *   howdah_temp_clear       forget the recorded files.
+ *   howdah_temp_clear       forget the recorded files and the done mark.
+ *   howdah_temp_request_done  mark that PHP will clean up this request's
+ *                           uploads itself; keeps the files recorded.
+ *   howdah_temp_shutdown    for MSHUTDOWN: unlink_all unless marked, then clear.
  *   howdah_temp_unlink_all  unlink those still the same file, then forget all.
  *   howdah_end_worker       unlink_all, then _exit(0): the only way Howdah ends
  *                           a worker. */
 void howdah_temp_note(const char *path);
 void howdah_temp_clear(void);
 void howdah_temp_unlink_all(void);
+void howdah_temp_request_done(void);
+void howdah_temp_shutdown(void);
 __attribute__((noreturn)) void howdah_end_worker(void);
 
 #endif

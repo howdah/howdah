@@ -5,6 +5,8 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-24
+
 ### Added
 
 - **Body gate** (`[body_gate]`, off by default): say which paths may receive

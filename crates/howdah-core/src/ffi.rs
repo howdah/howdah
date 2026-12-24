@@ -394,6 +394,8 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::OutOfMemory => "worker ended on out-of-memory",
         RuleId::StartupFatal => "fatal error during request startup",
         RuleId::FatalRecycle => "worker recycled after a poisoning-class fatal",
+        RuleId::NestedRequest => "PHP request started inside another request",
+        RuleId::AbortedInclude => "script included with virtual() was aborted",
         RuleId::PostTooLarge => "request body exceeds post_max_size",
         RuleId::NestingBudget => "too many array-nesting levels across request inputs",
         RuleId::ParseMemoryEstimate => "estimated parse memory exceeds the memory_limit-based ceiling",
@@ -3328,6 +3330,55 @@ pub unsafe extern "C" fn howdah_recycle_observe(ctx: *mut howdah_ctx) -> i32 {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| i32::from((*ctx).config.recycle_observe))).unwrap_or(0)
+}
+
+/// 1 iff the global mode is `off`, so the glue can say in phpinfo() why a guard is
+/// not armed. 0 for NULL and on panic.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_mode_off(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| i32::from((*ctx).config.mode == Mode::Off))).unwrap_or(0)
+}
+
+/// 1 iff the config ARMS the nested-request guard: `nested_request` is on AND
+/// the global mode is not `off` (`detect` keeps it armed). 0 for NULL and on
+/// panic. The glue applies the SAPI gate on top.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_nested_request_armed(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let c = &*ctx;
+        i32::from(c.config.nested_request && c.config.mode != Mode::Off)
+    }))
+    .unwrap_or(0)
+}
+
+/// 1 iff the config ARMS the aborted-include guard: `aborted_include` is on AND
+/// the global mode is not `off` (`detect` keeps it armed). 0 for NULL and on
+/// panic. The glue applies the SAPI gate on top.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_aborted_include_armed(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let c = &*ctx;
+        i32::from(c.config.aborted_include && c.config.mode != Mode::Off)
+    }))
+    .unwrap_or(0)
 }
 
 /// 1 iff some exception has a `script_sha256` facet that could apply to
@@ -7152,6 +7203,34 @@ mod tests {
             howdah_free(d);
             howdah_free(off);
         }
+    }
+
+    #[test]
+    fn lifecycle_guards_armed_honor_key_and_mode() {
+        type Armed = unsafe extern "C" fn(*mut howdah_ctx) -> i32;
+        for (key, armed) in [
+            ("nested_request", howdah_nested_request_armed as Armed),
+            ("aborted_include", howdah_aborted_include_armed as Armed),
+        ] {
+            for (toml, want) in [
+                (String::new(), 1),
+                // detect keeps them on: logging and carrying on would be the bug.
+                ("mode = \"detect\"\n".to_string(), 1),
+                (format!("{key} = false\n"), 0),
+                ("mode = \"off\"\n".to_string(), 0),
+            ] {
+                let c = init(&toml);
+                assert_eq!(unsafe { armed(c) }, want, "{key}: {toml:?}");
+                unsafe { howdah_free(c) };
+            }
+            assert_eq!(unsafe { armed(std::ptr::null_mut()) }, 0);
+        }
+        for (toml, want) in [("", 0), ("nested_request = false\n", 0), ("mode = \"off\"\n", 1)] {
+            let c = init(toml);
+            assert_eq!(unsafe { howdah_mode_off(c) }, want, "{toml:?}");
+            unsafe { howdah_free(c) };
+        }
+        assert_eq!(unsafe { howdah_mode_off(std::ptr::null_mut()) }, 0);
     }
 
     #[test]

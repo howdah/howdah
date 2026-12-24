@@ -228,6 +228,23 @@ extern "C" {
     /// `howdah_temp_unlink_all`, then `_exit(0)`.
     pub fn howdah_end_worker() -> !;
 
+    /// Call `cb` at the start of every request, before PHP builds the input
+    /// arrays (see `request_hook.c`). Call once at MINIT.
+    pub fn howdah_install_request_hook(cb: unsafe extern "C" fn());
+
+    /// Take the request-start callback off again. Called from MSHUTDOWN.
+    pub fn howdah_uninstall_request_hook();
+
+    /// 1 while the SAPI is reading request body bytes for PHP.
+    pub fn howdah_in_read_post() -> ::std::ffi::c_int;
+
+    /// Clear that flag at the end of a request: a read cut short by a bailout
+    /// leaves it set.
+    pub fn howdah_in_read_post_clear();
+
+    /// Call `cb` before every body read. Uninstalled with the read_post hook.
+    pub fn howdah_set_before_read(cb: unsafe extern "C" fn());
+
     /// 1 iff the `memory_hard_limit_percent` ini directive is registered at
     /// runtime: upstream's out-of-memory fix (8.2.35/8.3.36/8.4.27/8.5.12) adds
     /// it, so its presence means the backstop should stay off (the engine

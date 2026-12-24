@@ -299,7 +299,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&rule_catalog_json()).unwrap();
         let rules = v.as_array().unwrap();
         let names: Vec<&str> = rules.iter().map(|r| r["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 54, "{names:?}");
+        assert_eq!(names.len(), 56, "{names:?}");
         assert!(names.contains(&"max_parts") && names.contains(&"unserialize") && names.contains(&"ssrf"));
         // The SOAP request guard (CVE-2026-129506, CVE-2026-15353).
         assert!(names.contains(&"soap_request"));
@@ -312,6 +312,8 @@ mod tests {
         // The out-of-memory backstop's Layer-1 rules, plus the §4.7 recycle rule.
         assert!(names.contains(&"out_of_memory") && names.contains(&"startup_fatal"));
         assert!(names.contains(&"fatal_recycle"));
+        // The 1.10 lifecycle guards (Layer 1).
+        assert!(names.contains(&"nested_request") && names.contains(&"aborted_include"));
         // The Layer 2 php-cgi argument-injection rule (CVE-2012-1823, CVE-2024-4577).
         assert!(names.contains(&"cgi_arg_injection"));
         // Legacy-era sinks (1.5).

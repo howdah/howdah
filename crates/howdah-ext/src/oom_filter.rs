@@ -17,7 +17,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use howdah_core::log::write_event_line;
+use howdah_core::log::{write_event_line, LineMeta};
 use howdah_core::oom::{classify_fatal, FatalAction};
 use howdah_core::rules::Action;
 use howdah_core::RuleId;
@@ -111,7 +111,7 @@ pub unsafe extern "C" fn decide(
                     }
                     _ => "worker ended on a fatal error during request startup before the half-built request state could be used",
                 };
-                emit(rule, Action::Block, base, file, file_len, line);
+                emit(rule, Action::Block, base, file, file_len, line, &LineMeta::default());
                 EXIT_NOW
             }
             FatalAction::RecycleAfter(rule) => match RECYCLE_MODE.load(Ordering::Relaxed) {
@@ -123,6 +123,7 @@ pub unsafe extern "C" fn decide(
                         file,
                         file_len,
                         line,
+                        &LineMeta::default(),
                     );
                     // On a SAPI that drops the 500 anyway, take the immediate
                     // exit (same client outcome, guaranteed fail-stop).
@@ -143,6 +144,7 @@ pub unsafe extern "C" fn decide(
                         file,
                         file_len,
                         line,
+                        &LineMeta::default(),
                     );
                     CHAIN
                 }
@@ -211,18 +213,27 @@ unsafe fn build_reason<'a>(buf: &'a mut [u8], base: &str, file: *const c_char, f
     std::str::from_utf8_unchecked(&buf[..p])
 }
 
-/// Write one shape-only event line for the backstop / recycle facet,
+/// Write one event line for the backstop, the recycle facet or a lifecycle guard,
 /// ALLOCATION-FREE and async-signal-safe. A genuine system out-of-memory cannot
 /// call the allocator, and a `max_execution_time` fatal on PHP <= 7.0 reaches
 /// `zend_error_cb` from the SIGPROF handler where `malloc` can deadlock; so the
 /// line is built entirely on the stack and written with one `write(2)` to the
 /// fd captured at MINIT (or stderr). Best effort — a short write or a closed fd
-/// is ignored — so the `_exit` that follows always runs. Carries only the rule,
-/// action, a fixed reason and the error's own `file:line`; never request content.
+/// is ignored — so the `_exit` that follows always runs. Carries the rule, action,
+/// a fixed reason, the error's own `file:line` and `meta`. The backstop and the
+/// recycle facet pass an empty `meta`: they never read the half-built request.
 ///
 /// # Safety
 /// `file` is NULL or valid for `file_len` bytes.
-unsafe fn emit(rule: RuleId, action: Action, base: &str, file: *const c_char, file_len: usize, line: u32) {
+pub(crate) unsafe fn emit(
+    rule: RuleId,
+    action: Action,
+    base: &str,
+    file: *const c_char,
+    file_len: usize,
+    line: u32,
+    meta: &LineMeta,
+) {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let mut tsb = [0u8; 20];
     let tsl = uint_len(&mut tsb, ms);
@@ -234,8 +245,8 @@ unsafe fn emit(rule: RuleId, action: Action, base: &str, file: *const c_char, fi
     let id = std::str::from_utf8_unchecked(&idb[..1 + idl]);
     let mut rb = [0u8; 384];
     let reason = build_reason(&mut rb, base, file, file_len, line);
-    let mut lb = [0u8; 768];
-    let n = write_event_line(&mut lb, rule, action, ts, id, reason);
+    let mut lb = [0u8; 2048];
+    let n = write_event_line(&mut lb, rule, action, ts, id, reason, meta);
     if n > 0 && n < lb.len() {
         lb[n] = b'\n';
         let fd = OOM_LOG_FD.load(Ordering::Relaxed);

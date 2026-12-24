@@ -49,6 +49,8 @@ impl Layer {
             | RuleId::OutOfMemory
             | RuleId::StartupFatal
             | RuleId::FatalRecycle
+            | RuleId::NestedRequest
+            | RuleId::AbortedInclude
             | RuleId::PostTooLarge
             | RuleId::NestingBudget
             | RuleId::ParseMemoryEstimate => Layer::Limits,

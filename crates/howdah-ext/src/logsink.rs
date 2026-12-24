@@ -551,12 +551,17 @@ impl Settings {
 
     /// A persistent append fd on the log FILE, for the OOM backstop's
     /// async-signal-safe `write(2)` (it cannot `open` or allocate on that path).
-    /// `None` for syslog/stderr — the caller then uses stderr. Opened once; the
-    /// fd deliberately outlives this call (process lifetime). Never panics.
-    pub fn oom_fd(&self) -> Option<i32> {
+    /// `None` for syslog/stderr, or when the file cannot be opened — the caller
+    /// then uses stderr. The fd deliberately outlives this call (process
+    /// lifetime). Never panics.
+    ///
+    /// Pass `create = false` at MINIT: that runs as root in the php-fpm master or
+    /// the Apache parent, and a file created there is one the workers cannot
+    /// open for their ordinary events.
+    pub fn oom_fd(&self, create: bool) -> Option<i32> {
         match &self.target {
             Target::File { path, .. } => OpenOptions::new()
-                .create(true)
+                .create(create)
                 .append(true)
                 .mode(LOG_FILE_MODE)
                 .open(path)

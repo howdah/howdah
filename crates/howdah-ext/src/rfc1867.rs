@@ -204,7 +204,6 @@ unsafe fn add_selftest_header(request_id: &str) {
 unsafe fn start() {
     BLOCKED = false;
     SELFTEST_SEEN = false;
-    sys::howdah_temp_clear();
     // Cache the session upload-progress field name (None when disabled).
     let enabled = module::ini_string(b"session.upload_progress.enabled\0")
         .map(|v| {

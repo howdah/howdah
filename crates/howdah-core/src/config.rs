@@ -1098,6 +1098,13 @@ pub struct Config {
     /// `mode = "off"` also disables it. Not a rule: it completes what PHP should
     /// have done, so it has no `[rules]` entry and adds nothing to the catalog.
     pub drain_unread_body: bool,
+    /// End the mod_php worker when a PHP request starts inside another one
+    /// (CVE-2026-151113). On by default; a global `mode = "off"` disables it,
+    /// `detect` does not. The glue applies the SAPI gate.
+    pub nested_request: bool,
+    /// End the mod_php worker when a script included with `virtual()` was
+    /// aborted (CVE-2026-150630, PHP 8.0+). On by default, with the same gates.
+    pub aborted_include: bool,
 }
 
 #[derive(Deserialize)]
@@ -1117,6 +1124,8 @@ struct RawConfig {
     recycle_on_fatal: bool,
     recycle_observe: bool,
     drain_unread_body: bool,
+    nested_request: bool,
+    aborted_include: bool,
 }
 
 impl Default for RawConfig {
@@ -1137,6 +1146,8 @@ impl Default for RawConfig {
             recycle_on_fatal: c.recycle_on_fatal,
             recycle_observe: c.recycle_observe,
             drain_unread_body: c.drain_unread_body,
+            nested_request: c.nested_request,
+            aborted_include: c.aborted_include,
         }
     }
 }
@@ -1229,6 +1240,8 @@ impl Config {
             recycle_on_fatal: raw.recycle_on_fatal,
             recycle_observe: raw.recycle_observe,
             drain_unread_body: raw.drain_unread_body,
+            nested_request: raw.nested_request,
+            aborted_include: raw.aborted_include,
         })
     }
 
@@ -1301,6 +1314,8 @@ impl Config {
             recycle_on_fatal: false,
             recycle_observe: false,
             drain_unread_body: true,
+            nested_request: true,
+            aborted_include: true,
         }
     }
 }
@@ -2297,6 +2312,30 @@ self_test = "off"
         assert!(!Config::from_toml("oom_exit = false\n").unwrap().oom_exit);
         assert!(Config::from_toml("oom_exit = true\n").unwrap().oom_exit);
         assert!(Config::from_toml("oom_exit = \"no\"").is_err());
+    }
+
+    // ---- nested_request / aborted_include (the 1.10 lifecycle guards) ----------
+
+    #[test]
+    fn lifecycle_guards_default_on_and_serialize() {
+        let c = Config::safe_defaults();
+        assert!(c.nested_request && c.aborted_include);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["nested_request"], true);
+        assert_eq!(j["aborted_include"], true);
+        // Absent in the file -> default true.
+        let d = Config::from_toml("mode = \"block\"\n").unwrap();
+        assert!(d.nested_request && d.aborted_include);
+    }
+
+    #[test]
+    fn lifecycle_guards_parse_and_reject_non_bool() {
+        let n = Config::from_toml("nested_request = false\n").unwrap();
+        assert!(!n.nested_request && n.aborted_include);
+        let a = Config::from_toml("aborted_include = false\n").unwrap();
+        assert!(a.nested_request && !a.aborted_include);
+        assert!(Config::from_toml("nested_request = \"no\"").is_err());
+        assert!(Config::from_toml("aborted_include = \"no\"").is_err());
     }
 
     // ---- [sinks] observe ----------------------------------------------------

@@ -32,19 +32,30 @@ typedef int howdah_rp_ret_t;
 typedef int (*howdah_read_post_decide_t)(const char *buf, size_t len);
 
 static howdah_read_post_decide_t howdah_rp_decide = NULL;
+static void (*howdah_rp_before)(void) = NULL;
 static howdah_rp_ret_t (*howdah_rp_prev)(char *, howdah_rp_count_t) = NULL;
 static int howdah_rp_installed = 0;
 static int howdah_rp_stop = 0; /* latched on Block; reset per request */
+static int howdah_rp_reading = 0; /* 1 while the prior reader runs */
 
 static howdah_rp_ret_t howdah_read_post(char *buffer, howdah_rp_count_t count) {
     howdah_rp_ret_t n;
+    int outer = howdah_rp_reading;
+
     if (howdah_rp_stop) {
         return 0; /* already blocked this request: signal EOF */
     }
     if (!howdah_rp_prev) {
         return 0;
     }
+    if (howdah_rp_before) {
+        howdah_rp_before();
+    }
+    howdah_rp_reading = 1;
     n = howdah_rp_prev(buffer, count);
+    /* Not 0: a nested request can read a body of its own inside the outer read,
+     * and lifecycle::request_start looks at the flag after that. */
+    howdah_rp_reading = outer;
     if (n > 0 && howdah_rp_decide && howdah_rp_decide(buffer, (size_t) n)) {
         howdah_rp_stop = 1;
         return 0; /* clean end of body; PHP stops reading */
@@ -73,7 +84,13 @@ void howdah_uninstall_read_post_hook(void) {
     }
     howdah_rp_prev = NULL;
     howdah_rp_decide = NULL;
+    howdah_rp_before = NULL;
     howdah_rp_installed = 0;
+}
+
+/* Call `cb` before every body read. See lifecycle::before_read. */
+void howdah_set_before_read(void (*cb)(void)) {
+    howdah_rp_before = cb;
 }
 
 /* Clear the per-request stop latch. The glue calls this at request begin so a
@@ -81,6 +98,15 @@ void howdah_uninstall_read_post_hook(void) {
  * for the next one. */
 void howdah_read_post_reset(void) {
     howdah_rp_stop = 0;
+}
+
+/* See howdah_sink.h. */
+int howdah_in_read_post(void) {
+    return howdah_rp_reading;
+}
+
+void howdah_in_read_post_clear(void) {
+    howdah_rp_reading = 0;
 }
 
 /* PHP's effective, PARSED limits for this request (bytes). zend_ini_long would

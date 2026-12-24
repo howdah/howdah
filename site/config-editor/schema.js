@@ -87,6 +87,9 @@
     out_of_memory: 'other', startup_fatal: 'other',
     // The §4.7 recycle facet's rule (Layer 1): governed by recycle_on_fatal.
     fatal_recycle: 'other',
+    // The 1.10 lifecycle guards (Layer 1): governed by the top-level keys of the
+    // same names.
+    nested_request: 'other', aborted_include: 'other',
     // 1.7.1: fastcgi_smuggle is a real [rules] key (Layer 1); the others are
     // governed by their own knobs ([sinks.*] / [inspect]) and are no-ops here.
     fastcgi_smuggle: 'multipart',

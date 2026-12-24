@@ -74,6 +74,8 @@ pub fn rule_layer(r: RuleId) -> u8 {
         | RuleId::OutOfMemory
         | RuleId::StartupFatal
         | RuleId::FatalRecycle
+        | RuleId::NestedRequest
+        | RuleId::AbortedInclude
         | RuleId::PostTooLarge
         | RuleId::NestingBudget
         | RuleId::ParseMemoryEstimate => 1,
@@ -176,6 +178,8 @@ fn rule_name(r: RuleId) -> &'static str {
         RuleId::OutOfMemory => "out_of_memory",
         RuleId::StartupFatal => "startup_fatal",
         RuleId::FatalRecycle => "fatal_recycle",
+        RuleId::NestedRequest => "nested_request",
+        RuleId::AbortedInclude => "aborted_include",
         RuleId::PostTooLarge => "post_too_large",
         RuleId::NestingBudget => "nesting_budget",
         RuleId::ParseMemoryEstimate => "parse_memory_estimate",
@@ -270,6 +274,18 @@ impl<'a> LineBuf<'a> {
             self.ok = false;
         }
     }
+    /// A JSON string value from untrusted bytes: only printable ASCII is kept,
+    /// so the line is valid UTF-8 whatever the client sent.
+    fn printable(&mut self, s: &[u8]) {
+        for &b in s {
+            match b {
+                b'"' => self.raw(b"\\\""),
+                b'\\' => self.raw(b"\\\\"),
+                0x20..=0x7e => self.raw(&[b]),
+                _ => {}
+            }
+        }
+    }
     /// A JSON string value's bytes: `"` and `\` are backslash-escaped and
     /// control bytes (< 0x20) are dropped, so the result is always valid JSON.
     fn json(&mut self, s: &str) {
@@ -298,12 +314,22 @@ impl<'a> LineBuf<'a> {
     }
 }
 
+/// The request an event line names, as raw bytes copied from the SAPI. Not
+/// `&str`: a method or path can hold any byte, and [`write_event_line`] cannot
+/// allocate to clean it up first.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LineMeta<'a> {
+    pub client_ip: &'a [u8],
+    pub method: &'a [u8],
+    pub uri: &'a [u8],
+}
+
 /// Write one schema-2 event line — byte-for-byte what [`log_line`] produces —
 /// into `out` with NO allocation, for the OOM / signal-context paths. Returns
 /// the byte length, or 0 if it does not fit (the caller then writes nothing).
-/// `ts`, `request_id` and `reason` are the only dynamic values and are
-/// JSON-escaped here; `client_ip`/`method`/`uri` are always empty on these
-/// paths. Keys are emitted in the sorted order `serde_json` uses.
+/// `ts`, `request_id` and `reason` are JSON-escaped here, and so is `meta`,
+/// which is empty (`default()`) when the caller has no request to name. Keys
+/// are emitted in the sorted order `serde_json` uses.
 pub fn write_event_line(
     out: &mut [u8],
     rule: RuleId,
@@ -311,13 +337,18 @@ pub fn write_event_line(
     ts: &str,
     request_id: &str,
     reason: &str,
+    meta: &LineMeta,
 ) -> usize {
     let mut b = LineBuf::new(out);
     b.raw(b"{\"action\":\"");
     b.json(action_name(action));
-    b.raw(b"\",\"client_ip\":\"\",\"layer\":");
+    b.raw(b"\",\"client_ip\":\"");
+    b.printable(meta.client_ip);
+    b.raw(b"\",\"layer\":");
     b.uint(rule_layer(rule) as u64);
-    b.raw(b",\"method\":\"\",\"reason\":\"");
+    b.raw(b",\"method\":\"");
+    b.printable(meta.method);
+    b.raw(b"\",\"reason\":\"");
     b.json(reason);
     b.raw(b"\",\"request_id\":\"");
     b.json(request_id);
@@ -327,7 +358,9 @@ pub fn write_event_line(
     b.uint(SCHEMA_VERSION as u64);
     b.raw(b",\"ts\":\"");
     b.json(ts);
-    b.raw(b"\",\"uri\":\"\",\"version\":\"");
+    b.raw(b"\",\"uri\":\"");
+    b.printable(meta.uri);
+    b.raw(b"\",\"version\":\"");
     b.json(env!("CARGO_PKG_VERSION"));
     b.raw(b"\"}");
     if b.ok {
@@ -406,17 +439,30 @@ mod tests {
             };
             let want = log_line(&r);
             let mut buf = [0u8; 1024];
-            let n = write_event_line(&mut buf, rule, action, &r.ts, &r.request_id, reason);
+            let n = write_event_line(&mut buf, rule, action, &r.ts, &r.request_id, reason, &LineMeta::default());
             assert_eq!(std::str::from_utf8(&buf[..n]).unwrap(), want, "{rule:?}");
         }
         // Escaping: a quote and backslash survive as valid JSON; control dropped.
         let mut buf = [0u8; 256];
-        let n = write_event_line(&mut buf, RuleId::OutOfMemory, Action::Block, "1", "id", "a\"b\\c\x01d");
+        let n = write_event_line(&mut buf, RuleId::OutOfMemory, Action::Block, "1", "id", "a\"b\\c\x01d", &LineMeta::default());
         let v: serde_json::Value = serde_json::from_str(std::str::from_utf8(&buf[..n]).unwrap()).unwrap();
         assert_eq!(v["reason"], "a\"b\\cd");
         // Overflow: a buffer too small writes nothing (0), never a partial line.
         let mut small = [0u8; 8];
-        assert_eq!(write_event_line(&mut small, RuleId::OutOfMemory, Action::Block, "1", "i", "r"), 0);
+        assert_eq!(write_event_line(&mut small, RuleId::OutOfMemory, Action::Block, "1", "i", "r", &LineMeta::default()), 0);
+    }
+
+    #[test]
+    fn write_event_line_carries_the_outer_request() {
+        let m = LineMeta { client_ip: b"203.0.113.7", method: b"POST", uri: b"/a\"b\\c\xff\n" };
+        let mut buf = [0u8; 2048];
+        let n = write_event_line(&mut buf, RuleId::NestedRequest, Action::Block, "1", "o1", "r", &m);
+        let v: serde_json::Value = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(v["client_ip"], "203.0.113.7");
+        assert_eq!(v["method"], "POST");
+        assert_eq!(v["uri"], "/a\"b\\c"); // bytes outside 0x20..=0x7e are dropped
+        assert_eq!(v["rule"], "nested_request");
+        assert_eq!(v["layer"], 1);
     }
 
     fn l4_rec() -> EventRecord {
@@ -618,11 +664,13 @@ mod tests {
             (RuleId::OutOfMemory, 1),
             (RuleId::StartupFatal, 1),
             (RuleId::FatalRecycle, 1),
+            (RuleId::NestedRequest, 1),
+            (RuleId::AbortedInclude, 1),
             (RuleId::PostTooLarge, 1),
             (RuleId::NestingBudget, 1),
             (RuleId::ParseMemoryEstimate, 1),
         ];
-        assert_eq!(rule_catalog().len(), 54);
+        assert_eq!(rule_catalog().len(), 56);
         assert_eq!(want.len(), rule_catalog().len(), "layer table and rule_catalog differ");
         for r in rule_catalog() {
             let w = want.iter().find(|(x, _)| x == r).unwrap_or_else(|| panic!("{r:?} has no layer in this table")).1;

@@ -20,6 +20,13 @@
 #   kept-in-place-php, kept-in-place (php-fpm only): the script keeps the upload
 #            with move_uploaded_file($tmp, $tmp), then pm.max_requests retires
 #            the worker. MSHUTDOWN runs and the file must still be there.
+#   kept-then-oom (php-fpm only): the same kept upload, then a plain GET on the
+#            same worker runs out of memory. Howdah ends the worker for the GET
+#            and must not remove the earlier request's file.
+#   log-created  not about uploads, but this lab has both servers and a way to end
+#            a worker: with no log file yet, in a directory the worker's user
+#            owns, the worker creates the file (docs/config.md). An ordinary event
+#            and then a worker-ending one both land in it.
 #
 # Args: $1 cargo feature (php5|php7|php8); $2 results TSV; $3 fpm|apache.
 # Rows: phpver <TAB> sapi <TAB> scenario <TAB> PASS|FAIL|SKIP <TAB> detail
@@ -123,8 +130,8 @@ server_start() { # $1 = howdah.config, or "none" to run without Howdah
 error_log = $OUT/fpm.err
 daemonize = no
 [www]
-user = root
-group = root
+user = ${FPM_USER:-root}
+group = ${FPM_USER:-root}
 listen = 127.0.0.1:9000
 pm = static
 pm.max_children = 1
@@ -262,5 +269,36 @@ if [ "$MODE" = fpm ]; then
   check kept-in-place kept
   server_stop
   MAX_REQUESTS=0
+
+  # A GET never reaches the multipart hook, so this shows that the table is
+  # cleared for every request.
+  server_start "$WORK/default.toml"
+  rm -rf "${UP:?}"/*
+  curl -s -m 60 -o "$B" -F "f1=@$FILES/f1" "$URL/up.php?do=kept" 2>/dev/null
+  P0=$(sed -n 's/^KEPT pid=\([0-9][0-9]*\).*/\1/p' "$B")
+  : > "$LOG"; rm -f "${MARK:?}"
+  CODE=$(get /up.php)
+  P1=$(pid_now)
+  SEEN=$(cat "$MARK" 2>/dev/null || echo none)
+  LEFT=$(ls -A "$UP" | wc -l | tr -d ' ')
+  check kept-then-oom 'ended_oom 1 && [ "$LEFT" = 1 ] && cmp -s "$UP"/* "$FILES/f1"'
+  server_stop
 fi
+
+LOGD=$WORK/logd; mkdir -p "$LOGD"; chown www-data "$LOGD"; chmod 750 "$LOGD"
+rm -rf "${UP:?}"/* "${MARK:?}"
+INI_DEFAULT=$INI; INI=$(echo "$INI" | sed "s#howdah.log=.*#howdah.log=$LOGD/events.log#")
+FPM_USER=www-data
+server_start "$WORK/default.toml"
+P0=$(pid_now)
+curl -s -m 10 -o "$B" -F "__howdah_selftest__=1" "$URL/index.php" 2>/dev/null
+OWNER=$(stat -c %U "$LOGD/events.log" 2>/dev/null || echo none)
+FIRST=$(grep -c '"rule":"self_test"' "$LOGD/events.log" 2>/dev/null)
+CODE=$(get /up.php)
+P1=$(pid_now)
+SECOND=$(grep -c '"rule":"out_of_memory"' "$LOGD/events.log" 2>/dev/null)
+D="owner=$OWNER self_test_lines=$FIRST out_of_memory_lines=$SECOND http=$CODE pid=$P0->$P1"
+if [ "$OWNER" = www-data ] && [ "$FIRST" = 1 ] && [ "$SECOND" = 1 ] && replaced; then record log-created PASS "$D"; else record log-created FAIL "$D"; fi
+server_stop
+INI=$INI_DEFAULT; FPM_USER=root
 echo "== [$PHPVER] $S rows done ==" >&2

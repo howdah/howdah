@@ -1024,6 +1024,35 @@ int32_t howdah_recycle_armed(struct howdah_ctx *ctx);
 int32_t howdah_recycle_observe(struct howdah_ctx *ctx);
 
 /**
+ * 1 iff the global mode is `off`, so the glue can say in phpinfo() why a guard is
+ * not armed. 0 for NULL and on panic.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_mode_off(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff the config ARMS the nested-request guard: `nested_request` is on AND
+ * the global mode is not `off` (`detect` keeps it armed). 0 for NULL and on
+ * panic. The glue applies the SAPI gate on top.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_nested_request_armed(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff the config ARMS the aborted-include guard: `aborted_include` is on AND
+ * the global mode is not `off` (`detect` keeps it armed). 0 for NULL and on
+ * panic. The glue applies the SAPI gate on top.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_aborted_include_armed(struct howdah_ctx *ctx);
+
+/**
  * 1 iff some exception has a `script_sha256` facet that could apply to
  * `script` (so the glue should hash the file); else 0. NULL / panic is 0.
  *

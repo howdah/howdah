@@ -13,6 +13,7 @@ use howdah_core::ffi as core;
 use howdah_sys as sys;
 
 use crate::input_filter;
+use crate::lifecycle;
 use crate::logsink;
 use crate::oom_filter;
 use crate::refusal::{Deferred, Delivery, Verdict};
@@ -46,6 +47,9 @@ pub(crate) static mut MULTIPART: bool = false;
 /// Resolved log destination + `[log] exec` hook (set at MINIT; `None` before
 /// that, when `response::write_log_line` falls back to stderr).
 pub(crate) static mut LOG: Option<logsink::Settings> = None;
+/// MINIT could not open the log file for the worker-ending events; try again at
+/// this worker's first request (`open_log_once`).
+static mut LOG_FD_PENDING: bool = false;
 /// The request's deferred refusal (see `refusal.rs` and the 2026-10-24
 /// refusal-path design). A verdict decided during `php_request_startup()` is
 /// recorded here and delivered at the end of RINIT; reset by
@@ -81,6 +85,8 @@ static mut DISP_MYSQL_ESCAPE: Option<CString> = None;
 static mut DISP_OOM: Option<CString> = None;
 /// The §4.7 recycle-facet state decided at MINIT (phpinfo row).
 static mut DISP_RECYCLE: Option<CString> = None;
+/// The nested-request guard's state decided at MINIT (phpinfo row).
+static mut DISP_NESTED: Option<CString> = None;
 /// `[sinks] observe = true` in force (decided once at MINIT; phpinfo row).
 static mut SINKS_OBSERVE: bool = false;
 /// `[sinks.xml] external_entities = "deny"` in force (decided once).
@@ -282,6 +288,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     sys::howdah_mysql_escape_reset();
     // This request's modules are active: body reads from here on are its own.
     crate::post_scan::request_activated();
+    lifecycle::request_active();
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::Relaxed) && !CTX.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -654,6 +661,7 @@ unsafe fn exec_dir_decision() -> Option<(c_int, String)> {
 unsafe extern "C" fn post_deactivate() -> c_int {
     // PHP deletes this request's uploads itself from here (sapi_deactivate).
     sys::howdah_temp_request_done();
+    lifecycle::request_done();
     let _ = catch_unwind(AssertUnwindSafe(|| clear_request_state()));
     // From here on a body read is PHP draining this request's unread body
     // (sapi_deactivate runs after us), until a new request shows itself.
@@ -1048,7 +1056,17 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
     // engine (the `memory_hard_limit_percent` ini directive is absent), and only
     // when `oom_exit` is on (the default). All three gates are process-static,
     // read once here. Fail-open: a panic leaves `zend_error_cb` untouched.
-    let _ = catch_unwind(AssertUnwindSafe(|| install_oom_backstop()));
+    let backstop = catch_unwind(AssertUnwindSafe(|| install_oom_backstop())).unwrap_or(false);
+
+    // The 1.10 lifecycle guards, and the per-request clear of the temp-file table.
+    let guards = catch_unwind(AssertUnwindSafe(|| install_lifecycle_guards())).unwrap_or(false);
+
+    if backstop || guards {
+        // Open the log ahead of time: ending a worker is then one write(2), with
+        // no open or allocation on the OOM or signal-handler path. A file that
+        // does not exist yet is left for the worker to create (`open_log_once`).
+        LOG_FD_PENDING = !open_log_fd(false);
+    }
 
     // CVE-2026-129289: arm the unread-body drain (`drain_unread_body`, default on;
     // a global `mode = "off"` disables it). Process-static, read once here. The
@@ -1066,15 +1084,12 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
 /// only (upstream's fix registers `memory_hard_limit_percent`); the recycle
 /// facet is NOT, because the session-shutdown UAF CVE-2026-129481 survives that
 /// fix. The backstop wants `oom_exit` on (the default); the recycle facet wants
-/// `recycle_on_fatal` on (off by default).
+/// `recycle_on_fatal` on (off by default). Returns whether either is armed.
 ///
 /// # Safety
 /// Called from `minit` once per process; `CTX` is set.
-unsafe fn install_oom_backstop() {
-    let sapi = {
-        let p = (*ptr::addr_of!(sys::sapi_module)).name;
-        if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
-    };
+unsafe fn install_oom_backstop() -> bool {
+    let sapi = sapi_name();
     let ctx_null = CTX.is_null();
     // `exit_on` is the raw config bit; `armed_cfg` also requires mode != off, so
     // a global `mode = off` (or the `on_invalid_config = "off"` fallback)
@@ -1106,18 +1121,62 @@ unsafe fn install_oom_backstop() {
     let recycle_immediate = sapi_recycle_immediate(&sapi);
 
     oom_filter::set_arm(oom_exit_armed, recycle_mode, recycle_immediate);
-    if oom_exit_armed || recycle_mode != oom_filter::RECYCLE_OFF {
-        // Capture the log fd now (MINIT, safe context): the backstop's event
-        // line is then one write(2) with no open/allocation on the OOM or
-        // signal-handler path. -1 (syslog/stderr, or open failed) -> stderr.
-        let fd = (*ptr::addr_of!(LOG)).as_ref().and_then(|s| s.oom_fd()).unwrap_or(-1);
-        oom_filter::set_log_fd(fd);
+    let armed = oom_exit_armed || recycle_mode != oom_filter::RECYCLE_OFF;
+    if armed {
         sys::howdah_install_oom_hook(crate::oom_filter::decide);
     }
     DISP_OOM = Some(cstring(&oom_backstop_label(ctx_null, exit_on, oom_armed_cfg, &sapi, web, patched)));
     DISP_RECYCLE = Some(cstring(&recycle_facet_label(
         ctx_null, recycle_on, recycle_armed_cfg, recycle_observe, &sapi, web, patched, recycle_immediate,
     )));
+    armed
+}
+
+/// Open the log file for the events written while ending a worker. Returns false
+/// when there is no file to open; those events then go to stderr.
+unsafe fn open_log_fd(create: bool) -> bool {
+    let fd = catch_unwind(AssertUnwindSafe(|| (*ptr::addr_of!(LOG)).as_ref().and_then(|s| s.oom_fd(create))))
+        .unwrap_or(None);
+    oom_filter::set_log_fd(fd.unwrap_or(-1));
+    fd.is_some()
+}
+
+/// The worker's first request: create the log file if MINIT found none, so that
+/// it belongs to the user the workers run as.
+///
+/// # Safety
+/// Single-threaded (NTS) request startup.
+pub(crate) unsafe fn open_log_once() {
+    if LOG_FD_PENDING {
+        LOG_FD_PENDING = false;
+        open_log_fd(true);
+    }
+}
+
+/// Install the request-start hook (on every SAPI: it also clears the temp-file
+/// table) and arm the mod_php guards. Returns whether either guard is armed.
+///
+/// # Safety
+/// Called from `minit` once per process.
+unsafe fn install_lifecycle_guards() -> bool {
+    let mod_php = sapi_name() == "apache2handler";
+    let nested = core::howdah_nested_request_armed(CTX) != 0;
+    lifecycle::arm(mod_php, nested);
+    sys::howdah_install_request_hook(lifecycle::request_start);
+    sys::howdah_set_before_read(lifecycle::before_read);
+    DISP_NESTED = Some(cstring(match (nested, mod_php) {
+        (true, true) => "armed",
+        (true, false) => "off (not mod_php)",
+        _ if core::howdah_mode_off(CTX) != 0 => "off (mode = off)",
+        _ => "off (nested_request = false)",
+    }));
+    mod_php && (nested || core::howdah_aborted_include_armed(CTX) != 0)
+}
+
+/// The running SAPI's name, e.g. `fpm-fcgi`; empty when it has none.
+unsafe fn sapi_name() -> String {
+    let p = (*ptr::addr_of!(sys::sapi_module)).name;
+    if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
 }
 
 /// Web SAPIs the out-of-memory backstop runs on. Off on cli / cli-server.
@@ -1287,6 +1346,7 @@ unsafe extern "C" fn mshutdown(_type: c_int, _module_number: c_int) -> c_int {
     // Restore the prior zend_error_cb if the OOM backstop swapped it (no-op
     // otherwise). Before freeing the ctx, though the handler needs no ctx.
     sys::howdah_uninstall_oom_hook();
+    sys::howdah_uninstall_request_hook();
     // Restore the prior sapi_module.read_post (§4.1 wrapper).
     sys::howdah_uninstall_read_post_hook();
     core::howdah_free(CTX);
@@ -1340,6 +1400,9 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     if let Some(r) = (*ptr::addr_of!(DISP_RECYCLE)).as_ref() {
         row(b"Recycle after fatal (recycle_on_fatal)\0", r.as_bytes_with_nul());
     }
+    if let Some(n) = (*ptr::addr_of!(DISP_NESTED)).as_ref() {
+        row(b"Nested request guard (nested_request)\0", n.as_bytes_with_nul());
+    }
     if *ptr::addr_of!(SINKS_OBSERVE) {
         row(
             b"Layer 3 observe ([sinks] observe)\0",
@@ -1365,10 +1428,7 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
 
 /// "Risky ini settings": only flagged settings; an empty list says so.
 unsafe fn risky_ini_section() {
-    let sapi = {
-        let p = (*ptr::addr_of!(sys::sapi_module)).name;
-        if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
-    };
+    let sapi = sapi_name();
     let get = |n: &str| {
         let mut b = n.as_bytes().to_vec();
         b.push(0);

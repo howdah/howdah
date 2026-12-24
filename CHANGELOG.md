@@ -5,6 +5,15 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A missing event log file is created by the PHP worker again, as
+  `docs/config.md` says. With `oom_exit` or `recycle_on_fatal` armed, the
+  php-fpm master or Apache parent created it at startup as root, with mode 0640.
+  Workers running as another user could then not write their ordinary events to
+  it, and those went to stderr. If you have such a file, change its owner to the
+  worker's user, for example `chown www-data`.
+
 ## [1.9.1] - 2026-12-23
 
 ### Security

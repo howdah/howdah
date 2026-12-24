@@ -199,4 +199,17 @@ void howdah_temp_request_done(void);
 void howdah_temp_shutdown(void);
 __attribute__((noreturn)) void howdah_end_worker(void);
 
+/* A callback at the start of every request (request_hook.c): chain it onto
+ * sapi_module.input_filter_init at MINIT, take it off at MSHUTDOWN. */
+void howdah_install_request_hook(void (*cb)(void));
+void howdah_uninstall_request_hook(void);
+
+/* 1 while the SAPI is reading request body bytes for PHP (read_post_hook.c). A
+ * read cut short by a bailout leaves it set, so clear it when a request ends. */
+int howdah_in_read_post(void);
+void howdah_in_read_post_clear(void);
+
+/* Call `cb` before every body read (read_post_hook.c). */
+void howdah_set_before_read(void (*cb)(void));
+
 #endif

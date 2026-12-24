@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use howdah_core::ffi as core;
 use howdah_sys as sys;
 
+use crate::gate;
 use crate::input_filter;
+use crate::lifecycle;
 use crate::logsink;
 use crate::oom_filter;
 use crate::refusal::{Deferred, Delivery, Verdict};
@@ -81,10 +83,19 @@ static mut DISP_MYSQL_ESCAPE: Option<CString> = None;
 static mut DISP_OOM: Option<CString> = None;
 /// The §4.7 recycle-facet state decided at MINIT (phpinfo row).
 static mut DISP_RECYCLE: Option<CString> = None;
+/// The nested-request guard's state decided at MINIT (phpinfo row).
+static mut DISP_NESTED: Option<CString> = None;
+/// The aborted-include guard's state decided at first RINIT (phpinfo row).
+static mut DISP_ABORTED: Option<CString> = None;
+/// The body gate's mode decided at MINIT (phpinfo row).
+static mut DISP_GATE: Option<CString> = None;
 /// `[sinks] observe = true` in force (decided once at MINIT; phpinfo row).
 static mut SINKS_OBSERVE: bool = false;
 /// `[sinks.xml] external_entities = "deny"` in force (decided once).
 static mut XML_DENY: bool = false;
+
+/// The phpinfo text of a guard whose request-start hook is gone.
+const HOOK_REPLACED: &str = "off (hook replaced by another extension)";
 
 const SUCCESS: c_int = 0;
 /// Zend's `FAILURE` (-1): what MINIT returns to refuse the load.
@@ -209,6 +220,7 @@ pub(crate) unsafe fn maybe_begin() {
     // action before ANY other hook (the multipart END path included) ends it.
     // Fail-open; the string is read by the core and never logged.
     let _ = catch_unwind(AssertUnwindSafe(|| input_filter::inspect_query_string()));
+    let _ = catch_unwind(AssertUnwindSafe(|| input_filter::begin_encoding()));
 }
 
 /// Request shutdown (RSHUTDOWN): the unified end-of-request. Runs after every
@@ -226,6 +238,7 @@ pub(crate) unsafe fn maybe_begin() {
 /// # Safety
 /// Called by PHP once per request at shutdown.
 unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
+    let mut refused = *ptr::addr_of!(input_filter::INPUT_BLOCKED);
     // NB: on a multipart request whose body is clean but where only a GET/COOKIE
     // variable tripped an input block, the multipart END path has already set
     // ENDED (and written any log line), so this guard is false and the
@@ -235,7 +248,7 @@ unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
         // Nothing to close: the core request was begun without a boundary, so
         // request_end has no framing to find truncated (input-only requests
         // and hard-aborted multipart requests alike).
-        let end_action = core::howdah_request_end(CTX);
+        refused |= core::howdah_request_end(CTX) == core::HOWDAH_BLOCK;
         let line = rfc1867::take_log_line();
         if let Some(l) = line.as_deref() {
             response::write_log_line(l);
@@ -244,14 +257,23 @@ unsafe extern "C" fn rshutdown(_type: c_int, _module_number: c_int) -> c_int {
         // Layer-4 exec-dir verdict leaves the core request open) never gets a
         // second body here.
         let already = (*ptr::addr_of!(DEFERRED)).delivered();
-        if !already
-            && (*ptr::addr_of!(input_filter::INPUT_BLOCKED) || end_action == core::HOWDAH_BLOCK)
-        {
+        if !already && refused {
             let (rule, request_id) = line.as_deref().map(rfc1867::parse_line).unwrap_or_default();
             let status = if rule.is_empty() { 403 } else { response::status_for_rule(&rule) };
             // Best-effort: headers may already be sent; emit_block never bails.
             let _ = catch_unwind(AssertUnwindSafe(|| response::emit_block(status, &request_id)));
         }
+    }
+    // Written even for a request that was ended or refused: it is its own finding.
+    if *ptr::addr_of!(BEGUN) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(l) = input_filter::take_encoding_line() {
+                response::write_log_line(&l);
+            }
+        }));
+    }
+    if !refused {
+        let _ = catch_unwind(AssertUnwindSafe(|| gate::propose()));
     }
     clear_request_state();
     SUCCESS
@@ -282,8 +304,10 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     sys::howdah_mysql_escape_reset();
     // This request's modules are active: body reads from here on are its own.
     crate::post_scan::request_activated();
+    lifecycle::request_active();
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::Relaxed) && !CTX.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| check_replaced_hooks()));
         let _ = catch_unwind(AssertUnwindSafe(|| {
             INSPECT_ARMED.store(core::howdah_inspect_armed(CTX) != 0, Ordering::Relaxed);
             if core::howdah_sink_armed(CTX, core::HOWDAH_SINK_PHAR) != 0 {
@@ -445,6 +469,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
             if core::howdah_soap_armed(CTX) != 0 {
                 sys::howdah_install_soap_hook(crate::soap_filter::decide);
             }
+            install_aborted_include_guard();
             // sql_injection_at_query: swap the query functions and methods of
             // the database extensions this PHP has loaded (mysqli, PDO, mysql,
             // SQLite3, pgsql). On by default in detect; a no-op when none is
@@ -476,8 +501,12 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     // lone `?` or `?&` does not) would never have begun it, so begin here when
     // there is a query to judge. Idempotent; on by default (`[inspect] cgi_arg`),
     // so the cost is one bounded scan of a short string per request that has one.
+    // The same goes for a path that `input_encoding` has to read.
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !CTX.is_null() && input_filter::has_query_string() {
+        if CTX.is_null() || *ptr::addr_of!(BEGUN) {
+            return;
+        }
+        if input_filter::has_query_string() || input_filter::has_path_to_check() {
             maybe_begin();
         }
     }));
@@ -495,6 +524,56 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     // keep the script from running. No longjmp anywhere on this path.
     deliver_startup_refusal();
     SUCCESS
+}
+
+/// First RINIT: if another extension replaced the request-start hook or the input
+/// filter, say in the SAPI error log, in one line, what no longer works.
+///
+/// # Safety
+/// Called from the first `rinit` of a process.
+unsafe fn check_replaced_hooks() {
+    let guards = if lifecycle::hook_replaced() { lost_guards() } else { Vec::new() };
+    // A command-line script has no request input to check.
+    let checks = if sapi_name() == "cli" { Vec::new() } else { core::howdah_input_checks(CTX) };
+    let checks = if !checks.is_empty() && input_filter::replaced() { checks } else { Vec::new() };
+    let mut lost = Vec::new();
+    if !guards.is_empty() {
+        lost.push(format!("request-start hook, so these guards are off: {}.", guards.join(", ")));
+    }
+    if !checks.is_empty() {
+        lost.push(format!(
+            "input filter, so these checks no longer see input variables (GET, POST, cookies, request headers): {}.",
+            checks.join(", ")
+        ));
+    }
+    if lost.is_empty() {
+        return;
+    }
+    let c = cstring(&format!(
+        "howdah: another extension replaced Howdah's {} Load howdah.so after that extension, then restart \
+         php-fpm/Apache.",
+        lost.join(" It also replaced Howdah's ")
+    ));
+    sys::howdah_sys_log_err(c.as_ptr());
+}
+
+/// The guards that a replaced request-start hook turns off, with their phpinfo
+/// rows set to say so. `install_aborted_include_guard` leaves that guard off and
+/// sets its row.
+unsafe fn lost_guards() -> Vec<&'static str> {
+    let mut lost = Vec::new();
+    if gate::on() {
+        DISP_GATE = Some(cstring(HOOK_REPLACED));
+        lost.push("[body_gate]");
+    }
+    if lifecycle::nested_guard_on() {
+        DISP_NESTED = Some(cstring(HOOK_REPLACED));
+        lost.push("nested_request");
+    }
+    if sys::PHP_VERSION_ID >= 80000 && core::howdah_aborted_include_armed(CTX) != 0 && sapi_name() == "apache2handler" {
+        lost.push("aborted_include");
+    }
+    lost
 }
 
 /// Layer-4 RINIT main-script exec-dir check. When the EXEC_DIR facet is armed,
@@ -652,6 +731,9 @@ unsafe fn exec_dir_decision() -> Option<(c_int, String)> {
 /// # Safety
 /// Called by PHP once per request at shutdown (NTS).
 unsafe extern "C" fn post_deactivate() -> c_int {
+    // PHP deletes this request's uploads itself from here (sapi_deactivate).
+    sys::howdah_temp_request_done();
+    lifecycle::request_done();
     let _ = catch_unwind(AssertUnwindSafe(|| clear_request_state()));
     // From here on a body read is PHP draining this request's unread body
     // (sapi_deactivate runs after us), until a new request shows itself.
@@ -702,6 +784,7 @@ pub(crate) unsafe fn clear_request_state() {
     ENDED = false;
     MULTIPART = false;
     input_filter::INPUT_BLOCKED = false;
+    gate::reset();
     // The deferred refusal is request-local too. Its only heap value (a
     // pending request id) is `None` on the bailout path by construction (a
     // verdict is delivered Now only when nothing is pending), so this reset
@@ -1046,7 +1129,24 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
     // engine (the `memory_hard_limit_percent` ini directive is absent), and only
     // when `oom_exit` is on (the default). All three gates are process-static,
     // read once here. Fail-open: a panic leaves `zend_error_cb` untouched.
-    let _ = catch_unwind(AssertUnwindSafe(|| install_oom_backstop()));
+    let backstop = catch_unwind(AssertUnwindSafe(|| install_oom_backstop())).unwrap_or(false);
+
+    // The 1.10 lifecycle guards, and the per-request clear of the temp-file table.
+    let guards = catch_unwind(AssertUnwindSafe(|| install_lifecycle_guards())).unwrap_or(false);
+
+    // [body_gate]: armed per request by the request-start hook installed above.
+    let _ = catch_unwind(AssertUnwindSafe(|| DISP_GATE = Some(cstring(&gate::init()))));
+    let _ = catch_unwind(AssertUnwindSafe(|| input_filter::init_encoding()));
+
+    if backstop || guards {
+        // The events written while ending a worker cannot allocate, so their
+        // path and a fallback descriptor are made ready here.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if let Some((path, fd)) = (*ptr::addr_of!(LOG)).as_ref().and_then(|s| s.prepare_raw()) {
+                oom_filter::set_log(path, fd);
+            }
+        }));
+    }
 
     // CVE-2026-129289: arm the unread-body drain (`drain_unread_body`, default on;
     // a global `mode = "off"` disables it). Process-static, read once here. The
@@ -1064,15 +1164,12 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
 /// only (upstream's fix registers `memory_hard_limit_percent`); the recycle
 /// facet is NOT, because the session-shutdown UAF CVE-2026-129481 survives that
 /// fix. The backstop wants `oom_exit` on (the default); the recycle facet wants
-/// `recycle_on_fatal` on (off by default).
+/// `recycle_on_fatal` on (off by default). Returns whether either is armed.
 ///
 /// # Safety
 /// Called from `minit` once per process; `CTX` is set.
-unsafe fn install_oom_backstop() {
-    let sapi = {
-        let p = (*ptr::addr_of!(sys::sapi_module)).name;
-        if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
-    };
+unsafe fn install_oom_backstop() -> bool {
+    let sapi = sapi_name();
     let ctx_null = CTX.is_null();
     // `exit_on` is the raw config bit; `armed_cfg` also requires mode != off, so
     // a global `mode = off` (or the `on_invalid_config = "off"` fallback)
@@ -1104,18 +1201,63 @@ unsafe fn install_oom_backstop() {
     let recycle_immediate = sapi_recycle_immediate(&sapi);
 
     oom_filter::set_arm(oom_exit_armed, recycle_mode, recycle_immediate);
-    if oom_exit_armed || recycle_mode != oom_filter::RECYCLE_OFF {
-        // Capture the log fd now (MINIT, safe context): the backstop's event
-        // line is then one write(2) with no open/allocation on the OOM or
-        // signal-handler path. -1 (syslog/stderr, or open failed) -> stderr.
-        let fd = (*ptr::addr_of!(LOG)).as_ref().and_then(|s| s.oom_fd()).unwrap_or(-1);
-        oom_filter::set_log_fd(fd);
+    let armed = oom_exit_armed || recycle_mode != oom_filter::RECYCLE_OFF;
+    if armed {
         sys::howdah_install_oom_hook(crate::oom_filter::decide);
     }
     DISP_OOM = Some(cstring(&oom_backstop_label(ctx_null, exit_on, oom_armed_cfg, &sapi, web, patched)));
     DISP_RECYCLE = Some(cstring(&recycle_facet_label(
         ctx_null, recycle_on, recycle_armed_cfg, recycle_observe, &sapi, web, patched, recycle_immediate,
     )));
+    armed
+}
+
+/// Install the request-start hook (on every SAPI: it also clears the temp-file
+/// table) and arm the mod_php guards. Returns whether either guard is armed.
+///
+/// # Safety
+/// Called from `minit` once per process.
+unsafe fn install_lifecycle_guards() -> bool {
+    let mod_php = sapi_name() == "apache2handler";
+    let nested = core::howdah_nested_request_armed(CTX) != 0;
+    lifecycle::arm(mod_php, nested);
+    sys::howdah_install_request_hook(lifecycle::request_start);
+    sys::howdah_set_before_read(lifecycle::before_read);
+    DISP_NESTED = Some(cstring(match (nested, mod_php) {
+        (true, true) => "armed",
+        (true, false) => "off (not mod_php)",
+        _ if core::howdah_mode_off(CTX) != 0 => "off (mode = off)",
+        _ => "off (nested_request = false)",
+    }));
+    mod_php && (nested || core::howdah_aborted_include_armed(CTX) != 0)
+}
+
+/// Swap `virtual` for the aborted-include guard when it is armed under mod_php,
+/// and set its phpinfo row.
+///
+/// # Safety
+/// Called from the first `rinit`; `CTX` is set.
+unsafe fn install_aborted_include_guard() {
+    let armed = core::howdah_aborted_include_armed(CTX) != 0;
+    let mod_php = sapi_name() == "apache2handler";
+    DISP_ABORTED = Some(cstring(match (armed, mod_php) {
+        // It counts request starts to tell a nested request from an aborted include.
+        (true, true) if sys::PHP_VERSION_ID >= 80000 && lifecycle::hook_replaced() => HOOK_REPLACED,
+        (true, true) => match sys::howdah_install_virtual_hook(lifecycle::include_aborted) {
+            1 => "armed",
+            0 => "off (needs PHP 8.0 or later)",
+            _ => "off (virtual() is not available)",
+        },
+        (true, false) => "off (not mod_php)",
+        _ if core::howdah_mode_off(CTX) != 0 => "off (mode = off)",
+        _ => "off (aborted_include = false)",
+    }));
+}
+
+/// The running SAPI's name, e.g. `fpm-fcgi`; empty when it has none.
+pub(crate) unsafe fn sapi_name() -> String {
+    let p = (*ptr::addr_of!(sys::sapi_module)).name;
+    if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
 }
 
 /// Web SAPIs the out-of-memory backstop runs on. Off on cli / cli-server.
@@ -1273,17 +1415,25 @@ unsafe fn register_ini(module_number: c_int) {
 /// # Safety
 /// Called by PHP once at module shutdown.
 unsafe extern "C" fn mshutdown(_type: c_int, _module_number: c_int) -> c_int {
+    // A failed request startup makes php-fpm shut the module down and exit
+    // without running PHP's upload cleanup. A no-op after a normal request.
+    sys::howdah_temp_shutdown();
     let slot = ptr::addr_of_mut!(sys::php_rfc1867_callback);
     slot.write(PRIOR);
     PRIOR = None;
-    // Restore the prior input_filter.
-    (*ptr::addr_of_mut!(sys::sapi_module)).input_filter = PRIOR_INPUT_FILTER;
+    // Restore the prior input_filter, unless another extension has put its own there.
+    if input_filter::installed() {
+        (*ptr::addr_of_mut!(sys::sapi_module)).input_filter = PRIOR_INPUT_FILTER;
+    }
     PRIOR_INPUT_FILTER = None;
     // Restore the prior zend_error_cb if the OOM backstop swapped it (no-op
     // otherwise). Before freeing the ctx, though the handler needs no ctx.
     sys::howdah_uninstall_oom_hook();
+    sys::howdah_uninstall_request_hook();
     // Restore the prior sapi_module.read_post (§4.1 wrapper).
     sys::howdah_uninstall_read_post_hook();
+    // After the hooks: nothing can end the worker and write a line any more.
+    oom_filter::release_log();
     core::howdah_free(CTX);
     CTX = ptr::null_mut();
     sys::zend_unregister_ini_entries(MODULE_NUMBER);
@@ -1335,6 +1485,17 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     if let Some(r) = (*ptr::addr_of!(DISP_RECYCLE)).as_ref() {
         row(b"Recycle after fatal (recycle_on_fatal)\0", r.as_bytes_with_nul());
     }
+    if let Some(n) = (*ptr::addr_of!(DISP_NESTED)).as_ref() {
+        row(b"Nested request guard (nested_request)\0", n.as_bytes_with_nul());
+    }
+    if let Some(a) = (*ptr::addr_of!(DISP_ABORTED)).as_ref() {
+        row(b"Aborted include guard (aborted_include)\0", a.as_bytes_with_nul());
+    }
+    if let Some(g) = (*ptr::addr_of!(DISP_GATE)).as_ref() {
+        row(b"Body gate ([body_gate])\0", g.as_bytes_with_nul());
+    }
+    let encoding = catch_unwind(AssertUnwindSafe(|| input_filter::describe_encoding())).unwrap_or_default();
+    row(b"Input encoding check (input_encoding)\0", cstring(&encoding).as_bytes_with_nul());
     if *ptr::addr_of!(SINKS_OBSERVE) {
         row(
             b"Layer 3 observe ([sinks] observe)\0",
@@ -1360,10 +1521,7 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
 
 /// "Risky ini settings": only flagged settings; an empty list says so.
 unsafe fn risky_ini_section() {
-    let sapi = {
-        let p = (*ptr::addr_of!(sys::sapi_module)).name;
-        if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
-    };
+    let sapi = sapi_name();
     let get = |n: &str| {
         let mut b = n.as_bytes().to_vec();
         b.push(0);

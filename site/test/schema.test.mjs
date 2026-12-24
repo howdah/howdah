@@ -58,6 +58,18 @@ test('every schema default equals the core default', () => {
     assert.equal(state['sinks.ssrf.' + k], core.sinks.ssrf[k], k);
     assert.equal(state['sinks.ssrf.' + k], 'off', k);
   }
+  // 1.10: the mod_php guards are on, the body gate is off, the encoding check logs.
+  assert.equal(state.nested_request, core.nested_request);
+  assert.equal(state.nested_request, true);
+  assert.equal(state.aborted_include, core.aborted_include);
+  assert.equal(state.aborted_include, true);
+  assert.equal(state['body_gate.mode'], core.body_gate.mode);
+  assert.equal(state['body_gate.mode'], 'off');
+  assert.deepEqual(state['body_gate.multipart_paths'], core.body_gate.multipart_paths);
+  assert.equal(state['inspect.encoding'], core.inspect.encoding);
+  assert.equal(state['inspect.encoding'], 'detect');
+  assert.equal(state['inspect.charset'], core.inspect.charset);
+  assert.equal(state['inspect.charset'], 'auto');
   // xxe is the one legacy sink enforced by default, with its own mode (it does not
   // inherit sinks.mode, which is detect).
   assert.equal(state['sinks.xml.mode'], core.sinks.xml.mode);
@@ -71,8 +83,11 @@ test('every schema default equals the core default', () => {
 
 test('rules section covers the catalog with matching severities and a layer each', () => {
   const rules = sectionKeys('rules');
-  assert.equal(rules.length, catalog.length);
-  for (const c of catalog) {
+  // The body gate's rule is set with [body_gate] mode; the core rejects it here.
+  const settable = catalog.filter((c) => c.name !== 'multipart_not_allowed');
+  assert.ok(!rules.some((k) => k.key === 'multipart_not_allowed'));
+  assert.equal(rules.length, settable.length);
+  for (const c of settable) {
     const r = rules.find((k) => k.key === c.name);
     assert.ok(r, c.name + ' missing from schema');
     assert.equal(r.severity, c.severity, c.name);
@@ -102,13 +117,32 @@ test('Layer 2/3 rule names under [rules] are marked as having no effect', () => 
   // and never reads [rules] for sinks; the core merely accepts these keys.
   // The out-of-memory backstop rules are Layer 1 but governed by oom_exit, not
   // by a per-rule [rules] mode, so they are noop too.
-  const backstop = (k) => k.key === 'out_of_memory' || k.key === 'startup_fatal' || k.key === 'fatal_recycle';
+  const backstop = (k) => k.key === 'out_of_memory' || k.key === 'startup_fatal' || k.key === 'fatal_recycle'
+    || k.key === 'nested_request' || k.key === 'aborted_include';
   for (const k of sectionKeys('rules')) {
     const noop = k.layer === 'inspect' || k.layer === 'sinks' || k.layer === 'behavior' || backstop(k);
     assert.equal(!!k.noop, noop, k.key);
     if (noop) assert.match(k.note, /no effect/);
     else assert.doesNotMatch(k.note, /no effect/);
   }
+});
+
+test('the notes of the mod_php guards under [rules] name the key that works', () => {
+  for (const key of ['nested_request', 'aborted_include']) {
+    const k = sectionKeys('rules').find((r) => r.key === key);
+    assert.match(k.note, /no effect here/, key);
+    assert.match(k.note, new RegExp('top-level ' + key + ' key'), key);
+  }
+});
+
+test('the notes of the 1.10 keys say that older versions reject the file', () => {
+  const notes = [
+    ...SCHEMA.top.filter((k) => ['nested_request', 'aborted_include'].includes(k.key)),
+    ...sectionKeys('body_gate'),
+    ...sectionKeys('inspect').filter((k) => ['encoding', 'charset'].includes(k.key)),
+  ];
+  assert.equal(notes.length, 6);
+  for (const k of notes) assert.match(k.note, /Needs Howdah 1\.10 or later; older versions reject the file\./, k.key);
 });
 
 test('ini path notes do not call suggestions defaults, and the missing-file note is right', () => {

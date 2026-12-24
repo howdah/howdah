@@ -1,0 +1,93 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { REPO } from '../../lib/site';
+---
+<Layout
+  title="Howdah 1.10: choosing where PHP accepts uploads"
+  description="Howdah 1.10 can refuse multipart bodies on every path you did not list, before PHP parses them. On Apache mod_php it ends a worker before damaged memory is used again."
+  path="/blog/howdah-1-10/"
+>
+  <article class="post">
+    <div class="pagehead">
+      <div class="wrap">
+        <p class="crumbs"><a href="/">Home</a> / <a href="/blog/">Blog</a> / <span aria-current="page">Howdah 1.10</span></p>
+        <h1>Howdah 1.10: choosing where PHP accepts uploads</h1>
+        <p class="lede"><time datetime="2026-12-24">24 December 2026</time></p>
+      </div>
+    </div>
+
+    <div class="wrap prose">
+      <p>Anyone can send a file upload to any PHP page. PHP reads and parses it before your application starts, so before any login check. Several of the serious PHP bugs of the last months were in that step. Howdah 1.10 lets you say which paths may receive uploads and refuses the rest before PHP parses them.</p>
+      <p>1.10 also has two guards for Apache mod_php, for bugs fixed in the PHP releases of 17 December, and a log line for broken text in requests.</p>
+
+      <h2>Before you upgrade</h2>
+      <ul class="facts">
+        <li><strong>mod_php with <code>xbithack</code>:</strong> an executable <code>.html</code> page that calls <code>virtual()</code> on a PHP file will stop working. Use <code>include</code> instead, or set <code>nested_request = false</code>.</li>
+        <li><strong>mod_php with PHP 8 and <code>virtual()</code>:</strong> if a script you include with <code>virtual()</code> ends in an unhandled <code>E_USER_ERROR</code>, a timeout or PHP's memory limit, the outer page used to render to its end anyway. Now it is cut off, on every view that hits the error, and the worker ends. This is on by default because PHP carries on there with a broken internal stack. Fix the error in the included script, or set <code>aborted_include = false</code>.</li>
+        <li><strong>Both mod_php guards also act under <code>mode = "detect"</code>.</strong> Only their own settings or <code>mode = "off"</code> turn them off.</li>
+        <li><strong>Sites in ISO-8859-1 or Windows-1252:</strong> if PHP's <code>default_charset</code> is still <code>UTF-8</code>, you get a log line for every request with accented text. Correct it, or set <code>charset = "single-byte"</code> under <code>[inspect]</code>.</li>
+        <li><strong>If you ban addresses from the log:</strong> a normal visitor can cause <code>block</code> lines of the new rules. Our sample files for fail2ban and CrowdSec now skip <code>multipart_not_allowed</code> and <code>aborted_include</code>; copy them again. In your own rules, skip those two as well.</li>
+        <li><strong>The new settings need 1.10.</strong> Older versions reject a config file that has them. Upgrade all servers before you add them.</li>
+      </ul>
+
+      <h2>The body gate</h2>
+      <p>The gate is off until you turn it on. It looks at requests with a <code>multipart/form-data</code> body, the format browsers use for uploads.</p>
+      <pre tabindex="0"><code>[body_gate]
+mode = "observe"        <span class="c"># later: "block"</span>
+multipart_paths = ["/account/avatar", "/orders/*/files"]</code></pre>
+      <ul class="facts">
+        <li><strong>In <code>block</code></strong>, a path that is not listed answers 403. Your script does not run, and PHP writes no temporary file.</li>
+        <li><strong>A listed path stays open to anyone.</strong> The gate acts before your application checks a login. If your site takes no uploads, use an empty list. That is the strongest setting.</li>
+        <li><strong>Start with <code>observe</code>.</strong> Forms that JavaScript sends as <code>FormData</code> use the same format, even without a file. <code>observe</code> refuses nothing and logs a proposal for most paths that would need an entry.</li>
+        <li><strong>Then compare with your access log.</strong> There is no proposal for a path with unusual characters, a path over 255 bytes or an answer of 400 or higher, and <code>block</code> refuses those too unless you list them. A path with <code>%</code> cannot be listed.</li>
+        <li><strong>Check each proposal.</strong> Many applications answer 200 to any path, also to one that a scanner made up.</li>
+      </ul>
+
+      <h2>Two guards for Apache mod_php</h2>
+      <p>Both are on by default. They do nothing on php-fpm. When one acts, the visitor's connection closes without a complete response, Howdah writes one log line, and Apache starts a new worker. With <code>destination = "syslog"</code> that line goes to Apache's error log instead, and <code>[log] exec</code> does not run for it.</p>
+      <ul class="facts">
+        <li><strong><code>nested_request</code></strong> (CVE-2026-151113): Apache can start a second PHP request inside a worker that is still busy with the first. Howdah ends the worker before the second one runs.</li>
+        <li><strong><code>aborted_include</code></strong> (CVE-2026-150630, PHP 8.0 and later): a script included with <code>virtual()</code> was cut off by a timeout, by the memory limit or by a visitor who left. Howdah ends the worker instead of returning to the outer script.</li>
+      </ul>
+
+      <h2>Broken text in requests</h2>
+      <p><code>input_encoding</code> logs a value or a path that is not valid in your site's charset, or that holds a NUL byte. It only logs. It stops nothing and fixes nothing. We do not know yet how often normal visitors cause such a line, so there is no <code>block</code> for it. If you see lines you did not expect, <a href={`${REPO}/issues`}>tell us</a>.</p>
+
+      <h2>Smaller changes</h2>
+      <ul class="facts">
+        <li>When Howdah ends a worker, it now deletes the temporary upload files of that request. The limits are in <a href={`${REPO}/blob/main/docs/config.md#uploaded-files-when-a-worker-is-ended`}>docs/config.md</a>.</li>
+        <li>Howdah warns in PHP's error log when another extension has replaced its hooks, and names the checks that no longer work.</li>
+        <li>Log lines written while a worker is ended now follow log rotation.</li>
+        <li>The <a href="/config/">config editor</a> has all the new settings.</li>
+      </ul>
+
+      <h2>Should you turn on <code>recycle_on_fatal</code>?</h2>
+      <p>This setting is not new, and it is still off by default. It ends the worker after other fatal errors, such as an uncaught error or a timeout. Consider it if you run a PHP without the fixes for CVE-2026-109619, CVE-2026-129481 or CVE-2026-129182 and cannot upgrade soon. The cost is that a visitor who hits such an error gets a dropped connection instead of your error page, and PHP's error log gets no message for that error. Howdah's own line has only the file and line. Run it with <code>recycle_observe = true</code> first and count; that keeps PHP's page and message.</p>
+
+      <h2>What we tested</h2>
+      <p>All labs use harmless requests, not working exploits.</p>
+      <ul class="facts">
+        <li><strong>Body gate:</strong> php-fpm behind nginx and PHP's built-in server on 5.4, 5.6, 7.0, 7.4, 8.3, 8.4 and 8.6; mod_php on 5.6, 7.4 and 8.3.</li>
+        <li><strong><code>nested_request</code>:</strong> mod_php 5.6, 7.4 and 8.3. The case where the running script sends an invalid header was stopped on 7.4 and 8.3; the older Apache in our 5.6 image does not start a second request there.</li>
+        <li><strong><code>aborted_include</code>:</strong> mod_php 8.3 only.</li>
+        <li><strong><code>input_encoding</code>:</strong> php-fpm and the built-in server on 5.4, 5.6, 7.4, 8.3 and 8.6.</li>
+      </ul>
+
+      <h2>What it does not cover</h2>
+      <ul class="facts">
+        <li>The body gate on LiteSpeed and php-cgi was not tested. Bodies that a script reads itself with <code>request_parse_body()</code> are not checked.</li>
+        <li>PHP that Apache's SSI filter includes is not covered by <code>aborted_include</code>.</li>
+        <li>CVE-2026-128988 and CVE-2026-150691 are not covered. The <a href="/coverage/#cves-2026-11-19">coverage page</a> lists what is and is not covered, with the caveats.</li>
+        <li>Howdah does not fix PHP and does not make it memory-safe. Native code that runs inside the PHP process can go around every hook Howdah has. Limit that from outside, for example with seccomp or AppArmor. And install the PHP updates.</li>
+      </ul>
+
+      <h2>Upgrade</h2>
+      <p>Debian and Ubuntu: <code>apt-get update &amp;&amp; apt-get upgrade</code>. RHEL family: the yum equivalent. Restart php-fpm or Apache, then look for "Body gate" in <code>phpinfo()</code>. Fresh installs start at the <a href="/install/">install picker</a>, builds are on the <a href="/downloads/">downloads page</a>, and every release is signed (see <a href="/docs/verify/">verifying a release</a>). All settings are described in <a href="/docs/configuration/#body-gate">the configuration reference</a>. The source and this site are on <a href={REPO}>GitHub</a>.</p>
+    </div>
+  </article>
+</Layout>
+
+<style>
+  .prose { max-width: 46rem; padding-bottom: 1rem; }
+  .prose h2 { margin-top: 2rem; }
+</style>

@@ -206,6 +206,65 @@ extern "C" {
     /// A no-op when the worker was not tainted; allocates nothing.
     pub fn howdah_oom_recycle_if_tainted();
 
+    /// Record an uploaded temp file (path, device, inode) so ending the worker
+    /// can remove it (see `worker_exit.c`). `path` is NUL-terminated.
+    pub fn howdah_temp_note(path: *const ::std::ffi::c_char);
+
+    /// Forget the recorded temp files and the done mark.
+    pub fn howdah_temp_clear();
+
+    /// Mark that the request reached `post_deactivate`, so PHP cleans up its
+    /// uploads itself. Keeps the files recorded; ending the worker ignores it.
+    pub fn howdah_temp_request_done();
+
+    /// For MSHUTDOWN: `howdah_temp_unlink_all` unless the request is marked
+    /// done, then clear.
+    pub fn howdah_temp_shutdown();
+
+    /// Unlink the recorded temp files that are still the same file, then forget
+    /// them all. Async-signal-safe; allocates nothing.
+    pub fn howdah_temp_unlink_all();
+
+    /// `howdah_temp_unlink_all`, then `_exit(0)`.
+    pub fn howdah_end_worker() -> !;
+
+    /// Call `cb` at the start of every request, before PHP builds the input
+    /// arrays (see `request_hook.c`). Call once at MINIT.
+    pub fn howdah_install_request_hook(cb: unsafe extern "C" fn());
+
+    /// Take the request-start callback off again. Called from MSHUTDOWN.
+    pub fn howdah_uninstall_request_hook();
+
+    /// How many times the request-start callback's hook ran in this process.
+    pub fn howdah_request_starts() -> ::std::ffi::c_ulong;
+
+    /// Pass one made-up variable to the installed input filter. Call during a
+    /// request.
+    pub fn howdah_probe_input_filter();
+
+    /// Ask `refuse` before PHP parses this request's multipart body; 1 from it
+    /// keeps the body unparsed. Call from the request-start callback. 1 if the
+    /// body is multipart and is now gated, else 0.
+    pub fn howdah_gate_arm(
+        refuse: unsafe extern "C" fn() -> ::std::ffi::c_int,
+    ) -> ::std::ffi::c_int;
+
+    /// Call `aborted` when `virtual()` returns from an include that was aborted
+    /// (see `virtual_hook.c`). Call at first RINIT. 1 installed, 0 not (below
+    /// PHP 8.0), -1 not (no internal `virtual` function). A call that started a
+    /// nested request is not taken for an aborted one.
+    pub fn howdah_install_virtual_hook(aborted: unsafe extern "C" fn()) -> ::std::ffi::c_int;
+
+    /// 1 while the SAPI is reading request body bytes for PHP.
+    pub fn howdah_in_read_post() -> ::std::ffi::c_int;
+
+    /// Clear that flag at the end of a request: a read cut short by a bailout
+    /// leaves it set.
+    pub fn howdah_in_read_post_clear();
+
+    /// Call `cb` before every body read. Uninstalled with the read_post hook.
+    pub fn howdah_set_before_read(cb: unsafe extern "C" fn());
+
     /// 1 iff the `memory_hard_limit_percent` ini directive is registered at
     /// runtime: upstream's out-of-memory fix (8.2.35/8.3.36/8.4.27/8.5.12) adds
     /// it, so its presence means the backstop should stay off (the engine
@@ -256,10 +315,10 @@ extern "C" {
     /// 1 iff the SAPI is php-fpm (`fpm-fcgi`).
     pub fn howdah_sapi_is_fpm() -> ::std::ffi::c_int;
 
-    /// Bit 0: `PG(modules_activated)`; bit 1: `PG(during_request_startup)`.
-    /// See `read_post_hook.c`: the glue uses it to tell PHP's drain of a
-    /// finished request's unread body from a new request's body read.
-    pub fn howdah_request_phase() -> ::std::ffi::c_int;
+    /// `SG(sapi_started)`: 0 while a request is starting up, 1 from then until
+    /// PHP has drained its unread body, also when startup failed. See
+    /// `read_post_hook.c`: it tells that drain from a new request's body read.
+    pub fn howdah_sapi_started() -> ::std::ffi::c_int;
 
     /// 1 iff PHP resolved this request's body as `multipart/form-data` (its
     /// `post_entry` is the multipart reader). The glue arms the byte scanner only

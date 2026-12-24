@@ -87,12 +87,19 @@
     out_of_memory: 'other', startup_fatal: 'other',
     // The §4.7 recycle facet's rule (Layer 1): governed by recycle_on_fatal.
     fatal_recycle: 'other',
+    // The 1.10 lifecycle guards (Layer 1): governed by the top-level keys of the
+    // same names.
+    nested_request: 'other', aborted_include: 'other',
+    // The body gate's rule (Layer 1): governed by [body_gate] mode.
+    multipart_not_allowed: 'multipart',
     // 1.7.1: fastcgi_smuggle is a real [rules] key (Layer 1); the others are
     // governed by their own knobs ([sinks.*] / [inspect]) and are no-ops here.
     fastcgi_smuggle: 'multipart',
     tls_scheme_case: 'sinks', soap_request: 'sinks', phar_signature: 'sinks',
     mysql_escape: 'sinks',
     status_injection: 'inspect',
+    // 1.10: governed by [inspect] encoding, log only.
+    input_encoding: 'inspect',
     // Input-to-sink correlation: governed by [sinks.input_correlation] mode.
     input_reaches_sink: 'sinks',
     // SQL injection at the final query: governed by [sinks.sql_query] mode.
@@ -100,8 +107,8 @@
   };
 
   // Rules shown in the [rules] section for completeness but not controllable
-  // there: the out-of-memory backstop is turned on and off by oom_exit.
-  var BACKSTOP_RULES = { out_of_memory: 1, startup_fatal: 1, fatal_recycle: 1 };
+  // there: a top-level key turns each of them on and off.
+  var TOP_KEY_RULES = { out_of_memory: 1, startup_fatal: 1, fatal_recycle: 1, nested_request: 1, aborted_include: 1 };
   var OOM_NOOP_NOTE = 'Accepted by the core but has no effect here: the out-of-memory backstop is turned on and off by the top-level oom_exit key, not by a per-rule mode.';
 
   var RULE_NOTES = {
@@ -112,25 +119,40 @@
   // Layer 2 overrides only from [inspect.rule_modes] and sink modes only from
   // [sinks.<sink>] mode; a [rules] entry for those names has no effect.
   var RECYCLE_NOOP_NOTE = 'Accepted by the core but has no effect here: the recycle-after-fatal facet is turned on and off by the top-level recycle_on_fatal key, not by a per-rule mode.';
+  function guardNoopNote(key) {
+    return 'Accepted by the core but has no effect here: this guard is turned on and off by the top-level ' + key + ' key, not by a per-rule mode.';
+  }
   var CGI_ARG_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Set [inspect] cgi_arg (block by default, detect to log only, off to disable) instead.';
+  var ENCODING_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. The check only logs; [inspect] encoding (detect or off) turns it on and off.';
   var NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Use the Layer 2 per-class override ([inspect.rule_modes]), the sink’s own mode ([sinks.<sink>] mode), or the Layer 4 [behavior] mode instead.';
+
+  // Catalog rules the core rejects under [rules]: the body gate is set with
+  // [body_gate] mode.
+  var NOT_UNDER_RULES = { multipart_not_allowed: 1 };
 
   // The [rules] keys are built from the core's catalog at runtime so the form
   // can never offer a rule the core rejects, or miss one it accepts.
   function rulesKeys(catalog) {
-    return (catalog || []).map(function (r) {
+    return (catalog || []).filter(function (r) { return !NOT_UNDER_RULES[r.name]; }).map(function (r) {
       var layer = RULE_LAYER[r.name] || 'other';
-      var backstop = !!BACKSTOP_RULES[r.name];
-      var noop = layer === 'inspect' || layer === 'sinks' || layer === 'behavior' || backstop;
+      var topKey = !!TOP_KEY_RULES[r.name];
+      var noop = layer === 'inspect' || layer === 'sinks' || layer === 'behavior' || topKey;
       return {
         // fastcgi_smuggle ships as an explicit [rules] default of detect (the core
         // fills it in), so the editor's default is detect, not inherit.
         key: r.name, type: 'mode-or-inherit', values: MODE_OR_INHERIT, default: r.name === 'fastcgi_smuggle' ? 'detect' : 'inherit',
         severity: r.severity, layer: layer, noop: noop,
-        note: r.name === 'fatal_recycle' ? RECYCLE_NOOP_NOTE : backstop ? OOM_NOOP_NOTE : (r.name === 'cgi_arg_injection' ? CGI_ARG_NOOP_NOTE : (noop ? NOOP_NOTE : (RULE_NOTES[r.severity] || '')))
+        note: r.name === 'fatal_recycle' ? RECYCLE_NOOP_NOTE : r.name === 'nested_request' || r.name === 'aborted_include' ? guardNoopNote(r.name) : topKey ? OOM_NOOP_NOTE : (r.name === 'cgi_arg_injection' ? CGI_ARG_NOOP_NOTE : r.name === 'input_encoding' ? ENCODING_NOOP_NOTE : (noop ? NOOP_NOTE : (RULE_NOTES[r.severity] || '')))
       };
     });
   }
+
+  var BODY_GATE = [
+    { key: 'mode', type: 'enum', values: ['off', 'observe', 'block'], default: 'off',
+      note: 'Which request paths may send a multipart body (multipart/form-data: uploads, and any form that JavaScript sends as FormData). PHP parses such a body before your application can check a login. off (default) changes nothing. observe refuses nothing and logs a "proposed: " line for each new path that sent one and was answered with a status below 400. block refuses a multipart body on every path that is not listed, with a 403, before PHP parses it. Its own mode: a global detect does not weaken block; a global off turns the gate off. Run observe first. It cannot propose every path: none with unusual characters, over 255 bytes or answered with an error. Compare with the access log before block. Needs Howdah 1.10 or later; older versions reject the file.' },
+    { key: 'multipart_paths', type: 'list', default: [],
+      note: 'Paths that may send multipart bodies, one per line, as the client asks for them (no query string). A listed path accepts multipart from anyone, before the application checks a login; an empty list under block refuses all multipart. Case and a trailing slash count. * matches within one segment, also a script name such as admin.php, and ** matches across segments, so prefer literal paths. A path with %, a backslash, #, // or a . or .. segment is always refused under block and cannot be listed. Needs Howdah 1.10 or later; older versions reject the file.' }
+  ];
 
   var INSPECT = [
     { key: 'enabled', type: 'bool', default: true, note: 'Master on/off for Layer 2 (input inspection).' },
@@ -142,6 +164,10 @@
     { key: 'json', type: 'bool', default: true, note: 'Also scan the string values of JSON request bodies (read as JSON by Content-Type, or when the body starts with { or [). The scan is most of what a JSON body costs (about 20 microseconds per KB); JSON carries more free text than forms, so expect more log lines. false leaves JSON bodies to the input-to-sink correlation alone.' },
     { key: 'status_injection', type: 'enum', values: MODES, default: 'detect',
       note: 'FPM status-page HTML injection (CVE-2026-129292). Logs a request whose authenticated user, HTTP method or script path carries HTML/URL-metacharacters that php-fpm would write into its status scoreboard. Detect by default. Detect-only in effect: php-fpm writes the scoreboard before any extension runs, so block refuses the request but cannot un-plant the entry. The matched value is not logged.' },
+    { key: 'encoding', type: 'enum', values: ['detect', 'off'], default: 'detect',
+      note: 'Log a GET or POST value, or the request path, that is not valid text in the site’s charset or that holds a NUL byte (input_encoding). It only logs: nothing is refused or repaired, and there is no block. At most one line per request; the value is never logged. If a site in ISO-8859-1 or Windows-1252 gets a line for every accented word, correct PHP’s default_charset or set charset below. off disables it. Needs Howdah 1.10 or later; older versions reject the file.' },
+    { key: 'charset', type: 'enum', values: ['auto', 'utf-8', 'gb18030', 'gbk', 'single-byte'], default: 'auto',
+      note: 'The charset that encoding checks against. auto (default) follows PHP’s default_charset. single-byte is for a site in ISO-8859-1, Windows-1252 or the like: only NUL bytes are reported. Needs Howdah 1.10 or later; older versions reject the file.' },
     { key: 'cgi_arg', type: 'enum', values: MODES, default: 'block',
       note: 'php-cgi argument injection (CVE-2012-1823, CVE-2024-4577): a query string with no literal = that parses as php-cgi options, such as ?-d+allow_url_include%3d1+-d+auto_prepend_file%3dphp://input or the soft-hyphen form ?%ADd+... Unlike the three classes above this one is enforced by default: block refuses the request before the script runs, whatever the global mode and inspect.mode. detect logs only; off disables it. The query string is never logged.' },
     { key: 'limits.max_value_bytes', type: 'int', min: 1, default: 16384, note: 'Scan at most this many bytes of one value.' },
@@ -247,10 +273,14 @@
       note: 'Write every matched [[exceptions]] entry to the event log as action "excepted" (Layers 3 and 4: one line per excepted call; Layers 1 and 2: at most one per request). Off by default so adding an exception never adds log volume by itself; turn it on while tuning or when an auditor wants to see exceptions in use.' },
     { key: 'oom_exit', type: 'bool', default: true,
       note: 'End the PHP worker if it runs out of memory (or hits a fatal during request startup) before any code runs on the half-built request state — the PHP2Shell backstop (CVE-2026-109618/109619). On by default. Web SAPIs only (php-fpm, Apache mod_php, cgi-fcgi, LiteSpeed), never the command line, and automatically off on PHP versions that carry upstream’s fix (detected at runtime). The dropped request becomes a 502 and the worker is replaced; the event is logged with rule out_of_memory or startup_fatal. Set to false to keep PHP’s default behaviour, which on an unpatched engine reopens the PHP2Shell window.' },
+    { key: 'nested_request', type: 'bool', default: true,
+      note: 'Apache mod_php only. End the worker when a PHP request starts inside another one, before the second one runs (CVE-2026-151113). On by default. The client’s connection closes without a response, one event is logged and Apache starts a new worker. One setup needs false: with php_flag xbithack on, an executable .html page that calls virtual() on a PHP file starts such a request. Needs Howdah 1.10 or later; older versions reject the file.' },
+    { key: 'aborted_include', type: 'bool', default: true,
+      note: 'Apache mod_php with PHP 8.0 or later only. End the worker when a script included with virtual() was aborted (an unhandled E_USER_ERROR, out of memory, a timeout, the client went away), instead of going back to the outer script (CVE-2026-150630). On by default. The client’s connection closes without a complete response, and one event is logged. PHP that an SSI filter includes is not covered. Needs Howdah 1.10 or later; older versions reject the file.' },
     { key: 'drain_unread_body', type: 'bool', default: true,
       note: 'Drain the unread request body at teardown, removing the leftover-body desync precondition behind CVE-2026-129289 (FPM request smuggling). On by default. A no-op on PHP 5.4 (no SG(post_read)). The fastcgi_smuggle signature (a [rules] entry, detect by default) is separate.' },
     { key: 'recycle_on_fatal', type: 'bool', default: false,
-      note: 'Recycle the PHP worker AFTER a poisoning-class bailout fatal during the script — an uncaught Error, a parse/compile error, a failed require, or max_execution_time — so a worker never serves a second request on the corrupt state CVE-2026-109619 leaves behind (§4.7). The companion to oom_exit: that backstop covers out-of-memory and request-startup fatals, this covers the script-phase fatals it does not. Off by default — an operator opt-in for unpatched, long-lived-worker deployments. Same gates as oom_exit: web SAPIs only, and off on engines that carry upstream’s fix (decided at startup). The producing request still returns its own 500; the event is logged with rule fatal_recycle.' },
+      note: 'Recycle the PHP worker AFTER a poisoning-class bailout fatal during the script — an uncaught Error, a parse/compile error, a failed require, or max_execution_time — so a worker never serves a second request on the corrupt state CVE-2026-109619 leaves behind (§4.7). The companion to oom_exit: that backstop covers out-of-memory and request-startup fatals, this covers the script-phase fatals it does not. Off by default — an operator opt-in for unpatched, long-lived-worker deployments. Web SAPIs only, on patched engines too. The cost: the visitor whose request hit the fatal gets a dropped connection (502 behind nginx) instead of PHP’s error page, and PHP’s error log gets no message for that error; Howdah’s line has only the file and line. Set recycle_observe first to see how often that would happen: it keeps PHP’s page and message. The event is logged with rule fatal_recycle.' },
     { key: 'recycle_observe', type: 'bool', default: false,
       note: 'Observe only: when recycle_on_fatal is on, log a would-recycle event instead of ending the worker, so you can size your uncaught-fatal rate before enforcing. Off by default (enforce). No effect unless recycle_on_fatal is set.' }
   ];
@@ -299,7 +329,8 @@
       { id: 'limits', title: 'Limits', keys: LIMITS,
         groups: { multipart: 'Multipart body', input: 'Input shape', headers: 'Request headers' } },
       { id: 'rules', title: 'Per-rule mode', keys: [], rulesKeys: rulesKeys,
-        groups: { multipart: 'Multipart', input: 'Input shape', headers: 'Request headers', inspect: 'Layer 2 names (no effect here)', sinks: 'Layer 3 names (no effect here)', behavior: 'Layer 4 names (no effect here)', other: 'Out-of-memory backstop (set by oom_exit above)' } },
+        groups: { multipart: 'Multipart', input: 'Input shape', headers: 'Request headers', inspect: 'Layer 2 names (no effect here)', sinks: 'Layer 3 names (no effect here)', behavior: 'Layer 4 names (no effect here)', other: 'Worker-ending rules (set by the top-level keys above)' } },
+      { id: 'body_gate', title: 'Body gate: paths that may send multipart bodies', keys: BODY_GATE },
       { id: 'inspect', title: 'Layer 2: input inspection', keys: INSPECT },
       { id: 'sinks', title: 'Layer 3: sink hardening', keys: SINKS, php7Only: ['include'] }
     ],

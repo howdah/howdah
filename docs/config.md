@@ -43,6 +43,8 @@ is not valid UTF-8) means `block`. So the key works even when a sub-table is the
 broken part, but it is not a general parse: a typo in the line itself falls back
 to `block`. It is a TOML key, not a php.ini directive.
 
+`[body_gate]` is always off while the file is invalid, with either value.
+
 ### `oom_exit`
 
 ```toml
@@ -83,28 +85,183 @@ recycle_on_fatal = false   # false (default) | true
 recycle_observe  = false   # true -> log a "would-recycle" event, do not recycle
 ```
 
-Off by default, opt-in. A companion to `oom_exit` for the other half of the
-PHP2Shell window: a poisoning-class bailout fatal (an uncaught `Error`, a parse
-or compile error, a failed `require`, `max_execution_time`) during the script
-can leave request state half-built for the **next** request to read, on an
-engine without upstream's fix (CVE-2026-109619). With `recycle_on_fatal = true`,
-Howdah ends the worker after such a fatal, so it never serves another request on
-that state; the worker is replaced and the event is logged with rule
-`fatal_recycle`. Like `oom_exit`, it runs only on web SAPIs and turns itself off
-on engines that ship the upstream fix. On every supported web SAPI the worker
-takes the immediate exit (the 500 is not flushed before teardown there anyway),
-so the producing request's response is dropped and the next-request window is
-closed either way. Set `recycle_observe = true` to log a would-recycle event
-without ending the worker, to size your fatal rate before enforcing. Both are
-TOML keys, not php.ini directives.
+Off by default. `oom_exit` ends the worker when PHP runs out of memory.
+`recycle_on_fatal` does the same after the other fatal errors that stop a script
+midway: an uncaught `Error`, a parse or compile error, a failed `require`, or
+`max_execution_time`. On a PHP with one of the bugs below, such an error can leave
+broken state in the worker for the next request to use.
 
-The backstop writes its one event line with an **async-signal-safe, allocation-free**
-path: the line is built on the stack and written with a single `write(2)` to a
-log-file descriptor captured at startup (or stderr for a syslog/stderr
-destination). So a `max_execution_time` timeout on PHP &le; 7.0 — which raises
-its fatal from the `SIGPROF` handler — and a genuine *system* out-of-memory
-(where the allocator itself fails) both log and `_exit` cleanly, without
-touching `malloc` on that path.
+**When to turn it on.** When you run a PHP without the fixes for CVE-2026-109619,
+CVE-2026-129481 or CVE-2026-129182 and cannot upgrade it soon. It matters on
+servers where one worker serves many requests, which is the normal php-fpm and
+mod_php setup.
+
+**What it costs.** The request that hit the error loses its response. The visitor
+gets a 502 behind nginx, or a closed connection on mod_php, instead of your error
+page. **PHP's own error log loses the message too:** the worker ends before PHP
+writes it. All that is left of an uncaught error, a failed `require` or a timeout is
+Howdah's line with the file and line number, without the error text. Each such error
+also costs a new worker.
+
+Set `recycle_observe = true` together with `recycle_on_fatal = true` first. Howdah
+then only logs what it would have done, so you can count, and PHP still writes its
+own message and sends its error page.
+
+It runs on web servers only, never on the command line. Unlike `oom_exit` it does
+**not** turn itself off on a PHP that has the out-of-memory fix, because 8.3.36,
+8.4.27 and 8.5.12 have that fix and still have CVE-2026-129481. Turn it off
+yourself once your PHP has all three fixes. A global `mode = "off"` disables it.
+
+Each event is one `fatal_recycle` line. It never has a client address, method or
+path. Its `reason` ends with the file and line of the error; if the error came after
+the script had ended, while PHP was cleaning up, those are missing as well.
+
+Tested with `lab/integration/recycle.sh`. For CVE-2026-129182 the lab does not run
+the PHP bug itself. A test extension raises a fatal error at the same point, while
+PHP restores its settings after a request; the worker was replaced on php-fpm
+8.4.27 and mod_php 8.3.30. LiteSpeed was not tested.
+
+The event line of `oom_exit` and `recycle_on_fatal` is written without allocating
+memory and with a single `write(2)`, using only calls that are safe in a signal
+handler. So a `max_execution_time` timeout on PHP &le; 7.0, which raises its fatal
+from the `SIGPROF` handler, and a genuine *system* out-of-memory (where the allocator
+itself fails) both log and `_exit` cleanly.
+
+### `nested_request`
+
+```toml
+nested_request = true   # true (default) | false
+```
+
+New in 1.10. Needs Howdah 1.10 or later; older versions reject the file (see
+[`on_invalid_config`](#on_invalid_config)). Apache mod_php only; it does nothing on
+php-fpm, php-cgi or the
+command line. Under mod_php, Apache can start a second PHP request inside a worker
+that is still busy with the first one. PHP is not built for that, and on a PHP
+without the fix for CVE-2026-151113 the first request then goes on with memory that
+has been freed. Howdah ends the worker before the second request runs.
+
+**What you see.** The client's connection closes without a response. Howdah writes
+one `nested_request` line with action `block`; it names the first request. With
+`[log] destination = "syslog"` that line goes to Apache's error log, not to syslog
+([details](#lines-written-while-a-worker-is-ended)). Apache starts a new worker.
+This also happens with the global mode `detect`, because a
+worker cannot be ended "in the log only". A global `mode = "off"` disables it.
+
+**What it can break: `xbithack`.** With `php_flag xbithack on`, Apache runs
+executable `.html` files through PHP. If such a page calls `virtual()` on a PHP
+file, Apache really does start a second PHP request, and Howdah ends the worker.
+The page seems to work without Howdah on PHP 7.4 and 8.3; on 5.6 it crashes PHP. If
+you have such pages, replace `virtual()` with `include`, or set
+`nested_request = false` and accept the risk.
+
+`phpinfo()` shows the state in the row `Nested request guard (nested_request)`:
+`armed`, or `off` with the reason.
+
+Tested on mod_php 5.6, 7.4 and 8.3 with harmless requests
+(`lab/integration/nested_request.sh`). A second request that starts while the first
+one is reading its body was stopped on all three. One that starts because the
+running script sent an invalid header was stopped on 7.4 and 8.3; the older Apache
+in the 5.6 image does not start a second request there.
+
+### `aborted_include`
+
+```toml
+aborted_include = true   # true (default) | false
+```
+
+New in 1.10. Needs Howdah 1.10 or later; older versions reject the file.
+Apache mod_php with PHP 8.0 or later only. A script can include another
+Apache page with `virtual()`. If a PHP script included that way is aborted, a PHP
+without the fix for CVE-2026-150630 returns to the outer script although its memory
+is already gone. Howdah ends the worker instead.
+
+"Aborted" means: an unhandled `E_USER_ERROR`, a timeout, running out of memory, or a
+visitor who disconnects while the included script is sending output. A script that
+ends normally, calls `exit`, or ends with an exception does not count.
+
+**What you see.** The connection closes and the page stays incomplete. Howdah writes
+one `aborted_include` line with action `block`, to the same place as a
+`nested_request` line. A global `mode = "off"` disables the guard; `detect` does not.
+
+**What it can break.** A page that includes a script with `virtual()`, where that
+script ends in an unhandled `E_USER_ERROR`, a timeout or PHP's memory limit. Without
+the guard the outer script carries on and the page renders to its end, so nobody may
+have noticed the error. With it, the page is cut off and the worker ends, on every
+view that hits the error. The guard is on by default because PHP carries on there
+with a broken internal stack. Fix the error in the included script, or set
+`aborted_include = false` and accept the risk.
+
+**Not covered.** PHP that Apache's SSI filter includes (`<!--#include -->`). And if
+you set `nested_request = false`, a `virtual()` call that started a second PHP
+request is skipped by this guard as well.
+
+`phpinfo()` row: `Aborted include guard (aborted_include)`.
+
+Tested on mod_php 8.3.30 (`lab/integration/aborted_include.sh`). On 7.4 the guard
+stays off, as intended. On 8.4 and 8.6 we only built Howdah and loaded it on the
+command line, where this guard is never active. A PHP with upstream's fix for
+`virtual()` should not need the guard; that comes from reading PHP's source, not from
+a lab.
+
+> **If you ban addresses from the log.** `nested_request` and `aborted_include`
+> write `block` lines with the visitor's address, and an ordinary visitor can cause
+> them: by opening an `xbithack` page, or by closing the browser during an include.
+> The sample fail2ban and CrowdSec setups from 1.10 skip `aborted_include` and count
+> `nested_request`: a visitor who opens three such `xbithack` pages within ten minutes
+> is banned. If you have `xbithack` pages, fix them or turn that guard off
+> before you ban. If you copied the samples earlier, or wrote your own rules, skip
+> `aborted_include` there too.
+
+### Uploaded files when a worker is ended
+
+PHP stores an upload in a temporary file and deletes it when the request ends. A
+worker that is ended early never gets that far. Since 1.10 Howdah deletes the
+temporary files of the request itself, whenever `oom_exit`, `recycle_on_fatal`,
+`nested_request` or `aborted_include` ends a worker, and when php-fpm stops a worker
+after a request failed to start. There is nothing to configure.
+
+A file your script has moved or kept is left alone. One exception: if a script
+"moves" an upload onto its own temporary path and the worker is ended in that same
+request, the file may be deleted.
+
+Limits: at most 64 files per request, paths up to 255 bytes, and not the file PHP
+was still writing when the error struck. Buffers PHP makes for other large request
+bodies are not included. If you run a job that clears old `php*` files from the
+upload directory, keep it.
+
+Tested on php-fpm and mod_php 5.6, 7.4 and 8.3 (`lab/integration/temp_files.sh`).
+
+### When another extension replaces Howdah's hooks
+
+Some extensions take over the same places in PHP that Howdah uses. If one that loads
+after Howdah does so without passing calls on, some of Howdah's checks no longer
+run. Howdah notices this and writes one warning per worker to PHP's error log (on
+plain CGI, one per request). It names the checks that are off and starts:
+
+```
+howdah: another extension replaced Howdah's request-start hook, so these guards are off:
+```
+
+A similar warning covers the checks on request values. To fix it, load `howdah.so`
+after the other extension and restart php-fpm or Apache. `phpinfo()` shows the body
+gate and the two mod_php guards as off in that case; it has no row for the request
+value checks, so look in the error log too.
+
+An extension that replaces a hook later, each time a request starts, is not noticed.
+Tested on PHP 8.3.
+
+### What these guards cannot do
+
+Howdah is not a fix for PHP. It stops certain bugs from being reached, or ends the
+worker before damaged memory is used again. It does not make PHP memory-safe, and
+other memory bugs in PHP are not affected by it.
+
+Howdah runs inside the PHP process. If an attacker gets native code to run in that
+process, that code can go around every hook Howdah has. Limits against that have to
+come from outside PHP: seccomp or AppArmor/SELinux rules for the PHP service, a user
+with few rights, and a file system that user cannot write to. And install the PHP
+updates.
 
 ## Build a config in the browser
 
@@ -202,13 +359,17 @@ Rule names: `max_parts`, `max_files`, `max_part_headers`, `max_part_header_bytes
 `malformed_multipart`, `upload_progress_abuse`, `self_test`, `max_input_vars`,
 `max_input_nesting_depth`, `max_input_key_bytes`, `max_request_headers`,
 `max_request_header_bytes`, `post_too_large`, `nesting_budget`,
-`parse_memory_estimate`. (A few byte-limit **rule**
+`parse_memory_estimate`, `fastcgi_smuggle`. (A few byte-limit **rule**
 names end `_len` where the matching `[limits]` **directive** ends `_bytes`.)
 The core also accepts the Layer 2 and 3 names (`sql_injection`,
 `path_traversal`, `command_injection`, `command_exec`, `include`, `eval`,
 `unserialize`) under `[rules]`, but the extension does not read them there:
 set Layer 2 classes in `[inspect.rule_modes]` and sinks in `[sinks.<sink>]
-mode`.
+mode`. Nor does it read `input_encoding` there: use
+`[inspect] encoding`. The same goes for `out_of_memory`, `startup_fatal`, `fatal_recycle`,
+`nested_request` and `aborted_include`: they are switched by the top-level keys above.
+`multipart_not_allowed` under `[rules]` is a config error; use
+[`[body_gate]`](#body_gate--which-paths-may-receive-uploads-off-by-default).
 
 Rules carry a **severity**:
 
@@ -216,11 +377,139 @@ Rules carry a **severity**:
   `max_input_nesting_depth`, and the byte/memory limits)
   block even when the global `mode` is `detect` — a detect-mode deployment still
   refuses the unambiguous resource-exhaustion shapes. Set the rule to `off` to
-  fully disable it.
+  fully disable it. This includes `parse_memory_estimate`: a body that is too large
+  for the memory limit is refused in `detect` too.
 - **Standard** rules (`malformed_multipart`, `upload_progress_abuse`,
   `max_input_key_bytes`, `max_request_headers`, `max_request_header_bytes`,
   `self_test`) log in `detect` and block only in `block` mode — these are the
   shapes an unusual-but-legitimate client can hit.
+
+## `[body_gate]` — which paths may receive uploads (off by default)
+
+New in 1.10. When a request has a `multipart/form-data` body, PHP reads and parses it
+before your application runs. So anyone can make PHP parse such a body on any URL,
+without logging in, and several serious PHP bugs were in that parser. The body gate
+lets you say which paths accept multipart bodies. On all others the request is
+refused before PHP parses the body.
+
+Needs Howdah 1.10 or later; older versions reject the file, table and all.
+
+```toml
+[body_gate]
+mode = "off"            # off (default) | observe | block
+multipart_paths = []    # the paths that may receive multipart bodies
+```
+
+- `off`: nothing is checked.
+- `observe`: nothing is refused. Howdah logs a proposal for most unlisted paths that
+  receive a multipart body. Some paths get none; see step 4 below.
+- `block`: a multipart body on a path that is not listed gets a 403 with the
+  "Howdah blocked" page. The script does not run, no temporary file is written and
+  no upload-progress entry is made. The log gets a `multipart_not_allowed` line.
+
+**What a listed path means.** It accepts multipart bodies from anyone. The gate runs
+before your application can check a login. So every listed path is as open as it was
+without the gate, and the gate is strongest when nothing is listed: a site without
+uploads can use `mode = "block"` with an empty list. That refuses every multipart
+body.
+
+**Not only uploads are multipart.** A form that JavaScript sends as `FormData` is
+multipart too, even when it has no file. Many contact forms, shopping carts and admin
+screens work this way. That is why you run `observe` first.
+
+### From observe to block
+
+1. Set `mode = "observe"` and let the site run through its normal work, including
+   rare jobs such as a monthly import.
+2. Collect the proposals:
+
+   ```sh
+   howdah-check rules --rule multipart_not_allowed /var/log/howdah/events.log*
+   ```
+
+   Each one looks like this:
+
+   ```
+   proposed: [body_gate] multipart_paths = ['/orders/*/files']
+   ```
+
+3. Check every proposal before you copy it. Howdah proposes a path when the answer
+   had a status below 400. Many applications send everything through one `index.php`
+   and answer 200 to any path, also to one that a scanner made up. List a path only
+   if you know the form behind it.
+4. Look for paths that got no proposal. **No new proposals does not prove that the list
+   is complete.** Howdah proposes nothing when
+
+   - the path has a character other than `A-Z a-z 0-9 _ . ~ / -`, or is longer than
+     255 bytes;
+   - the answer had a status of 400 or higher, for example an upload form that failed
+     while you watched, or Howdah refused the request for another reason;
+   - the worker has already proposed 256 different paths (it says so in one line);
+   - the web server does not pass `REQUEST_URI` to PHP.
+
+   `block` refuses all of these unless you list them. So compare your list with the
+   POST requests in the web server's access log, or with the routes of your
+   application. Look for upload URLs with unusual characters. A path with a `%` cannot
+   be listed at all: change that URL, or do not use `block`.
+5. Put the paths in `multipart_paths`, set `mode = "block"` and restart php-fpm or
+   Apache.
+
+A path is proposed once per worker, so the same proposal can appear several times. A
+part of the path that is only digits becomes `*`, except the first part.
+
+### How paths are compared
+
+```toml
+[body_gate]
+mode = "block"
+multipart_paths = [
+  "/account/avatar",      # exactly this path
+  "/orders/*/files",      # * is one part of the path: /orders/17/files
+  "/admin/media/**",      # ** is anything below /admin/media/
+]
+```
+
+- Howdah compares the path the browser asked for, without the query string. It is not
+  the script's file name. If the server does not pass that path on, Howdah uses the
+  script's path instead.
+- Upper and lower case count, and so does a slash at the end.
+- `*` also matches a script name, and anything after the script name is part of the
+  path. `/shop/*/upload` therefore matches `/shop/admin.php/upload`. Write the full
+  path where you can.
+- Under `block`, a multipart body is always refused on a path that contains `%`, a
+  backslash, `//`, a `.` or `..` part, `#` or a control character, or that is not
+  valid UTF-8, whatever the list says. Such a path can mean something else to the web server than to Howdah. You
+  cannot list one either: it is a config error. If your upload URLs contain encoded
+  characters, the gate cannot allow them.
+
+### Good to know
+
+- **The gate has its own mode.** A global `mode = "detect"` does not weaken
+  `mode = "block"` here. A global `mode = "off"` turns the gate off.
+- **A broken config file turns the gate off**, whatever `on_invalid_config` says,
+  because Howdah then has no list. Check the file before you deploy it.
+- `multipart_not_allowed` is not accepted in `[rules]` or `[[exceptions]]`. Use
+  `mode` and `multipart_paths`.
+- **Finding a refused path.** The `uri` in the log line is the path the client asked
+  for, so you can see what to list. It is cut after 512 bytes.
+- **`howdah-check web`** sends its two test requests as multipart. Under `block`, give
+  it the URL of a listed path. On another path the gate answers first, and the tool
+  reports the marker as not flagged.
+- **Bans.** A refusal is a `block` line with the visitor's address, and a path you
+  forgot to list causes them for normal visitors. The sample fail2ban and CrowdSec
+  setups from 1.10 skip `multipart_not_allowed`. Do the same in your own rules.
+- Behind nginx, a large refused body makes nginx close its connection to php-fpm. The
+  client still gets the 403.
+- **Not checked:** a body the script reads itself with `request_parse_body()` (PHP 8.4
+  and later), and any body when `enable_post_data_reading` is off. Bodies that are
+  not multipart are not affected by the gate at all.
+
+`phpinfo()` row: `Body gate ([body_gate])`, with `off`, `observe`, or
+`block, N path(s)`.
+
+Tested on php-fpm behind nginx and on the CLI server with PHP 5.4, 5.6, 7.0, 7.4,
+8.3, 8.4 and 8.6, and on mod_php 5.6, 7.4 and 8.3 (`lab/integration/body_gate.sh`).
+LiteSpeed and php-cgi were not tested.
 
 ## `[inspect]` — Layer 2 input inspection (log-only by default)
 
@@ -269,6 +558,8 @@ traversal = true
 cmdi = true
 json = true             # also scan the string values of JSON request bodies
 cgi_arg = "block"       # php-cgi argument injection (CVE-2012-1823, CVE-2024-4577): block (default), detect = log only, off
+encoding = "detect"     # text that is not valid in the site's charset: detect = log only (default), off. See below.
+charset = "auto"        # charset for that check: auto (default_charset), utf-8, gb18030, gbk, single-byte
 
 [inspect.limits]
 max_value_bytes = 16384   # scan at most this many bytes of one value
@@ -314,6 +605,64 @@ path (`uri`). The path to `block` is:
    or `uri_prefix` ([exceptions.md](exceptions.md)).
 4. When a class has been quiet for long enough, arm it under
    `[inspect.rule_modes]`.
+
+### `input_encoding` — text that is not valid in the site's charset (log only)
+
+New in 1.10, on by default. The two settings below need Howdah 1.10 or later; older
+versions reject the file. **It only writes log lines.** It refuses nothing,
+changes nothing in the request and does not fix a PHP bug. There is no `"block"` for
+it yet, because we have no figures from real sites on how often normal visitors
+cause a line.
+
+Several attacks on PHP and on databases use text that is broken in the site's
+charset: half a multibyte character, or a NUL byte in the middle of a word. On a site
+that uses UTF-8 and says so, normal browsers do not send that. Howdah logs a GET or
+POST value (form fields of a multipart body included) or a request path when it is
+not valid in the site's charset, or holds a NUL byte. The line names the variable,
+never its value:
+
+- `GET variable 'q' is not valid utf-8`
+- `POST variable 'p' holds a NUL byte`
+- `request path is not valid gb18030`
+
+A path is reported only when it is invalid in both the site's charset and UTF-8.
+Cookies, headers, JSON bodies and file contents are not checked.
+At most one `input_encoding` line is written per request, next to whatever other line
+Layer 1 or 2 writes. The values share the `[inspect.limits]` budgets.
+
+```toml
+[inspect]
+encoding = "detect"   # detect (default, log only) | off
+charset  = "auto"     # auto (default) | utf-8 | gb18030 | gbk | single-byte
+```
+
+`charset = "auto"` uses PHP's `default_charset`; when that is empty, UTF-8. For a
+charset that is not UTF-8, gb18030 or GBK, only NUL bytes are reported. The
+`phpinfo()` row `Input encoding check (input_encoding)` shows what is in use.
+
+**If you see many lines from normal visitors**, one of these is usually the reason:
+
+- The site is in ISO-8859-1 or Windows-1252, but `default_charset` still has PHP's
+  default, `UTF-8`. Every accented word is then reported. Correct `default_charset`,
+  or set `charset = "single-byte"`.
+- The site is in gb18030 or GBK, and its JavaScript sends values with `fetch` or
+  `encodeURIComponent`. Those are always UTF-8, and may be reported.
+- Another system, such as a payment provider, posts to you in its own charset. Write
+  an exception for that variable, path prefix or address.
+
+An exception on `uri_prefix` never matches a path that contains `%`, so it cannot
+silence a finding about the path itself. Use `client_cidr` for that, or
+`encoding = "off"`.
+
+Anyone can cause one such line per request. If you use `[log] exec`, your program runs
+for these events too, and they use up its rate limit like all others.
+
+`encoding = "off"` turns the check off. So do `[inspect] enabled = false`,
+`[inspect] mode = "off"` and a global `mode = "off"`. `input_encoding` is not accepted
+in `[inspect.rule_modes]`.
+
+Tested on php-fpm and the CLI server with PHP 5.4, 5.6, 7.4, 8.3 and 8.6
+(`lab/integration/input_encoding.sh`), and by hand on mod_php 8.3.
 
 ### `cgi_arg_injection` — php-cgi argument injection (blocks by default)
 
@@ -1805,10 +2154,17 @@ compatibility rules are in [log-schema.md](log-schema.md);
   a descriptor opened with `O_APPEND`, so lines from concurrent workers do not
   interleave on a local filesystem. (NFS does not make `O_APPEND` atomic.)
 - **Opened per event.** Howdah opens the file for each line and closes it
-  again; it holds no descriptor. Rotation therefore needs no signal or
+  again. Rotation therefore needs no signal or
   reload, and Howdah does not handle `SIGHUP`. Rename-based rotation
   (logrotate's default, with `create`) works: the next event creates a new
   file. `copytruncate` also works.
+- **One spare descriptor.** When `oom_exit`, `recycle_on_fatal`,
+  `nested_request` or `aborted_include` is active, each worker also keeps the log
+  file open, if it existed at startup. That descriptor is only for the line written
+  just before a worker is ended, and only when the file cannot be opened at that
+  moment. So if the worker may not create a new file after a
+  rotation, those lines still go to the renamed file. Use `create` in logrotate,
+  as below, to avoid that.
 
   ```
   # /etc/logrotate.d/howdah
@@ -1843,8 +2199,29 @@ compatibility rules are in [log-schema.md](log-schema.md);
   write loses events. The `syslog` destination avoids file permissions
   altogether.
 
+### Lines written while a worker is ended
+
+`oom_exit`, `recycle_on_fatal`, `nested_request` and `aborted_include` write their
+line at a moment when Howdah may not allocate memory. That line takes a shorter way
+than all others (so does the `recycle_observe` line, although no worker ends there):
+
+- With `destination = "file"` it goes to the log file, and to stderr if that fails.
+- **With `"syslog"` it does not go to syslog.** It goes to stderr, as with
+  `"stderr"`.
+- On stderr it is the bare JSON line, without the `howdah-event ` prefix.
+- **`[log] exec` does not run for it.**
+
+Under mod_php, stderr is the error log of the main server, not that of a virtual host.
+Under php-fpm the line is lost unless the pool sets `catch_workers_output = yes`.
+
+So with `"syslog"`, a tool that reads only syslog never sees these events. For
+fail2ban and CrowdSec that means `nested_request`: log to a file if you want it
+counted, or let the tool read the web server's error log as well.
+
 ### Syslog destination
 
+- The lines written while a worker is ended do not come here
+  ([above](#lines-written-while-a-worker-is-ended)).
 - Howdah sends each line to `/dev/log`, the socket journald and rsyslog read,
   framed the way glibc's `syslog()` frames it:
   `<PRI>Oct 24 18:02:54 howdah[1429]: {"action":"block",...}`. The message
@@ -1877,8 +2254,9 @@ compatibility rules are in [log-schema.md](log-schema.md);
 
 ### `exec`: a program per event
 
-Off unless `exec` is set. For every event line, after the line is written,
-Howdah starts the program and does not wait for it:
+Off unless `exec` is set. For every event line, except those
+[written while a worker is ended](#lines-written-while-a-worker-is-ended), Howdah
+starts the program after the line is written and does not wait for it:
 
 - **stdin:** the JSON line and a newline, then end of file.
 - **argv:** the program path only. No arguments.
@@ -2003,7 +2381,9 @@ Rules:
   refused. The first matching entry wins.
 - **`uri_prefix` is never satisfied by a path with a `.`/`..` segment, `//`,
   `\` or `%`** (fail toward protection: nginx passes `$request_uri`
-  unnormalized, and `/wp-admin/../index.php` executes `/index.php`).
+  unnormalized, and `/wp-admin/../index.php` executes `/index.php`). An
+  `input_encoding` finding about the path itself usually has a `%` in it, so it needs
+  `client_cidr` instead.
 - **`param`/`param_prefix` may not name or prefix `REQUEST_URI`/`PATH_INFO`**,
   the Layer 2 path pseudo-parameters.
 - **`rule`** is a rule id as spelled in the log (`sql_injection`,
@@ -2015,6 +2395,7 @@ Rules:
   `max_filename_len`, `parse_memory_budget`, `max_input_vars`,
   `max_input_nesting_depth`. `rule = "limits"` covers only the Standard
   Layer 1 rules. An entry naming a Critical rule makes the file invalid.
+  `multipart_not_allowed` takes none either; list the path in `[body_gate]`.
 - **Facets per layer.** Layer 1 Standard rules: `uri_prefix`, `client_cidr`
   only. Layer 2: `param`, `param_prefix`, `uri_prefix`, `client_cidr`; `script`
   is refused because Layer 2 values are inspected while PHP registers request
@@ -2084,7 +2465,9 @@ exception by script.
 
 Howdah refuses a request by sending the 403/413 (status, headers and the
 "Howdah blocked" body with the request id) and keeping the script from
-running. It never terminates the PHP worker. A refusal decided while PHP is
+running. The PHP worker lives on. Only `oom_exit`, `recycle_on_fatal`,
+`nested_request` and `aborted_include` end a worker, and then the client gets no
+response from Howdah. A refusal decided while PHP is
 still starting the request is delivered at the end of Howdah's RINIT, the
 first point where a response is legal. Releases up to 1.4.0 unwound out of
 request startup instead, which made php-fpm exit the worker with code 70 and
@@ -2097,6 +2480,8 @@ CLI server all build `$_GET`, `$_POST` and `$_COOKIE` during request startup,
 before any extension's RINIT, so these refusals happen before the
 application's first line:
 
+- the body gate (`[body_gate] mode = "block"`): the only one that acts before PHP
+  parses the body;
 - the multipart limits: the body is parsed at startup, over-limit parts are
   never allocated, and the refusal follows at RINIT;
 - the input-shape limits (`max_input_vars`, `max_input_nesting_depth`,

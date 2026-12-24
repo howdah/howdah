@@ -199,6 +199,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <pre tabindex="0"><code>{running}</code></pre>
       <p><code>php --ri howdah</code> only proves the CLI loads it. PHP-FPM and Apache <code>mod_php</code> have their own configuration, so the web check is the one that counts. <code>howdah-check web</code> sends two requests. The first carries a self-test marker: Howdah writes a <code>self_test</code> line to the log and adds an <code>X-Howdah-Selftest</code> header. The second sends 2001 empty form fields, one over the default <code>max_parts</code> limit, which Howdah refuses with a 403 even in <code>detect</code> mode. Neither request carries an attack payload.</p>
       <p><code>howdah-check</code> is a POSIX shell script. It is read-only except for <code>quarantine --apply</code>, which moves the files you name out of the document root (restorably; it never deletes). It ships in every release tarball and as a <a href={`${RELEASES}/latest/download/howdah-check`}>standalone release asset</a>.</p>
+      <p>With <code>[body_gate] mode = "block"</code> (new in 1.10), use the URL of a path in <code>multipart_paths</code>: elsewhere the gate refuses both requests first and no <code>self_test</code> line is written.</p>
       <p>Run <code>howdah-check web</code> once a day from cron and keep the output. Together with the <code>self_test</code> lines in the log, that shows the control was running continuously, not only on the day of the assessment.</p>
 
       <h3>2. Proof it is up to date</h3>
@@ -234,7 +235,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <p>Howdah does not know who the application user is, so there is no user identification field (10.2.2's first element). Correlate with your web server and application logs by time, client IP and path.</p>
       <p>Sample lines from a lab run (PHP 7.4, php-fpm; keys are written in sorted order):</p>
       <pre tabindex="0"><code>{samples}</code></pre>
-      <p>Layers 1 and 2 write at most one line per request: the most severe hit. Each Layer 3 sink event is its own line.</p>
+      <p>Layers 1 and 2 write at most one line per request: the most severe hit. An <code>input_encoding</code> line (new in 1.10) can come on top of it. Each Layer 3 sink event is its own line.</p>
 
       <h3>4. Retention, rotation and shipping off the host</h3>
       <p>PCI DSS 10.5.1: &ldquo;Retain audit log history for at least 12 months, with at least the most recent three months immediately available for analysis.&rdquo; 10.3.3 asks for logs to be &ldquo;promptly backed up to a secure, central, internal log server(s) or other media that is difficult to modify.&rdquo; A sample setup that does both:</p>

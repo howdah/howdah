@@ -55,15 +55,17 @@ pub(crate) unsafe fn request_activated() {
 /// new core request or be remembered (they would outlive their request and be
 /// attributed to the next one). A new request's first read can also arrive
 /// before RINIT (PHP reads a POST body during `sapi_activate`), so the latch
-/// alone cannot tell the two apart: PHP's own phase flags do. The drain sees
-/// "modules activated, not starting up"; an early read of a new request sees
-/// "starting up" (and modules not yet activated). Requiring both for a drain
-/// means a wrong guess can only ever scan too much, never too little.
+/// alone cannot tell the two apart: `SG(sapi_started)` does. PHP sets it at the
+/// end of request startup, failed or not, and clears it only after the drain.
+/// Without the latch, every read of a running script would look like a drain.
+/// PHP's built-in CLI server returns after a failed startup without running
+/// request shutdown, so `sapi_started` stays 1 there and one early POST read of
+/// the next request may be taken for a drain; development server only.
 unsafe fn late_drain() -> bool {
     if !DEACTIVATED {
         return false;
     }
-    if sys::howdah_request_phase() == 1 {
+    if sys::howdah_sapi_started() != 0 {
         return true;
     }
     DEACTIVATED = false;

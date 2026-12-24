@@ -299,7 +299,7 @@ run_cli() {
   done
   # detect_standard: max_files -> detect, flood files -> 200 + action=log, no block
   : > "$LOG"
-  printf 'mode="block"\n[limits]\nmax_parts=100000\nmax_files=200\n[rules]\nmax_files="detect"\n' > "$WORK/ds.toml"
+  printf 'mode="block"\n[limits]\nmax_parts=100000\nmax_files=200\nmax_nesting_levels=100000\n[rules]\nmax_files="detect"\n' > "$WORK/ds.toml"
   cli_start 8102 -d extension="$WORK/howdah.so" -d howdah.config="$WORK/ds.toml" -d howdah.log="$LOG" || { record $S detect_standard FAIL "down"; return; }
   r=$(cli_post 8102 FloodB0 "$WORK/flood_files.bin"); c=${r%%|*}
   if [ "$c" = 200 ] && grep -q '"action":"log"' "$LOG" && grep -q '"rule":"max_files"' "$LOG" && ! grep -q '"action":"block"' "$LOG"; then
@@ -365,7 +365,7 @@ run_fpm() {
     if echo "$c" | grep -qE '^(403|413)$' && grep -q '"action":"block"' "$LOG"; then record $S "up_progress_$(echo $up|tr A-Z a-z)" PASS "http=$c"; else record $S "up_progress_$(echo $up|tr A-Z a-z)" FAIL "http=$c"; fi
     fpm_stop
   done
-  : > "$LOG"; printf 'mode="block"\n[limits]\nmax_parts=100000\nmax_files=200\n[rules]\nmax_files="detect"\n' > "$WORK/ds.toml"
+  : > "$LOG"; printf 'mode="block"\n[limits]\nmax_parts=100000\nmax_files=200\nmax_nesting_levels=100000\n[rules]\nmax_files="detect"\n' > "$WORK/ds.toml"
   fpm_start -d extension="$WORK/howdah.so" -d howdah.config="$WORK/ds.toml" -d howdah.log="$LOG" || { record $S detect_standard FAIL down; return; }
   r=$(fpm_post FloodB0 "$WORK/flood_files.bin" 203.0.113.9); c=${r%%|*}
   if [ "$c" = 200 ] && grep -q '"action":"log"' "$LOG" && ! grep -q '"action":"block"' "$LOG"; then record $S detect_standard PASS "http=200 log"; else record $S detect_standard FAIL "http=$c"; fi

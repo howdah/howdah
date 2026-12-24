@@ -638,6 +638,39 @@ int32_t howdah_inspect_value(struct howdah_ctx *ctx,
                              size_t val_len);
 
 /**
+ * Tell the core PHP's `default_charset` (empty when unset), which
+ * `[inspect] charset = "auto"` follows. It can differ per request, so the glue
+ * calls this at each request's start. NULL ctx or panic is a no-op.
+ *
+ * # Safety
+ * `ctx` NULL or live; `name` NULL or valid for `len` bytes.
+ */
+void howdah_set_default_charset(struct howdah_ctx *ctx, const char *name, size_t len);
+
+/**
+ * `input_encoding` for the path of `uri` (the client's request URI): it is
+ * percent-decoded, and the query string is left out. A path is invalid only when it
+ * is in UTF-8 too, which browsers use whatever the site's charset is. The event's
+ * `uri` is this path, still encoded. Log only; the line comes
+ * from `howdah_take_encoding_log_line`. NULL ctx or `uri`, or a panic, is a
+ * no-op.
+ *
+ * # Safety
+ * `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+ */
+void howdah_inspect_path_encoding(struct howdah_ctx *ctx, const char *uri, size_t len);
+
+/**
+ * Take this request's `input_encoding` line, or NULL if none. At most one per
+ * request, separate from `howdah_take_log_line`. Caller owns the string; free
+ * with `howdah_free_str`.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+char *howdah_take_encoding_log_line(struct howdah_ctx *ctx);
+
+/**
  * Record one request header by LENGTHS ONLY (names and values never cross the
  * ABI) and run the header count/size checks. Returns the most severe action so
  * far this request (0 Allow, 1 Log, 2 Block). Panic or NULL ctx returns 0.
@@ -1022,6 +1055,77 @@ int32_t howdah_recycle_armed(struct howdah_ctx *ctx);
  * `ctx` NULL or live.
  */
 int32_t howdah_recycle_observe(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff the global mode is `off`, so the glue can say in phpinfo() why a guard is
+ * not armed. 0 for NULL and on panic.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_mode_off(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff the config ARMS the nested-request guard: `nested_request` is on AND
+ * the global mode is not `off` (`detect` keeps it armed). 0 for NULL and on
+ * panic. The glue applies the SAPI gate on top.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_nested_request_armed(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff the config ARMS the aborted-include guard: `aborted_include` is on AND
+ * the global mode is not `off` (`detect` keeps it armed). 0 for NULL and on
+ * panic. The glue applies the SAPI gate on top.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_aborted_include_armed(struct howdah_ctx *ctx);
+
+/**
+ * The body gate's effective mode: 0 off (also under a global `off`), 1
+ * observe, 2 block. 0 for NULL and on panic.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_body_gate_mode(struct howdah_ctx *ctx);
+
+/**
+ * Number of `[body_gate] multipart_paths` entries (0 for NULL / panic). For
+ * `php --ri howdah`.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_body_gate_path_count(struct howdah_ctx *ctx);
+
+/**
+ * Judge a multipart body sent to `uri` (the client's request URI, query string
+ * and all): 0 the path is listed or the gate is off, 1 not listed (observe), 2
+ * refused (block). A refusal is recorded like any Layer 1 block, so
+ * `howdah_take_log_line` returns its line. A NULL or empty `uri` is not listed.
+ * NULL ctx or panic is 0 (fail open).
+ *
+ * # Safety
+ * `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+ */
+int32_t howdah_body_gate_check(struct howdah_ctx *ctx, const char *uri, size_t len);
+
+/**
+ * Observe mode: the `proposed:` log line for `uri`, or NULL when the gate is
+ * not observing, the path is listed or may not be shown, its entry was already
+ * proposed by this worker. Once the table of proposed entries is full, the next
+ * new entry gets one line saying so, and then nothing. Caller
+ * owns the string; free with `howdah_free_str`.
+ *
+ * # Safety
+ * `ctx` NULL or live; `uri` NULL or valid for `len` bytes.
+ */
+char *howdah_body_gate_propose(struct howdah_ctx *ctx, const char *uri, size_t len);
 
 /**
  * 1 iff some exception has a `script_sha256` facet that could apply to

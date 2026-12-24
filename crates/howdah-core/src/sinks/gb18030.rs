@@ -8,12 +8,12 @@
 //!
 //! Pure, linear-time, no allocation.
 
-fn is_lead(b: u8) -> bool {
+pub(crate) fn is_lead(b: u8) -> bool {
     (0x81..=0xFE).contains(&b)
 }
 
 /// Length of the multibyte character `s` starts with, 0 if there is none.
-fn char_len(s: &[u8]) -> usize {
+pub(crate) fn char_len(s: &[u8]) -> usize {
     match s {
         [a, 0x40..=0x7E | 0x80..=0xFE, ..] if is_lead(*a) => 2,
         [a, b'0'..=b'9', c, b'0'..=b'9', ..] if is_lead(*a) && is_lead(*c) => 4,

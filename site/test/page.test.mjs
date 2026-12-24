@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { ensureBuilt, site } from './build-site.mjs';
 
@@ -14,6 +15,8 @@ const srcs = [
   'src/lib/site.ts',
   'src/components/Nav.astro',
   'src/components/Footer.astro',
+  'config-editor/schema.js',
+  'config-editor/editor.js',
 ].map((p) => resolve(site, p));
 
 ensureBuilt(out, srcs);
@@ -27,6 +30,19 @@ test('server-rendered defaults are present for no-JS readers', () => {
   assert.match(html, /mode = (&quot;|")detect(&quot;|")/);
   assert.ok(html.includes('extension=howdah.so'));
   assert.ok((html.match(/<fieldset/g) || []).length >= 4, 'fieldsets');
+});
+
+test('every key of the editor schema has a control on the page', () => {
+  const require = createRequire(import.meta.url);
+  const { SCHEMA } = require('../config-editor/schema.js');
+  const names = [
+    ...SCHEMA.top.map((k) => k.key),
+    ...SCHEMA.sections.filter((s) => s.id !== 'rules').flatMap((s) => s.keys.map((k) => s.id + '.' + k.key)),
+  ];
+  for (const n of ['nested_request', 'aborted_include', 'body_gate.mode', 'body_gate.multipart_paths', 'inspect.encoding', 'inspect.charset']) {
+    assert.ok(names.includes(n), n + ' is not in the schema');
+  }
+  for (const n of names) assert.ok(html.includes('name="' + n + '"'), n + ' has no control');
 });
 
 test('the docs, configuration and install pages link to the editor', () => {

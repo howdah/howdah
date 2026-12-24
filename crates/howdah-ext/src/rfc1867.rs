@@ -127,6 +127,15 @@ unsafe fn process(event: c_uint, event_data: *mut c_void) -> (bool, bool) {
             }
             false
         }
+        x if x == sys::MULTIPART_EVENT_FILE_END => {
+            // Ending the worker skips PHP's upload cleanup, so Howdah keeps its
+            // own list of this request's temp files.
+            let ev = &*(event_data as *const sys::multipart_event_file_end);
+            if ev.cancel_upload == 0 && !ev.temp_filename.is_null() {
+                sys::howdah_temp_note(ev.temp_filename as *const c_char);
+            }
+            false
+        }
         _ => false,
     };
     (suppress, skip)

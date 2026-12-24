@@ -41,6 +41,7 @@ test('every key round-trips to the value set', () => {
       let val;
       if (k.type === 'int') val = k.default + 1;
       else if (k.type === 'bool') val = !k.default;
+      else if (sk === 'body_gate.multipart_paths') val = ['/a', '/b/*/c']; // the core takes path globs only
       else if (k.type === 'list') val = ['a', 'b'];
       else val = k.values.find((v) => v !== k.default && v !== 'inherit');
       s[sk] = val;
@@ -88,6 +89,79 @@ test('oom_exit: default true omitted, false emitted as a top-level line, round-t
   assert.ok(E.emitToml(fresh(), { includeDefaults: true }).includes('# oom_exit = true'));
 });
 
+test('nested_request and aborted_include: default true omitted, false emitted as a top-level line, round-trips', () => {
+  for (const key of ['nested_request', 'aborted_include']) {
+    assert.equal(SCHEMA.top.find((t) => t.key === key)?.default, true, key);
+    assert.equal(validate('').config[key], true, key);
+    const s = fresh();
+    s[key] = false;
+    s['limits.max_parts'] = 10;
+    const toml = E.emitToml(s, {});
+    assert.ok(toml.includes(key + ' = false\n') && toml.indexOf(key) < toml.indexOf('[limits]'), toml);
+    const v = validate(toml);
+    assert.equal(v.ok, true, v.error);
+    assert.equal(v.config[key], false);
+    assert.equal(E.loadFromCanonical(v.config, catalog).state[key], false);
+    assert.ok(E.emitToml(fresh(), { includeDefaults: true }).includes('# ' + key + ' = true'));
+  }
+});
+
+test('[body_gate] loads, is kept and is emitted; its defaults are not written', () => {
+  assert.ok(!E.emitToml(fresh(), {}).includes('body_gate'));
+  for (const mode of ['observe', 'block']) {
+    for (const paths of [[], ['/account/avatar', '/orders/*/files']]) {
+      const toml = '[body_gate]\nmode = "' + mode + '"\nmultipart_paths = ' + JSON.stringify(paths) + '\n';
+      const v = validate(toml);
+      assert.equal(v.ok, true, v.error);
+      const { state } = E.loadFromCanonical(v.config, catalog);
+      assert.equal(state['body_gate.mode'], mode);
+      assert.deepEqual(state['body_gate.multipart_paths'], paths);
+      const back = E.emitToml(state, {});
+      assert.ok(back.includes('[body_gate]\nmode = "' + mode + '"\n'), back);
+      assert.deepEqual(validate(back).config, v.config);
+    }
+  }
+});
+
+test('[inspect] encoding and charset load, are kept and are emitted; their defaults are not written', () => {
+  assert.ok(!/encoding|charset/.test(E.emitToml(fresh(), {})));
+  for (const [key, values] of [['encoding', ['off']], ['charset', ['utf-8', 'gb18030', 'gbk', 'single-byte']]]) {
+    for (const val of values) {
+      const v = validate('[inspect]\n' + key + ' = "' + val + '"\n');
+      assert.equal(v.ok, true, v.error);
+      const { state } = E.loadFromCanonical(v.config, catalog);
+      assert.equal(state['inspect.' + key], val);
+      const back = E.emitToml(state, {});
+      assert.ok(back.includes('[inspect]\n' + key + ' = "' + val + '"\n'), back);
+      assert.deepEqual(validate(back).config, v.config);
+    }
+  }
+});
+
+test('the editor offers no value the core rejects for the 1.10 keys', () => {
+  for (const [sec, key] of [['body_gate', 'mode'], ['inspect', 'encoding'], ['inspect', 'charset']]) {
+    const k = SCHEMA.sections.find((s) => s.id === sec)?.keys.find((x) => x.key === key);
+    assert.ok(k, sec + '.' + key);
+    for (const val of k.values) assert.equal(validate('[' + sec + ']\n' + key + ' = "' + val + '"\n').ok, true, key + ' = ' + val);
+  }
+});
+
+test('no key of the core config is dropped without a word when a file is loaded', () => {
+  // [log] and [behavior] are refused when set, [[exceptions]] has its own
+  // table, and mode is howdah.mode in the state.
+  const elsewhere = new Set(['mode', 'log', 'behavior', 'exceptions', 'rules']);
+  const known = new Set(Object.keys(fresh()));
+  const walk = (obj, path) => {
+    for (const [k, v] of Object.entries(obj)) {
+      const p = path ? path + '.' + k : k;
+      if (elsewhere.has(p) || known.has(p)) continue;
+      assert.ok(v !== null && typeof v === 'object' && !Array.isArray(v), p + ' is not in the schema: the editor would drop it');
+      walk(v, p);
+    }
+  };
+  walk(validate('').config, '');
+});
+
 test('includeDefaults writes defaults as comments and still validates', () => {
   const toml = E.emitToml(fresh(), { includeDefaults: true });
   assert.ok(toml.includes('# max_parts = 2000'), toml);
@@ -129,6 +203,8 @@ test('inherit rule modes are not written', () => {
 
 test('load_accepts_every_rule_id', () => {
   for (const r of catalog) {
+    // Set with [body_gate] mode; the core rejects it under [rules].
+    if (r.name === 'multipart_not_allowed') continue;
     const v = validate('[rules]\n' + r.name + ' = "block"');
     assert.equal(v.ok, true, r.name);
     const loaded = E.loadFromCanonical(v.config, catalog);

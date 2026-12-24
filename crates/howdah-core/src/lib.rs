@@ -1,6 +1,8 @@
 //! Howdah core: pure Rust, no PHP types.
 pub mod behavior;
+pub mod body_gate;
 pub mod boundary;
+pub mod charset;
 pub mod config;
 pub mod correlate;
 pub mod exceptions;

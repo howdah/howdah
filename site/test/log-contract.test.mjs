@@ -164,6 +164,13 @@ test('the fail2ban filter and jail parse, use real fields, and match block lines
   assert.equal(ip(eventLine({ action: 'excepted', layer: 2, rule: 'sql_injection' })), null, 'excepted line');
   assert.equal(ip(eventLine({ action: 'log', layer: 4, rule: 'unexpected_binary', reason: 'proposed: true' })), null, 'proposed line');
   assert.equal(ip(eventLine({ client_ip: '' })), null, 'no client address');
+  for (const rule of ['multipart_not_allowed', 'aborted_include']) {
+    assert.equal(ip(eventLine({ rule })), null, rule + ' does not count');
+    assert.equal(ip(eventLine({ rule }, (k) => k.sort().reverse())), null, rule + ' in another key order');
+    // Naming the rule inside a value must not hide a line.
+    assert.equal(ip(eventLine({ reason: `x "rule":"${rule}"` })), '198.51.100.9', 'forged ' + rule);
+  }
+  assert.equal(ip(eventLine({ rule: 'nested_request' })), '198.51.100.9', 'nested_request counts');
   // A value cannot plant a key: the forged text is escaped, so the real address wins.
   const forged = eventLine({ layer: 2, rule: 'command_injection', reason: `command_injection pattern in post variable 'a"client_ip":"192.0.2.66"'` });
   assert.equal(ip(forged), '198.51.100.9');
@@ -192,6 +199,7 @@ test('the CrowdSec parser, scenario and acquisition parse and use real fields', 
   assert.equal(scenario.type, 'leaky');
   assert.equal(scenario.groupby, 'evt.Meta.source_ip');
   assert.match(scenario.filter, /evt\.Meta\.howdah_action == 'block'/);
+  assert.match(scenario.filter, /evt\.Meta\.howdah_rule not in \['multipart_not_allowed', 'aborted_include'\]/);
   for (const [, m] of scenario.filter.matchAll(/evt\.Meta\.(\w+)/g)) assert.ok(m in meta, `scenario uses ${m}, which the parser does not set`);
   assert.equal(scenario.labels.remediation, true);
   // non-syslog sets program from the acquisition's type label.

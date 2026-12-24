@@ -5,6 +5,103 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-24
+
+### Added
+
+- **Body gate** (`[body_gate]`, off by default): say which paths may receive
+  `multipart/form-data` bodies. With `mode = "block"` every other path answers 403
+  before PHP parses the body, so no temporary file and no upload-progress entry is
+  made. `mode = "observe"` refuses nothing and logs proposed `multipart_paths`
+  entries. It cannot propose every path, so check your list against the access log
+  before you block. A listed path accepts multipart from
+  anyone, before your application checks a login. New rule `multipart_not_allowed`.
+  Lab: `lab/integration/body_gate.sh`, php-fpm and CLI server on PHP 5.4 to 8.6,
+  mod_php on 5.6, 7.4 and 8.3.
+- **`nested_request`** (on by default, Apache mod_php only, CVE-2026-151113): end the
+  worker when Apache starts a second PHP request inside it, before that request
+  runs. Lab: mod_php 5.6, 7.4 and 8.3.
+- **`aborted_include`** (on by default, Apache mod_php with PHP 8.0 or later,
+  CVE-2026-150630): end the worker when a PHP script included with `virtual()` was
+  aborted. PHP included by the SSI filter is not covered. Lab: mod_php 8.3.
+- **`input_encoding`** (on by default, log only): log a GET or POST value or a
+  request path that is not valid in the site's charset or holds a NUL byte. It
+  stops nothing. Settings: `[inspect] encoding` and `[inspect] charset`.
+- A warning in PHP's error log when another extension has replaced Howdah's hooks.
+  It names the checks that no longer work. `phpinfo()` shows the body gate and the
+  mod_php guards as off in that case.
+- The config editor has the new settings. It loads and keeps `[body_gate]`.
+
+### Changed
+
+Check these before you upgrade:
+
+- **New settings need 1.10:** `nested_request`, `aborted_include`, `[body_gate]` and
+  `[inspect] encoding` and `charset`. Older versions reject a file that has one of
+  them and run on their defaults instead (block mode, unless `on_invalid_config` says
+  `"off"`). Upgrade every server first, and remove the
+  keys before you go back to an older version.
+- **mod_php with `xbithack`:** an executable `.html` page that calls `virtual()` on a
+  PHP file really starts a second PHP request, so `nested_request` now ends the
+  worker and the visitor gets an incomplete page. Such pages seemed to work on PHP
+  7.4 and 8.3. Use `include` instead of `virtual()`, or set `nested_request = false`.
+- **mod_php with PHP 8 and `virtual()`:** if a page includes a PHP script with
+  `virtual()` and that script ends in an unhandled `E_USER_ERROR`, a timeout or
+  PHP's memory limit, the outer page used to carry on and render to its end. Now
+  `aborted_include` ends the worker: the page is cut off, on every view that hits
+  the error. It is on by default because PHP carries on there with a broken internal
+  stack. Fix the error in the included script, or set `aborted_include = false`. An
+  uncaught exception, a missing `require` or `exit` in the included script does not
+  trigger it.
+- **`mode = "detect"` does not soften the two mod_php guards.** `nested_request` and
+  `aborted_include` end the worker under `detect` too. Only their own keys or
+  `mode = "off"` turn them off.
+- **New log lines by default:** `input_encoding` (action `log`). A site in
+  ISO-8859-1 or Windows-1252 whose `default_charset` is still `UTF-8` gets one for
+  every request with accented text. Correct `default_charset`, or set
+  `[inspect] charset = "single-byte"`. These lines come on top of the one line that
+  Layers 1 and 2 write per request.
+- **If you use `[log] exec`:** the program also runs for `input_encoding` events, so
+  an existing notification hook starts firing for them after the upgrade, and they
+  count toward its rate limit. Set the right charset (see above), or
+  `[inspect] encoding = "off"`.
+- **New `block` lines by default on mod_php:** `nested_request` and
+  `aborted_include`. A normal visitor can cause them, for example by closing the
+  browser during a `virtual()` include.
+- **Sample fail2ban filter and CrowdSec scenario:** they no longer count
+  `multipart_not_allowed` and `aborted_include`, which normal visitors can cause. Copy
+  the files again if you use them. `nested_request` still counts: a visitor who opens
+  three `xbithack` pages of the kind described above within ten minutes is banned.
+  Fix those pages or turn the guard off before you ban.
+- **With `[log] destination = "syslog"`,** `nested_request` and `aborted_include` lines
+  do not go to syslog but to the web server's error log, as `oom_exit` lines already
+  did. `[log] exec` does not run for them. See "Lines written while a worker is
+  ended" in `docs/config.md`.
+
+### Fixed
+
+- When Howdah ends a worker, or php-fpm stops one after a request failed to start,
+  the temporary upload files of that request are deleted. Before, they stayed on
+  disk. Limits: 64 files, paths up to 255 bytes, and not the file PHP was writing at
+  that moment.
+- The documentation said that `recycle_on_fatal` turns itself off on a PHP with the
+  out-of-memory fix. It does not, on purpose: 8.3.36, 8.4.27 and 8.5.12 have that
+  fix and still have CVE-2026-129481. It now also says that PHP's error log gets no
+  message for an error that ends the worker.
+
+- A missing event log file is created by the PHP worker again, as
+  `docs/config.md` says. With `oom_exit` or `recycle_on_fatal` armed, the
+  php-fpm master or Apache parent created it at startup as root, with mode 0640.
+  Workers running as another user could then not write their ordinary events to
+  it, and those went to stderr. If you have such a file, change its owner to the
+  worker's user, for example `chown www-data`.
+- Events written while a worker is being ended (`oom_exit`, `recycle_on_fatal`)
+  follow log rotation. They went through a descriptor opened at startup, so after
+  a rename they still landed in the old file until the next restart.
+- The Apache parent no longer keeps one more descriptor of the event log open after
+  every graceful restart (mod_php with a log file and one of the worker-ending
+  settings on, as `oom_exit` is by default).
+
 ## [1.9.1] - 2026-12-23
 
 ### Security

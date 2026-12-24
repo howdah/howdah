@@ -562,6 +562,22 @@ pub enum RuleId {
     /// hit the CVE-2026-109619 consumer window. Critical, Layer 1. Reported
     /// directly by the glue's `zend_error_cb` hook, never by a limit check.
     FatalRecycle,
+    /// A PHP request started while another was reading its body or running its
+    /// script in the same mod_php worker (CVE-2026-151113), so Howdah ended the
+    /// worker. Critical, Layer 1. Reported directly by the glue.
+    NestedRequest,
+    /// A script included with `virtual()` was aborted, so Howdah ended the worker
+    /// instead of returning to the outer script (CVE-2026-150630). Critical,
+    /// Layer 1. Reported directly by the glue.
+    AbortedInclude,
+    /// A multipart body was sent to a path that is not in `[body_gate]
+    /// multipart_paths`, so PHP never parsed it. Standard, Layer 1. Judged by
+    /// the gate's own mode, not by `[rules]`.
+    MultipartNotAllowed,
+    /// A GET or POST value, or the request path, is not valid text in the
+    /// site's charset or holds a NUL byte. Standard, Layer 2, log only. See
+    /// `crate::charset`.
+    InputEncoding,
 }
 
 impl RuleId {
@@ -607,7 +623,9 @@ impl RuleId {
             | RuleId::PharSignature
             | RuleId::SoapRequest
             | RuleId::InputReachesSink
-            | RuleId::SqlInjectionAtQuery => Severity::Standard,
+            | RuleId::SqlInjectionAtQuery
+            | RuleId::MultipartNotAllowed
+            | RuleId::InputEncoding => Severity::Standard,
             _ => Severity::Critical,
         }
     }
@@ -619,7 +637,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 54] = [
+    const ALL: [RuleId; 58] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -674,6 +692,10 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::NestingBudget,
         RuleId::ParseMemoryEstimate,
         RuleId::FatalRecycle,
+        RuleId::NestedRequest,
+        RuleId::AbortedInclude,
+        RuleId::MultipartNotAllowed,
+        RuleId::InputEncoding,
     ];
     &ALL
 }
@@ -948,10 +970,14 @@ mod tests {
                 | RuleId::PostTooLarge
                 | RuleId::NestingBudget
                 | RuleId::ParseMemoryEstimate
-                | RuleId::FatalRecycle => {}
+                | RuleId::FatalRecycle
+                | RuleId::NestedRequest
+                | RuleId::AbortedInclude
+                | RuleId::MultipartNotAllowed
+                | RuleId::InputEncoding => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 54);
+        assert_eq!(rule_catalog().len(), 58);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -1005,6 +1031,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&RuleId::DangerousCallback).unwrap(), "\"dangerous_callback\"");
         assert_eq!(RuleId::MaxParts.severity(), Severity::Critical);
         assert_eq!(RuleId::MaxFiles.severity(), Severity::Critical);
+        assert_eq!(RuleId::NestedRequest.severity(), Severity::Critical);
+        assert_eq!(RuleId::AbortedInclude.severity(), Severity::Critical);
+        assert_eq!(RuleId::MultipartNotAllowed.severity(), Severity::Standard);
+        assert_eq!(RuleId::InputEncoding.severity(), Severity::Standard);
         assert_eq!(RuleId::MaxPartHeaders.severity(), Severity::Critical);
     }
 

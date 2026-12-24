@@ -140,7 +140,7 @@ const fmtDefault = (k: any) => Array.isArray(k.default) ? (k.default.length ? k.
 
         <fieldset>
           <legend>[rules]: per-rule mode</legend>
-          <p class="small">These set the mode of each <strong>Layer 1</strong> request-shape rule. <strong>Critical</strong> rules block even when the mode is <code>detect</code>; <strong>Standard</strong> rules log in detect and block only in block mode. <code>inherit</code> leaves a rule at the global behaviour; <code>off</code> disables it entirely. <strong>Layers 2, 3 and 4 are enabled and configured in their own sections below</strong> — <code>[inspect]</code> and <code>[sinks]</code> on this page, <code>[behavior]</code> by hand — not in this table. The out-of-memory backstop is on by default and switched with the top-level <code>oom_exit</code> key above.</p>
+          <p class="small">These set the mode of each <strong>Layer 1</strong> request-shape rule. <strong>Critical</strong> rules block even when the mode is <code>detect</code>; <strong>Standard</strong> rules log in detect and block only in block mode. <code>inherit</code> leaves a rule at the global behaviour; <code>off</code> disables it entirely. <strong>Layers 2, 3 and 4 are enabled and configured in their own sections below</strong> — <code>[inspect]</code> and <code>[sinks]</code> on this page, <code>[behavior]</code> by hand — not in this table. The rules that end a PHP worker are switched with the top-level keys above: <code>oom_exit</code>, <code>recycle_on_fatal</code>, <code>nested_request</code> and <code>aborted_include</code>.</p>
           {ruleGroups.filter((g) => !g.keys[0].noop).map((g) => (
             <div class="group">
               <h3>{g.title}</h3>
@@ -156,7 +156,7 @@ const fmtDefault = (k: any) => Array.isArray(k.default) ? (k.default.length ? k.
           ))}
           <details class="noop" id="noop-rules" hidden>
             <summary>Names found in your file that have no effect under <code>[rules]</code></summary>
-            <p class="small">The file you loaded puts these names under <code>[rules]</code>, where the extension does not read them — they are set elsewhere: Layer 2 from <code>[inspect.rule_modes]</code>, Layer 3 from each <code>[sinks.&lt;sink&gt;]</code> table, and Layer 4 from <code>[behavior]</code> (all in the sections below); the out-of-memory backstop (<code>out_of_memory</code>, <code>startup_fatal</code>) from the top-level <code>oom_exit</code> key above. They are kept here so re-saving your file does not silently drop them; to make one take effect, set its real control instead.</p>
+            <p class="small">The file you loaded puts these names under <code>[rules]</code>, where the extension does not read them — they are set elsewhere: Layer 2 from <code>[inspect.rule_modes]</code>, Layer 3 from each <code>[sinks.&lt;sink&gt;]</code> table, and Layer 4 from <code>[behavior]</code> (all in the sections below); the rules that end a worker from the top-level keys above (<code>out_of_memory</code> and <code>startup_fatal</code> from <code>oom_exit</code>, <code>fatal_recycle</code> from <code>recycle_on_fatal</code>, <code>nested_request</code> and <code>aborted_include</code> from the keys of the same name). They are kept here so re-saving your file does not silently drop them; to make one take effect, set its real control instead.</p>
             {ruleGroups.filter((g) => g.keys[0].noop).map((g) => (
               <div class="group">
                 <h3>{g.title}</h3>
@@ -173,10 +173,12 @@ const fmtDefault = (k: any) => Array.isArray(k.default) ? (k.default.length ? k.
           </details>
         </fieldset>
 
-        {sections.filter((s) => s.id === 'inspect' || s.id === 'sinks').map((sec) => (
+        {sections.filter((s) => ['body_gate', 'inspect', 'sinks'].includes(s.id)).map((sec) => (
           <fieldset>
             <legend>[{sec.id}]: {sec.title.replace(/^Layer \d: /, '')}</legend>
-            <p class="small">{sec.id === 'inspect'
+            <p class="small">{sec.id === 'body_gate'
+              ? 'Off by default. An application that takes no uploads can use block with an empty list. Otherwise run observe on real traffic first and review each proposed path: an application with one entry script can answer 200 to any path, also one a scanner made up.'
+              : sec.id === 'inspect'
               ? 'Layer 2 only logs by default and is independent of the global mode: a global block does not arm it. Signature inspection is best-effort and can be bypassed; use the log to find application bugs rather than relying on it. In block mode the request is refused before the script runs; Howdah then builds $_SERVER at request startup so the request path is scanned too (header values are not inspected; the Layer 1 header limits move in front of the script instead), one extra $_SERVER build per request on apps that never read it (see Enforcement timing in the configuration reference).'
               : 'Layer 3 only logs by default and is independent of the global mode: a global block does not arm any sink. Set a sink’s allowlist first, then arm block. include/require and eval are active on PHP 5.x as well as 7.0+; on 5.x an include served from a warm opcache is not re-inspected (eval is fully covered). The sink argument is never logged.'}</p>
             {sec.keys.map((k) => (
@@ -477,14 +479,14 @@ const fmtDefault = (k: any) => Array.isArray(k.default) ? (k.default.length ? k.
         // one of those names; it stays hidden for everyone else.
         var noopBox = document.getElementById('noop-rules');
         if (noopBox) { noopBox.hidden = noops.length === 0; if (noops.length) noopBox.open = true; }
-        // Layer 2/3/4 names and out-of-memory backstop names (layer "other") are
+        // Layer 2/3/4 names and the worker-ending rules (layer "other") are
         // controlled in different places, so name them separately.
         var names = function (els) { return els.map(function (el) { return el.getAttribute('data-rule'); }).join(', '); };
-        var oom = noops.filter(function (el) { return el.getAttribute('data-layer') === 'other'; });
+        var top = noops.filter(function (el) { return el.getAttribute('data-layer') === 'other'; });
         var lyr = noops.filter(function (el) { return el.getAttribute('data-layer') !== 'other'; });
         var noopNote = '';
         if (lyr.length) noopNote += ' Note: [rules] ' + names(lyr) + ' ' + (lyr.length === 1 ? 'is a Layer 2/3/4 name and has' : 'are Layer 2/3/4 names and have') + ' no effect under [rules]; set those layers in [inspect]/[sinks]/[behavior] below.';
-        if (oom.length) noopNote += ' Note: [rules] ' + names(oom) + ' ' + (oom.length === 1 ? 'is an out-of-memory backstop name; the backstop is' : 'are out-of-memory backstop names; the backstop is') + ' switched by the oom_exit key above, not here.';
+        if (top.length) noopNote += ' Note: [rules] ' + names(top) + ' ' + (top.length === 1 ? 'has' : 'have') + ' no effect under [rules]; use the top-level keys oom_exit, recycle_on_fatal, nested_request and aborted_include above.';
         var nExc = (r.state.exceptions || []).length;
         loadMsg.textContent = 'Loaded. The form now shows that file; the output is rebuilt from it.' +
           (nExc ? ' ' + nExc + ' [[exceptions]] ' + (nExc === 1 ? 'entry is' : 'entries are') + ' in the exceptions table.' : '') +

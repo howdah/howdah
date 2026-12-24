@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::charset::Charset;
 use crate::exceptions::ExceptionEntry;
 use crate::inspect::{InspectClass, InspectLimits};
 use crate::limits::{Limits, RuleId};
@@ -200,6 +201,59 @@ impl LogConfig {
     }
 }
 
+const ENCODING_LOG_ONLY: &str = "input_encoding is log only in 1.10; [inspect] encoding takes \"detect\" or \"off\"";
+
+/// `[inspect] encoding`. There is no `block`: the check has no false-positive
+/// record yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", rename_all = "lowercase")]
+pub enum EncodingMode {
+    Detect,
+    Off,
+}
+
+impl TryFrom<String> for EncodingMode {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "detect" => Ok(EncodingMode::Detect),
+            "off" => Ok(EncodingMode::Off),
+            "block" => Err(ENCODING_LOG_ONLY.to_string()),
+            _ => Err(format!("unknown encoding mode {s:?}, expected \"detect\" or \"off\"")),
+        }
+    }
+}
+
+/// `[inspect] charset`: what `encoding` checks values against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CharsetSetting {
+    /// PHP's `default_charset`.
+    Auto,
+    #[serde(rename = "utf-8")]
+    Utf8,
+    Gb18030,
+    Gbk,
+    /// Only the NUL check: for a site in ISO-8859-1 or the like whose
+    /// `default_charset` is still PHP's own UTF-8.
+    #[serde(rename = "single-byte")]
+    SingleByte,
+}
+
+impl CharsetSetting {
+    /// The charset to check, given PHP's `default_charset`.
+    pub fn resolve(self, default_charset: &[u8]) -> Charset {
+        match self {
+            CharsetSetting::Auto => Charset::from_name(default_charset),
+            CharsetSetting::Utf8 => Charset::Utf8,
+            CharsetSetting::Gb18030 => Charset::Gb18030,
+            CharsetSetting::Gbk => Charset::Gbk,
+            CharsetSetting::SingleByte => Charset::Other,
+        }
+    }
+}
+
 /// Layer-2 input inspection settings. Its `mode` is independent of the global
 /// mode: a global `block` never arms content scanning.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -227,6 +281,10 @@ pub struct InspectConfig {
     /// the request but can NOT un-plant the entry. A `[inspect.rule_modes]
     /// status_injection` entry overrides it.
     pub status_injection: Mode,
+    /// Report GET and POST values and the request path that are not valid text
+    /// in `charset` or hold a NUL byte (`input_encoding`). Log only.
+    pub encoding: EncodingMode,
+    pub charset: CharsetSetting,
     pub limits: InspectLimits,
     /// Per-class mode overrides.
     pub rule_modes: BTreeMap<RuleId, Mode>,
@@ -243,6 +301,8 @@ impl Default for InspectConfig {
             json: true,
             cgi_arg: Mode::Block,
             status_injection: Mode::Detect,
+            encoding: EncodingMode::Detect,
+            charset: CharsetSetting::Auto,
             limits: InspectLimits::defaults(),
             rule_modes: BTreeMap::new(),
         }
@@ -290,6 +350,11 @@ impl InspectConfig {
         } else {
             self.rule_modes.get(&RuleId::StatusInjection).copied().unwrap_or(self.status_injection)
         }
+    }
+
+    /// Whether `input_encoding` runs: `encoding` is on and Layer 2 is not off.
+    pub fn encoding_on(&self, global: Mode) -> bool {
+        self.encoding == EncodingMode::Detect && self.effective_mode(global) != Mode::Off
     }
 }
 
@@ -1054,6 +1119,29 @@ impl BehaviorConfig {
     }
 }
 
+/// `[body_gate] mode`: what happens to a multipart body sent to a path that is
+/// not listed. `off` parses it as usual, `observe` also proposes the path for
+/// the list, `block` refuses it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateMode {
+    #[default]
+    Off,
+    Observe,
+    Block,
+}
+
+/// `[body_gate]`: which request paths may send a multipart body. Its `mode` is
+/// independent of the global mode, except that a global `off` disables it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BodyGateConfig {
+    pub mode: GateMode,
+    /// Absolute path globs (`exceptions::glob`). Empty under `block` refuses
+    /// every multipart body.
+    pub multipart_paths: Vec<String>,
+}
+
 /// Parsed Howdah configuration.
 ///
 /// Serializes to the same shape as the TOML file (`rule_modes` as `rules`),
@@ -1098,6 +1186,15 @@ pub struct Config {
     /// `mode = "off"` also disables it. Not a rule: it completes what PHP should
     /// have done, so it has no `[rules]` entry and adds nothing to the catalog.
     pub drain_unread_body: bool,
+    /// End the mod_php worker when a PHP request starts inside another one
+    /// (CVE-2026-151113). On by default; a global `mode = "off"` disables it,
+    /// `detect` does not. The glue applies the SAPI gate.
+    pub nested_request: bool,
+    /// End the mod_php worker when a script included with `virtual()` was
+    /// aborted (CVE-2026-150630, PHP 8.0+). On by default, with the same gates.
+    pub aborted_include: bool,
+    /// Refuse multipart bodies on paths the operator did not list.
+    pub body_gate: BodyGateConfig,
 }
 
 #[derive(Deserialize)]
@@ -1117,6 +1214,9 @@ struct RawConfig {
     recycle_on_fatal: bool,
     recycle_observe: bool,
     drain_unread_body: bool,
+    nested_request: bool,
+    aborted_include: bool,
+    body_gate: BodyGateConfig,
 }
 
 impl Default for RawConfig {
@@ -1137,6 +1237,9 @@ impl Default for RawConfig {
             recycle_on_fatal: c.recycle_on_fatal,
             recycle_observe: c.recycle_observe,
             drain_unread_body: c.drain_unread_body,
+            nested_request: c.nested_request,
+            aborted_include: c.aborted_include,
+            body_gate: c.body_gate,
         }
     }
 }
@@ -1159,6 +1262,9 @@ impl Config {
         let raw: RawConfig = toml::from_str(s).map_err(|e| ConfigError(e.to_string()))?;
         raw.limits.validate().map_err(ConfigError)?;
         raw.inspect.limits.validate().map_err(ConfigError)?;
+        if raw.inspect.rule_modes.contains_key(&RuleId::InputEncoding) {
+            return Err(ConfigError(format!("inspect.rule_modes.input_encoding: {ENCODING_LOG_ONLY}")));
+        }
         raw.log.validate().map_err(ConfigError)?;
         for p in &raw.sinks.command_exec.allow {
             if let Some(i) = p.find('*') {
@@ -1206,6 +1312,20 @@ impl Config {
                 )));
             }
         }
+        for p in &raw.body_gate.multipart_paths {
+            crate::exceptions::glob::Glob::parse(p)
+                .map_err(|e| ConfigError(format!("body_gate.multipart_paths entry: {e}")))?;
+            if !crate::body_gate::is_plain(p) {
+                return Err(ConfigError(format!(
+                    "body_gate.multipart_paths entry {p:?}: no request can match it (no '%', backslash, '#', '//', control characters, or '.' and '..' segments)"
+                )));
+            }
+        }
+        if raw.rules.contains_key(&RuleId::MultipartNotAllowed) {
+            return Err(ConfigError(
+                "rules.multipart_not_allowed: the body gate is set with [body_gate] mode, not under [rules]".to_string(),
+            ));
+        }
         crate::exceptions::Exceptions::validate(&raw.exceptions).map_err(ConfigError)?;
         // `fastcgi_smuggle` defaults to detect (log only): the always-on body drain
         // is the enforcement; a false block of an upload is the costlier error.
@@ -1229,6 +1349,9 @@ impl Config {
             recycle_on_fatal: raw.recycle_on_fatal,
             recycle_observe: raw.recycle_observe,
             drain_unread_body: raw.drain_unread_body,
+            nested_request: raw.nested_request,
+            aborted_include: raw.aborted_include,
+            body_gate: raw.body_gate,
         })
     }
 
@@ -1301,6 +1424,9 @@ impl Config {
             recycle_on_fatal: false,
             recycle_observe: false,
             drain_unread_body: true,
+            nested_request: true,
+            aborted_include: true,
+            body_gate: BodyGateConfig::default(),
         }
     }
 }
@@ -1681,6 +1807,66 @@ self_test = "off"
         assert_eq!(o.inspect.status_injection_mode(Mode::Detect), Mode::Off);
         let d = Config::from_toml("[inspect]\nenabled = false\nstatus_injection = \"block\"").unwrap();
         assert_eq!(d.inspect.status_injection_mode(Mode::Detect), Mode::Off);
+    }
+
+    #[test]
+    fn encoding_defaults_to_detect_in_the_sites_charset() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.inspect.encoding, EncodingMode::Detect);
+        assert_eq!(c.inspect.charset, CharsetSetting::Auto);
+        assert_eq!(c.inspect, Config::safe_defaults().inspect);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["inspect"]["encoding"], "detect");
+        assert_eq!(j["inspect"]["charset"], "auto");
+        for g in [Mode::Detect, Mode::Block] {
+            assert!(c.inspect.encoding_on(g), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn encoding_is_silenced_by_its_key_and_by_every_switch_above_it() {
+        for off in [
+            "[inspect]\nencoding = \"off\"",
+            "[inspect]\nenabled = false",
+            "[inspect]\nmode = \"off\"",
+            "mode = \"off\"",
+        ] {
+            let c = Config::from_toml(off).unwrap();
+            assert!(!c.inspect.encoding_on(c.mode), "{off}");
+        }
+    }
+
+    #[test]
+    fn encoding_cannot_block() {
+        for bad in [
+            "[inspect]\nencoding = \"block\"",
+            "[inspect.rule_modes]\ninput_encoding = \"block\"",
+            "[inspect.rule_modes]\ninput_encoding = \"detect\"",
+        ] {
+            let e = Config::from_toml(bad).unwrap_err().to_string();
+            assert!(e.contains("log only in 1.10"), "{bad}: {e}");
+        }
+        let e = Config::from_toml("[inspect]\nencoding = \"on\"").unwrap_err().to_string();
+        assert!(e.contains("detect") && !e.contains("log only"), "{e}");
+    }
+
+    #[test]
+    fn charset_setting_names() {
+        use crate::charset::Charset;
+        for (name, set, resolved) in [
+            ("auto", CharsetSetting::Auto, Charset::Other),
+            ("utf-8", CharsetSetting::Utf8, Charset::Utf8),
+            ("gb18030", CharsetSetting::Gb18030, Charset::Gb18030),
+            ("gbk", CharsetSetting::Gbk, Charset::Gbk),
+            ("single-byte", CharsetSetting::SingleByte, Charset::Other),
+        ] {
+            let c = Config::from_toml(&format!("[inspect]\ncharset = \"{name}\"")).unwrap();
+            assert_eq!(c.inspect.charset, set);
+            assert_eq!(set.resolve(b"ISO-8859-1"), resolved, "{name}");
+            assert_eq!(set.resolve(b"UTF-8"), if name == "auto" { Charset::Utf8 } else { resolved }, "{name}");
+            assert_eq!(serde_json::to_value(set).unwrap(), name);
+        }
+        assert!(Config::from_toml("[inspect]\ncharset = \"latin1\"").is_err());
     }
 
     #[test]
@@ -2297,6 +2483,88 @@ self_test = "off"
         assert!(!Config::from_toml("oom_exit = false\n").unwrap().oom_exit);
         assert!(Config::from_toml("oom_exit = true\n").unwrap().oom_exit);
         assert!(Config::from_toml("oom_exit = \"no\"").is_err());
+    }
+
+    // ---- nested_request / aborted_include (the 1.10 lifecycle guards) ----------
+
+    #[test]
+    fn lifecycle_guards_default_on_and_serialize() {
+        let c = Config::safe_defaults();
+        assert!(c.nested_request && c.aborted_include);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["nested_request"], true);
+        assert_eq!(j["aborted_include"], true);
+        // Absent in the file -> default true.
+        let d = Config::from_toml("mode = \"block\"\n").unwrap();
+        assert!(d.nested_request && d.aborted_include);
+    }
+
+    #[test]
+    fn lifecycle_guards_parse_and_reject_non_bool() {
+        let n = Config::from_toml("nested_request = false\n").unwrap();
+        assert!(!n.nested_request && n.aborted_include);
+        let a = Config::from_toml("aborted_include = false\n").unwrap();
+        assert!(a.nested_request && !a.aborted_include);
+        assert!(Config::from_toml("nested_request = \"no\"").is_err());
+        assert!(Config::from_toml("aborted_include = \"no\"").is_err());
+    }
+
+    // ---- [body_gate] --------------------------------------------------------
+
+    #[test]
+    fn body_gate_defaults_to_off_with_no_paths() {
+        let c = Config::from_toml("").unwrap();
+        assert_eq!(c.body_gate.mode, GateMode::Off);
+        assert!(c.body_gate.multipart_paths.is_empty());
+        assert_eq!(c.body_gate, Config::safe_defaults().body_gate);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["body_gate"], serde_json::json!({"mode": "off", "multipart_paths": []}));
+    }
+
+    #[test]
+    fn body_gate_parses_and_block_may_list_nothing() {
+        let c = Config::from_toml("[body_gate]\nmode = \"block\"\n").unwrap();
+        assert_eq!(c.body_gate.mode, GateMode::Block);
+        assert!(c.body_gate.multipart_paths.is_empty());
+        let c = Config::from_toml("[body_gate]\nmode = \"observe\"\nmultipart_paths = ['/up', '/files/*/add']\n").unwrap();
+        assert_eq!(c.body_gate.mode, GateMode::Observe);
+        assert_eq!(c.body_gate.multipart_paths, ["/up", "/files/*/add"]);
+    }
+
+    #[test]
+    fn body_gate_rejects_bad_globs_and_modes() {
+        for bad in ["'up'", "\"/a\\nb\"", "''"] {
+            let e = Config::from_toml(&format!("[body_gate]\nmultipart_paths = [{bad}]\n")).unwrap_err();
+            assert!(e.to_string().contains("body_gate.multipart_paths"), "{bad}: {e}");
+        }
+        assert!(Config::from_toml("[body_gate]\nmode = \"detect\"\n").is_err());
+        assert!(Config::from_toml("[body_gate]\npaths = []\n").is_err());
+    }
+
+    #[test]
+    fn body_gate_rejects_entries_no_request_can_match() {
+        // TOML basic strings.
+        for bad in [r"/a%20b", r"/a\\b", "//a", "/a//b", "/a/./b", "/a/..", "/a#b", r"/a\tb", r"/a\u007fb"] {
+            let t = format!("[body_gate]\nmultipart_paths = [\"{bad}\"]\n");
+            let e = Config::from_toml(&t).unwrap_err();
+            assert!(e.to_string().contains("body_gate.multipart_paths"), "{bad:?}: {e}");
+        }
+        // `?` and `*` are the glob's wildcards, so they stay.
+        let ok = "[body_gate]\nmultipart_paths = ['/', '/up/', '/v?/up', '/a/*/b', '/a/**', '/a/..hidden']\n";
+        assert!(Config::from_toml(ok).is_ok());
+    }
+
+    #[test]
+    fn body_gate_is_not_set_through_rules_or_exceptions() {
+        for mode in ["off", "detect", "block"] {
+            let e = Config::from_toml(&format!("[rules]\nmultipart_not_allowed = \"{mode}\"\n")).unwrap_err();
+            assert!(e.to_string().contains("[body_gate] mode"), "{e}");
+        }
+        for rule in ["multipart_not_allowed", "limits.multipart_not_allowed"] {
+            let t = format!("[[exceptions]]\nrule = \"{rule}\"\nuri_prefix = \"/up\"\nreason = \"r\"\n");
+            let e = Config::from_toml(&t).unwrap_err();
+            assert!(e.to_string().contains("multipart_paths"), "{e}");
+        }
     }
 
     // ---- [sinks] observe ----------------------------------------------------

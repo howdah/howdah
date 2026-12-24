@@ -183,4 +183,49 @@ void howdah_install_behavior_hooks(howdah_behavior_armed_t armed,
                                    howdah_behavior_php_write_t php_write,
                                    int swap);
 
+/* The worker exit and the upload temp files it removes first (worker_exit.c).
+ *   howdah_temp_note        record an uploaded file's path, device and inode.
+ *   howdah_temp_clear       forget the recorded files and the done mark.
+ *   howdah_temp_request_done  mark that PHP will clean up this request's
+ *                           uploads itself; keeps the files recorded.
+ *   howdah_temp_shutdown    for MSHUTDOWN: unlink_all unless marked, then clear.
+ *   howdah_temp_unlink_all  unlink those still the same file, then forget all.
+ *   howdah_end_worker       unlink_all, then _exit(0): the only way Howdah ends
+ *                           a worker. */
+void howdah_temp_note(const char *path);
+void howdah_temp_clear(void);
+void howdah_temp_unlink_all(void);
+void howdah_temp_request_done(void);
+void howdah_temp_shutdown(void);
+__attribute__((noreturn)) void howdah_end_worker(void);
+
+/* A callback at the start of every request (request_hook.c): chain it onto
+ * sapi_module.input_filter_init at MINIT, take it off at MSHUTDOWN. */
+void howdah_install_request_hook(void (*cb)(void));
+void howdah_uninstall_request_hook(void);
+/* How many requests this process has started. It moves between two points only
+ * if a request started between them. */
+unsigned long howdah_request_starts(void);
+/* Pass one made-up variable to the installed sapi_module.input_filter, to learn
+ * whether ours is still reached. Call during a request. */
+void howdah_probe_input_filter(void);
+
+/* Ask `refuse` before PHP parses this request's multipart body (request_hook.c).
+ * 1 from it: the body is not parsed. Call from the request-start callback. Returns
+ * 1 if the body is multipart and is now gated, else 0. Lasts for this request. */
+int howdah_gate_arm(int (*refuse)(void));
+
+/* Swap the apache2handler function virtual() (virtual_hook.c) so that `aborted`
+ * is called when it returns from an include that was aborted. Call at first
+ * RINIT. 1 installed, 0 not (below PHP 8.0), -1 not (no internal `virtual`). */
+int howdah_install_virtual_hook(void (*aborted)(void));
+
+/* 1 while the SAPI is reading request body bytes for PHP (read_post_hook.c). A
+ * read cut short by a bailout leaves it set, so clear it when a request ends. */
+int howdah_in_read_post(void);
+void howdah_in_read_post_clear(void);
+
+/* Call `cb` before every body read (read_post_hook.c). */
+void howdah_set_before_read(void (*cb)(void));
+
 #endif

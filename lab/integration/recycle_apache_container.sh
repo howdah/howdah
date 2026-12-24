@@ -6,6 +6,9 @@
 # an enforced recycle makes the parent fork a fresh child, so the pid CHANGES on
 # the next request. This is the Apache mod_php arm of the design §5.6 bed.
 #
+# The CVE-2026-129182 shape runs here too, with the rows of recycle_container.sh
+# (recycle_labfatal.c).
+#
 # Args: $1 cargo feature (php5|php7|php8); $2 results TSV.
 set -u
 FEATURE="${1:-php8}"
@@ -66,6 +69,13 @@ cat > "$DOCROOT/info.php" <<'PHP'
 if (preg_match('/Recycle after fatal[^<]*<\/td>\s*<td[^>]*>([^<]*)/', $h, $m)) echo "RECROW:", trim($m[1]);
 else echo "RECROW:MISSING";
 PHP
+
+cat > "$DOCROOT/inirestore.php" <<'PHP'
+<?php if (ini_set('lab.fatal', '1') !== false) echo "OK pid=", getmypid(), "\n";
+PHP
+if ! gcc -shared -fPIC -DCOMPILE_DL_LABFATAL $(php-config --includes) -o "$WORK/labfatal.so" /src/lab/integration/recycle_labfatal.c 2>"$WORK/labfatal.err"; then
+  tail -12 "$WORK/labfatal.err" >&2; record $S build_labfatal FAIL "gcc failed"; exit 1
+fi
 
 if php -r 'exit(ini_get("memory_hard_limit_percent") === false ? 1 : 0);'; then PATCHED=yes; else PATCHED=no; fi
 
@@ -189,6 +199,33 @@ reset; P0=$(pid_now); reset; c=$(get /warn.php); P1=$(pid_now)
 if [ "$c" = 200 ] && ! has '"rule":"fatal_recycle"' && ! has '"rule":"out_of_memory"' && [ "$P1" = "$P0" ]; then
   record $S warning_survives PASS "warning: http=200, no recycle/backstop line, child pid $P0 unchanged"
 else record $S warning_survives FAIL "http=$c pid=$P0->$P1 log=$(tr -d '\n' < "$LOG" | head -c 160)"; fi
+
+# -------- a fatal during ini restore (CVE-2026-129182) ---------------------------
+# As in recycle_container.sh. Under enforce the connection closes with no answer.
+for set in off enforce; do
+  : > "$WORK/php-ini.err"; chmod 666 "$WORK/php-ini.err"
+  writeini "$WORK/$set.toml"
+  { echo "extension=$WORK/labfatal.so"; echo "error_log=$WORK/php-ini.err"; } >> "$CONFD/zz-howdah.ini"
+  ap_restart || { record $S "ini_restore_$set" FAIL "apache down"; exit 1; }
+  P0=$(pid_now); reset
+  # curl leaves the file alone when nothing comes back.
+  : > "$B"; c=$(get /inirestore.php); body=$(tr -d '\n' < "$B"); P1=$(pid_now)
+  lines=$(grep -c '"rule":"fatal_recycle"' "$LOG")
+  reached=$(grep -c 'lab: ini restore reached' "$WORK/php-ini.err")
+  logged=$(grep -c 'PHP Fatal error.*lab: fatal during ini restore' "$WORK/php-ini.err")
+  detail="http=$c pid=$P0->$P1 fatal_recycle_lines=$lines restore_reached=$reached php_logged_fatal=$logged"
+  if [ "$set" = off ]; then
+    if [ "$body" = "OK pid=$P0" ] && [ "$reached" = 1 ] && [ "$logged" = 1 ] \
+      && [ "$lines" = 0 ] && [ -n "$P0" ] && [ "$P1" = "$P0" ]; then
+      record $S ini_restore_off PASS "facet off: the fatal is in PHP's log, worker kept; $detail"
+    else record $S ini_restore_off FAIL "$detail body=$body phplog=$(tr -d '\n' < "$WORK/php-ini.err" | head -c 160)"; fi
+  else
+    if [ "$c" = 000000 ] && [ -z "$body" ] && [ "$reached" = 1 ] \
+      && [ "$lines" = 1 ] && has '"action":"block"' && [ -n "$P1" ] && [ "$P1" != "$P0" ]; then
+      record $S ini_restore_enforce PASS "one fatal_recycle block line, fresh worker; $detail line=$(grep '"rule":"fatal_recycle"' "$LOG")"
+    else record $S ini_restore_enforce FAIL "$detail body=$body log=$(tr -d '\n' < "$LOG" | head -c 200)"; fi
+  fi
+done
 
 ap_stop
 echo "== [$PHPVER] apache rows done ==" >&2

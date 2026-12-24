@@ -28,10 +28,12 @@ use std::ffi::{c_char, c_int, c_uint, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
+use howdah_core::charset::Charset;
+use howdah_core::config::CharsetSetting;
 use howdah_core::ffi as core;
 use howdah_sys as sys;
 
-use crate::module;
+use crate::{gate, module};
 
 // --- per-generation signature pieces (Task-1 spike) --------------------------
 //
@@ -63,6 +65,34 @@ pub(crate) type InputFilter =
 // returns Block for an input variable; read and cleared by RSHUTDOWN.
 pub(crate) static mut INPUT_BLOCKED: bool = false;
 
+/// Is ours the filter PHP calls?
+///
+/// # Safety
+/// Single-threaded (NTS).
+pub(crate) unsafe fn installed() -> bool {
+    let ours: InputFilter = Some(filter);
+    let current = (*ptr::addr_of!(sys::sapi_module)).input_filter;
+    current.map(|f| f as usize) == ours.map(|f| f as usize)
+}
+
+/// The next variable is [`replaced`]'s made-up one.
+static mut PROBING: bool = false;
+
+/// Did another extension put its own input filter in place of ours, without
+/// calling ours? One that is installed above ours and chains is fine, so a filter
+/// that is not ours is tried out.
+///
+/// # Safety
+/// Called during an active request (NTS); after MINIT.
+pub(crate) unsafe fn replaced() -> bool {
+    if installed() {
+        return false;
+    }
+    PROBING = true;
+    sys::howdah_probe_input_filter();
+    std::mem::replace(&mut *ptr::addr_of_mut!(PROBING), false)
+}
+
 /// Installed as `sapi_module.input_filter` by MINIT (saving the prior into
 /// [`module::PRIOR_INPUT_FILTER`]).
 ///
@@ -83,8 +113,13 @@ pub(crate) unsafe extern "C" fn filter(
     // Layer-2 value scanning runs in its OWN guard, after Layer 1's `process`
     // result is captured: a scan panic means "no scan" and can never flip
     // Layer 1's drop verdict.
-    let drop_var = catch_unwind(AssertUnwindSafe(|| process(arg, var, val, val_len))).unwrap_or(false);
-    let _ = catch_unwind(AssertUnwindSafe(|| inspect_value(arg, var, val, val_len)));
+    let mut drop_var = false;
+    if *ptr::addr_of!(PROBING) {
+        PROBING = false; // reached; the variable is not the client's
+    } else {
+        drop_var = catch_unwind(AssertUnwindSafe(|| process(arg, var, val, val_len))).unwrap_or(false);
+        let _ = catch_unwind(AssertUnwindSafe(|| inspect_value(arg, var, val, val_len)));
+    }
 
     if drop_var {
         // The core decided Block: drop THIS variable (return 0, do not chain) to
@@ -270,6 +305,86 @@ pub(crate) unsafe fn inspect_query_string() {
     }
 }
 
+/// Whether `input_encoding` is on, read once at MINIT.
+static mut ENCODING_ON: bool = false;
+
+/// # Safety
+/// Single-threaded module startup; `module::CTX` is set.
+pub(crate) unsafe fn init_encoding() {
+    ENCODING_ON = core::howdah_encoding_charset(module::CTX).is_some();
+}
+
+/// The phpinfo text of `input_encoding`: what values are checked against now.
+///
+/// # Safety
+/// Called while PHP's ini is readable (phpinfo).
+pub(crate) unsafe fn describe_encoding() -> String {
+    let Some(setting) = core::howdah_encoding_charset(module::CTX) else {
+        return "off".to_string();
+    };
+    if setting == CharsetSetting::SingleByte {
+        return "NUL bytes only (single-byte)".to_string();
+    }
+    let default = module::ini_string(b"default_charset\0").unwrap_or_default();
+    match setting.resolve(default.as_bytes()) {
+        Charset::Other => format!("NUL bytes only (charset {default})"),
+        known => known.label().to_string(),
+    }
+}
+
+/// The request URI, if `input_encoding` is on and the path could be bad text:
+/// only a percent-encoded or non-ASCII byte can make it so.
+unsafe fn uri_to_check() -> Option<Vec<u8>> {
+    if !ENCODING_ON {
+        return None;
+    }
+    gate::request_uri().filter(|uri| path_may_be_bad(uri))
+}
+
+fn path_may_be_bad(uri: &[u8]) -> bool {
+    uri.iter().take_while(|&&b| b != b'?').any(|&b| b == b'%' || !b.is_ascii())
+}
+
+/// True when this request's path needs [`begin_encoding`]; RINIT uses it as it
+/// does [`has_query_string`], for a request that carries no variable.
+///
+/// # Safety
+/// Called during an active request (NTS).
+pub(crate) unsafe fn has_path_to_check() -> bool {
+    uri_to_check().is_some()
+}
+
+/// `input_encoding`, once per request right after the core request begins: tell
+/// the core the site's charset, before the first variable, and check the path.
+/// The variables are checked in [`inspect_value`].
+///
+/// # Safety
+/// Called from `module::maybe_begin`; `module::CTX` is live.
+pub(crate) unsafe fn begin_encoding() {
+    if !ENCODING_ON {
+        return;
+    }
+    let charset = module::ini_string(b"default_charset\0").unwrap_or_default();
+    core::howdah_set_default_charset(module::CTX, charset.as_ptr() as *const c_char, charset.len());
+    if let Some(uri) = uri_to_check() {
+        core::howdah_inspect_path_encoding(module::CTX, uri.as_ptr() as *const c_char, uri.len());
+    }
+}
+
+/// This request's `input_encoding` line, if any.
+///
+/// # Safety
+/// Called during request shutdown (NTS); `module::CTX` NULL or live.
+pub(crate) unsafe fn take_encoding_line() -> Option<String> {
+    let p = core::howdah_take_encoding_log_line(module::CTX);
+    if p.is_null() {
+        return None;
+    }
+    let line = CStr::from_ptr(p).to_string_lossy().into_owned();
+    core::howdah_free_str(p);
+    Some(line)
+}
+
 /// True when a `PARSE_SERVER` variable name is an `HTTP_*` request header (the
 /// prefix PHP uses for every client-supplied header in `$_SERVER`).
 unsafe fn is_http_header(name: *const c_char, name_len: usize) -> bool {
@@ -330,6 +445,16 @@ mod tests {
         assert_eq!(source_for(SERVER, b"HTTP_USER_AGENT"), Some(core::HOWDAH_SRC_HEADER));
         // Only `$_SERVER` carries headers: a GET variable named HTTP_X is a GET value.
         assert_eq!(source_for(GET, b"HTTP_X"), Some(core::HOWDAH_SRC_GET));
+    }
+
+    #[test]
+    fn only_a_path_that_could_be_bad_text_is_checked() {
+        for uri in [&b"/a%ff"[..], b"/caf\xe9", b"/%?x"] {
+            assert!(path_may_be_bad(uri), "{uri:x?}");
+        }
+        for uri in [&b""[..], b"/index.php", b"/a?x=%ff", b"/a?\xe9"] {
+            assert!(!path_may_be_bad(uri), "{uri:x?}");
+        }
     }
 
     #[test]

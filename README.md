@@ -12,10 +12,14 @@ tool: it recognizes and blocks abusive input. It is not a hacking tool, and it
 is not a replacement for patching PHP. Upgrade when you can; use Howdah when you
 can't, or until you can.
 
-> **Status: 1.9.1 is released** — Layer 1 (request-parsing limits), Layer 2 (input
+> **Status: 1.10.0 is released** — Layer 1 (request-parsing limits), Layer 2 (input
 > inspection, log-only), Layer 3 (sink hardening, log-first) and Layer 4
-> (after-breach behaviour, log-first). 1.9 sharpens detection inside PHP: a
-> log-only Layer 3 rule that judges SQL injection at the query the application
+> (after-breach behaviour, log-first). 1.10 adds guards around PHP itself: on
+> Apache mod_php it ends a worker before PHP can go on in a damaged state
+> (`nested_request`, `aborted_include`; both on by default), an opt-in body gate
+> names the only paths that may receive file uploads, and `input_encoding` logs
+> input that is not valid text in the site's charset. 1.9 sharpens detection
+> inside PHP: a log-only Layer 3 rule that judges SQL injection at the query the application
 > actually sends (`sql_injection_at_query`), `input_reaches_sink` extended to
 > JSON bodies, raw bodies and request headers, sink guards that can no longer
 > be walked past with a non-string argument or a `proc_open` array command,
@@ -39,7 +43,7 @@ can't, or until you can.
 > cleanly, plus preventive Layer-1 multipart limits; against a vulnerable PHP
 > build the PHP2Shell exploit can no longer land with Howdah active. Signed
 > tarballs for PHP 5.4 to 8.6 are on the
-> [v1.9.1 release page](https://github.com/howdah/howdah/releases/tag/v1.9.1).
+> [v1.10.0 release page](https://github.com/howdah/howdah/releases/tag/v1.10.0).
 > See the [changelog](CHANGELOG.md).
 > Defaults may still change.
 > Start in `detect` mode. Not every PHP version has been tested:
@@ -59,8 +63,20 @@ older issues such as CVE-2023-0662) before they exhaust worker memory.
   (`howdah-ext`), with unwinding panics caught at the FFI boundary.
 - Logs are privacy-conscious: shape and counts, not request contents.
 
+From 1.10, Layer 1 also has:
+
+- **A body gate** (`[body_gate]`, off by default): refuse multipart bodies on every
+  path you did not list, before PHP parses them. Run `observe` first.
+- **Two guards for Apache mod_php**, on by default, that end a worker instead of
+  letting it go on with damaged memory: `nested_request` (CVE-2026-151113) and
+  `aborted_include` (CVE-2026-150630, PHP 8.0+, `virtual()` only). The first can
+  break pages that use `xbithack` with `virtual()`; see
+  [docs/config.md](docs/config.md#nested_request).
+
 What it does **not** do: it is not a general-purpose signature WAF, it does not fix the
-underlying PHP bug, and it does not detect XSS. Layer 2 (in 1.1, see below) detects and logs
+underlying PHP bug, it does not make PHP memory-safe, and it does not detect XSS. Native code
+that runs inside the PHP process can go around every hook Howdah has; limit that from outside,
+for example with seccomp or AppArmor/SELinux. Layer 2 (in 1.1, see below) detects and logs
 SQL injection, path traversal and command/code injection in request values, but it does not
 block by default — Layer 1's request-shape limits and the 1.6 out-of-memory backstop are what act out of the
 box. In that default configuration Howdah stops the PHP2Shell exploit (CVE-2026-109618) on unpatched PHP: run
@@ -72,7 +88,8 @@ against a vulnerable build with Howdah active, the exploit does not land. See
 Layer 2 ships in 1.1. It inspects decoded GET/POST/cookie/path values
 for SQL injection, path traversal and command/code injection. It **detects and
 logs; it does not block by default**, and the matched value is never logged.
-Signature inspection is best-effort and can be bypassed. See the `[inspect]`
+Signature inspection is best-effort and can be bypassed. From 1.10 it also logs request
+text that is not valid in the site's charset (`input_encoding`, log only). See the `[inspect]`
 section of [docs/config.md](docs/config.md) and the [CHANGELOG](CHANGELOG.md).
 
 ## Layer 3: sink hardening (1.2, extended in 1.3)

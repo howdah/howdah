@@ -7,12 +7,16 @@
 # "proposed: " lines) and "excepted" lines never do: a detect-mode rule is
 # not tuned to be a ban signal, so arm the rule in Howdah once it is tuned.
 # Lines without a client address (the command line) never count.
+# Two rules do not count although they write "block" lines, because an ordinary
+# visitor can cause them (both are new in Howdah 1.10): multipart_not_allowed (a
+# form on a path that [body_gate] does not list yet) and aborted_include (a
+# timeout or a closed browser during a virtual() include).
 #
 # Checked with CrowdSec v1.7.0 by lab/integration/log_consumers.sh.
 type: leaky
 name: howdah/howdah-blocked
 description: "Requests that Howdah refused, repeatedly, from one address"
-filter: "evt.Meta.log_type == 'howdah' && evt.Meta.howdah_action == 'block' && evt.Meta.source_ip != ''"
+filter: "evt.Meta.log_type == 'howdah' && evt.Meta.howdah_action == 'block' && evt.Meta.howdah_rule not in ['multipart_not_allowed', 'aborted_include'] && evt.Meta.source_ip != ''"
 groupby: evt.Meta.source_ip
 capacity: 2
 leakspeed: 3m

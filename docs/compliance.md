@@ -151,7 +151,9 @@ have their own configuration, so the web check is the one that counts.
 Howdah writes a `self_test` line to the log and adds an `X-Howdah-Selftest`
 header. The second sends 2001 empty form fields, one over the default
 `max_parts` limit, which Howdah refuses with a 403 even in `detect` mode.
-Neither request carries an attack payload.
+Neither request carries an attack payload. With `[body_gate] mode = "block"` (new in
+1.10), use the URL of a path in `multipart_paths`: elsewhere the gate refuses both
+requests first and no `self_test` line is written.
 
 `howdah-check` is a POSIX shell script, and `detect`, `web` and `ini` are
 read-only (the one subcommand that changes files is `quarantine --apply`, see
@@ -234,7 +236,8 @@ order):
 {"action":"log","client_ip":"203.0.113.7","layer":3,"method":"GET","reason":"non-allowlisted command via system","request_id":"1fa7c36ea3c170856","rule":"command_exec","schema":2,"ts":"1792864974151","uri":"/index.php","version":"1.5.0"}
 ```
 
-Layers 1 and 2 write at most one line per request: the most severe hit. Each
+Layers 1 and 2 write at most one line per request: the most severe hit. An
+`input_encoding` line (new in 1.10) can come on top of it. Each
 Layer 3 sink event is its own line.
 
 ### 4. Retention, rotation and shipping off the host

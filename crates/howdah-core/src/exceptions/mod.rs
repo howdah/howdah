@@ -49,12 +49,18 @@ impl Layer {
             | RuleId::OutOfMemory
             | RuleId::StartupFatal
             | RuleId::FatalRecycle
+            | RuleId::NestedRequest
+            | RuleId::AbortedInclude
+            | RuleId::MultipartNotAllowed
             | RuleId::PostTooLarge
             | RuleId::NestingBudget
             | RuleId::ParseMemoryEstimate => Layer::Limits,
-            RuleId::SqlInjection | RuleId::PathTraversal | RuleId::CommandInjection | RuleId::CgiArgInjection | RuleId::StatusInjection => {
-                Layer::Inspect
-            }
+            RuleId::SqlInjection
+            | RuleId::PathTraversal
+            | RuleId::CommandInjection
+            | RuleId::CgiArgInjection
+            | RuleId::StatusInjection
+            | RuleId::InputEncoding => Layer::Inspect,
             RuleId::CommandExec
             | RuleId::Include
             | RuleId::Eval
@@ -203,6 +209,11 @@ impl RuleSelector {
                     rule_name(r)
                 ));
             }
+        }
+        if rule == Some(RuleId::MultipartNotAllowed) {
+            return Err(
+                "multipart_not_allowed takes no exceptions; add the path to [body_gate] multipart_paths".to_string(),
+            );
         }
         Ok(RuleSelector { layer, rule })
     }
@@ -655,7 +666,8 @@ mod tests {
             assert_eq!(rule_by_name(&name), Some(*r), "{name}");
             let l = Layer::of(*r);
             assert!((1..=4).contains(&l.number()));
-            if r.severity() == Severity::Standard {
+            // The body gate's rule is Standard, but its path list is its only exception.
+            if r.severity() == Severity::Standard && *r != RuleId::MultipartNotAllowed {
                 let sel = RuleSelector::parse(&name).unwrap();
                 assert_eq!(sel.layer, l);
                 assert!(sel.covers(*r));

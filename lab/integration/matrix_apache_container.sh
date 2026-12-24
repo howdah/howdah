@@ -113,7 +113,7 @@ EOF
   if echo "$c" | grep -qE '^(403|413)$' && grep -q '"action":"block"' "$LOG"; then record $S "up_progress_$(echo $up|tr A-Z a-z)" PASS "http=$c"; else record $S "up_progress_$(echo $up|tr A-Z a-z)" FAIL "http=$c"; fi
   ap_stop; done
 # detect_standard + detect_critical
-: > "$LOG"; printf 'mode="block"\n[limits]\nmax_parts=100000\nmax_files=200\n[rules]\nmax_files="detect"\n' > "$WORK/ds.toml"; write_ini "$WORK/ds.toml" </dev/null
+: > "$LOG"; printf 'mode="block"\n[limits]\nmax_parts=100000\nmax_files=200\nmax_nesting_levels=100000\n[rules]\nmax_files="detect"\n' > "$WORK/ds.toml"; write_ini "$WORK/ds.toml" </dev/null
 ap_start || record $S detect_standard FAIL down
 c=$(post FloodB0 "$WORK/flood_files.bin")
 if [ "$c" = 200 ] && grep -q '"action":"log"' "$LOG" && ! grep -q '"action":"block"' "$LOG"; then record $S detect_standard PASS "http=200 log"; else record $S detect_standard FAIL "http=$c"; fi

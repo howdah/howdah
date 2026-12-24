@@ -12,6 +12,11 @@
 #   renamed  moved to a new name inside upload_tmp_dir: the renamed file stays.
 #   recycle  recycle_on_fatal, upload then an uncaught Error (7.0+): 0 left.
 #   many     70 uploads, then out-of-memory: exactly 6 left (the table holds 64).
+#   startup-fail-php, startup-fail (php-fpm only): a file part, then a field
+#            that runs PHP out of memory while it is still parsing the body.
+#            Request startup fails and php-fpm shuts the module down and exits.
+#            Without Howdah the upload is left on disk; with it (oom_exit =
+#            false, so only MSHUTDOWN can act) 0 files are left.
 #
 # Args: $1 cargo feature (php5|php7|php8); $2 results TSV; $3 fpm|apache.
 # Rows: phpver <TAB> sapi <TAB> scenario <TAB> PASS|FAIL|SKIP <TAB> detail
@@ -64,9 +69,13 @@ limits() { printf '[limits]\nmax_files = 500\nmax_parts = 5000\n'; }
 limits > "$WORK/default.toml"
 { echo 'oom_exit = false'; limits; } > "$WORK/oomoff.toml"
 { echo 'recycle_on_fatal = true'; limits; } > "$WORK/recycle.toml"
+# The memory-estimate rule refuses this body even under detect, so it is off:
+# PHP, not Howdah, must be what stops the startup-fail request.
+{ echo 'oom_exit = false'; limits; printf '[rules]\nparse_memory_estimate = "off"\n'; } > "$WORK/startup.toml"
 
 # ---- the server ---------------------------------------------------------------
 INI="memory_limit=32M display_errors=0 log_errors=1 max_file_uploads=100 upload_tmp_dir=$UP
+error_log=$WORK/php.err post_max_size=64M
 extension=$WORK/howdah.so howdah.log=$LOG"
 FPMPID=""
 : > "$WORK/fpm.out"; : > "$WORK/ap.err"
@@ -96,7 +105,7 @@ wait_up() {
     _j=$((_j+1)); [ "$_j" -gt 100 ] && return 1; sleep 0.1
   done
 }
-server_start() { # $1 = howdah.config
+server_start() { # $1 = howdah.config, or "none" to run without Howdah
   if [ "$MODE" = apache ]; then
     { for kv in $INI; do echo "$kv"; done; echo "howdah.config=$1"; } > "$CONFD/zz-howdah.ini"
     apache2ctl start 2>"$WORK/ap.err"
@@ -113,7 +122,10 @@ pm = static
 pm.max_children = 1
 catch_workers_output = yes
 CONF
-    _d=""; for kv in $INI howdah.config="$1"; do _d="$_d -d $kv"; done
+    _d=""
+    for kv in $INI howdah.config="$1"; do
+      case "$1:$kv" in none:extension=*|none:howdah.*) ;; *) _d="$_d -d $kv" ;; esac
+    done
     # shellcheck disable=SC2086
     php-fpm -R -F -y "$WORK/fpm.conf" $_d > "$WORK/fpm.out" 2>&1 &
     FPMPID=$!
@@ -188,6 +200,32 @@ else
   server_start "$WORK/recycle.toml"
   send error 2
   check recycle '[ "$SEEN" = 2 ] && has "\"rule\":\"fatal_recycle\"" && replaced && [ "$LEFT" = 0 ]'
+  server_stop
+fi
+# mod_php does not shut the module down when request startup fails, so this is
+# php-fpm only.
+if [ "$MODE" = fpm ]; then
+  # A field bigger than memory_limit, after the file part.
+  head -c 40000000 /dev/zero | tr '\0' a > "$FILES/big"
+  startup_send() {
+    rm -rf "${UP:?}"/* "${MARK:?}"; : > "$LOG"; : > "$WORK/php.err"
+    P0=$(pid_now)
+    CODE=$(curl -s -m 60 -o "$B" -w '%{http_code}' -F "f1=@$FILES/f1" -F "big=<$FILES/big" "$URL/up.php" 2>/dev/null)
+    P1=$(pid_now)
+    SEEN=$(cat "$MARK" 2>/dev/null || echo none)
+    LEFT=$(ls -A "$UP" | wc -l | tr -d ' ')
+  }
+  # PHP ran out of memory before the script, and the worker is gone.
+  failed_startup() { [ "$SEEN" = none ] && grep -q 'Allowed memory size' "$WORK/php.err" && replaced; }
+
+  server_start none
+  startup_send
+  check startup-fail-php 'failed_startup && [ "$LEFT" = 1 ]'
+  server_stop
+
+  server_start "$WORK/startup.toml"
+  startup_send
+  check startup-fail 'failed_startup && [ "$LEFT" = 0 ] && ! has "\"action\":\"block\""'
   server_stop
 fi
 echo "== [$PHPVER] $S rows done ==" >&2

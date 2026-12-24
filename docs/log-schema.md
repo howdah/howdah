@@ -145,9 +145,11 @@ allocator the log writer uses may itself fail, so the line can be lost — the
 worker still exits (fail-stop).
 
 `fatal_recycle` is the same kind of line for `recycle_on_fatal`: `action: "block"`
-when the worker was ended, `"log"` with `recycle_observe = true`. When the error
-came after the script had ended, `client_ip`, `method` and `uri` are empty and the
-`reason` names no file.
+when the worker was ended, `"log"` with `recycle_observe = true`. `client_ip`,
+`method` and `uri` are always empty. The `reason` names the file and line of the
+error, but not when the error came after the script had ended. With `"block"`, PHP's
+own error log has no message for that error, because the worker ends first; with
+`"log"` it has.
 
 `nested_request` and `aborted_include` (Apache mod_php only, new in 1.10) are
 written just before Howdah ends a worker. Both are always `action: "block"`, and the
@@ -167,9 +169,10 @@ An ordinary visitor can cause them on some sites; see
 With `mode = "block"` it is `action: "block"` with the reason `multipart body refused:
 path is not in [body_gate] multipart_paths`. With `mode = "observe"` it is a
 proposal, always `action: "log"`: `proposed: [body_gate] multipart_paths =
-['/orders/*/files']`. As in every line, `uri` is the path the SAPI reports, which
-under php-fpm is the script (`/index.php`), not always the path the client asked for.
-The gate itself judges the client's path, and a proposal names that one.
+['/orders/*/files']`. In both, `uri` is the path the client asked for, as it was sent
+(still percent-encoded), without the query string and cut at 512 bytes. Other rules
+log the path the SAPI reports, which under php-fpm is the script (`/index.php`). A
+gate line does so only when the server passes no `REQUEST_URI`.
 
 The Layer 4 file guards (`file_delete`, `secret_read`, and the upload tier of
 `php_write`) write a `reason` that names the guarded function, a path

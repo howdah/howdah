@@ -5,6 +5,11 @@
 # other hop a forged header is ignored; without mod_remoteip, client_ip is
 # the hop and the header changes nothing.
 #
+# It also leaves two kinds of block line in /out/ap-events.log for the fail2ban
+# and CrowdSec halves:
+#   198.51.100.16  4 aborted virtual() includes  -> aborted_include, not counted
+#   198.51.100.17  4 nested PHP requests         -> nested_request, counted
+#
 # Args: $1 cargo feature (php7|php8); $2 results TSV.
 set -u
 FEATURE="${1:-php8}"
@@ -65,3 +70,25 @@ c3=$(refused 198.51.100.22 --interface 127.0.0.2)
 check remoteip_untrusted_hop "$c3 $(n '"action":"block","client_ip":"127\.0\.0\.2"') $(n '198\.51\.100\.22')" "403 1 0" \
   "mod_remoteip, request from untrusted 127.0.0.2: client_ip 127.0.0.2, forged 198.51.100.22 in no line"
 ap_stop
+
+# ---- lines of the guards that end a worker -----------------------------------
+mkdir -p "$DOCROOT/xb"
+echo '<?php echo "a-"; virtual("/abort.php"); echo "-b";' > "$DOCROOT/outer.php"
+echo '<?php trigger_error("lab", E_USER_ERROR);' > "$DOCROOT/abort.php"
+echo '<?php echo "a-"; virtual("/index.php"); echo "-b";' > "$DOCROOT/xb/page.html"
+chmod 755 "$DOCROOT/xb/page.html"
+printf '<Directory %s/xb>\n  php_admin_flag xbithack on\n</Directory>\n' "$DOCROOT" > /etc/apache2/conf-enabled/zz-xb.conf
+ap_start || { record $S ap_start_guards FAIL "apache down"; exit 1; }
+: > "$LOG"
+for _ in 1 2 3 4; do
+  curl -s -m 30 -o /dev/null -H 'X-Forwarded-For: 198.51.100.16' http://127.0.0.1/outer.php
+  curl -s -m 30 -o /dev/null -H 'X-Forwarded-For: 198.51.100.17' http://127.0.0.1/xb/page.html
+done
+check aborted_include_lines "$(n '"action":"block","client_ip":"198\.51\.100\.16".*"rule":"aborted_include"')" 4 \
+  "4 block lines for 198.51.100.16, rule aborted_include"
+check nested_request_lines "$(n '"action":"block","client_ip":"198\.51\.100\.17".*"rule":"nested_request"')" 4 \
+  "4 block lines for 198.51.100.17, rule nested_request"
+check guard_lines_only "$(n .)" 8 "no other line"
+ap_stop
+cat "$LOG" > /out/ap-events.log
+chmod 644 /out/ap-events.log

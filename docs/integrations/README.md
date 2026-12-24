@@ -59,16 +59,17 @@ hop. Also put the proxy's address in the ban tool's ignore list.
 
 ## Refusals that a normal visitor can cause
 
-Three rules from 1.10 write `block` lines that do not always mean an attack. Look at
-your log for them before you ban on it:
+Three rules from 1.10 write `block` lines that do not always mean an attack.
 
-- `multipart_not_allowed`: someone used a form whose path is missing from
-  `[body_gate] multipart_paths`. Finish the `observe` phase first.
-- `nested_request`: an `xbithack` page that calls `virtual()` (mod_php only).
-- `aborted_include`: a visitor left, or a script timed out, during a `virtual()`
-  include (mod_php only).
+| Rule | What a normal visitor does | Counted by the fail2ban and CrowdSec files here |
+|---|---|---|
+| `multipart_not_allowed` | sends a form whose path is missing from `[body_gate] multipart_paths` | no |
+| `aborted_include` | leaves, or waits until a script times out, during a `virtual()` include (mod_php only) | no |
+| `nested_request` | opens an `xbithack` page that calls `virtual()` (mod_php only) | yes |
 
-[config.md](../config.md#nested_request) says what to do about each.
+If you have such `xbithack` pages, change them or set `nested_request = false` before
+you ban ([config.md](../config.md#nested_request)). If you installed these files
+before 1.10, copy them again: the old ones count all three rules.
 
 ## Trust in the log
 
@@ -91,7 +92,8 @@ sudo fail2ban-regex /var/log/howdah/events.log /etc/fail2ban/filter.d/howdah.con
 ```
 
 The jail bans an address for an hour after 3 refused requests within 10
-minutes, with your default `banaction`. Only `"action":"block"` lines count.
+minutes, with your default `banaction`. Only `"action":"block"` lines count, except
+those of `multipart_not_allowed` and `aborted_include` (above).
 Detect-mode lines (`log`), observe's `proposed: ` lines (Layer 3 and Layer 4)
 and `excepted` lines never do. A detect-mode rule is not tuned to be a ban signal: tune it, then arm
 it in Howdah. Lines with an empty `client_ip` (the command line) never match.
@@ -118,7 +120,7 @@ The parser reads each field by name, takes the event time from `ts`, and sets
 (capacity 2, leaking one every 3 minutes), so 3 refused requests in quick
 succession raise an alert. Your profiles turn the alert into a decision (the
 default profile bans for 4 hours), and a remediation component (bouncer)
-applies it. As with fail2ban, only `block` lines count. CrowdSec's
+applies it. As with fail2ban, only `block` lines count, except those two rules. CrowdSec's
 `crowdsecurity/whitelists` parser ignores private and loopback addresses.
 
 With `[log] destination = "syslog"`, your existing syslog acquisition already

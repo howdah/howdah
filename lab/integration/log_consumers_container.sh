@@ -26,6 +26,8 @@
 #   198.51.100.15  4 refused (command_injection armed) whose POST variable
 #                  NAME is a"client_ip":"192.0.2.66": the line carries that
 #                  text escaped, and nothing may ban 192.0.2.66
+#   198.51.100.18  4 multipart bodies on an unlisted path (body gate) -> action
+#                  "block", but neither tool counts multipart_not_allowed
 #
 # Args: $1 cargo feature (php5|php7|php8); $2 results TSV.
 # Leaves the event log at /out/events.log for the host half.
@@ -67,6 +69,10 @@ exceptions_log = true
 
 [limits]
 max_input_vars = 50
+
+[body_gate]
+mode = "block"
+multipart_paths = []
 
 [inspect.rule_modes]
 command_injection = "block"
@@ -118,6 +124,10 @@ forged()  { curl -s -m 30 -o "$B" -w '%{http_code}' -H "X-Forwarded-For: $2" \
     --data-urlencode 'a%22client_ip%22%3A%22192.0.2.66%22=; cat /etc/passwd' \
     "http://127.0.0.1:$1/" 2>/dev/null || echo 000; }
 
+# a small form as multipart, on a path the body gate does not list
+gated()   { curl -s -m 30 -o "$B" -w '%{http_code}' -H "X-Forwarded-For: $2" \
+    -F name=value "http://127.0.0.1:$1/contact/send" 2>/dev/null || echo 000; }
+
 codes=""
 for _ in 1 2 3 4; do codes="$codes $(refused 8081 198.51.100.9)"; done
 for _ in 1 2 3 4 5; do codes="$codes $(sqli 8081 198.51.100.10)"; done
@@ -126,8 +136,9 @@ for _ in 1 2 3 4; do codes="$codes $(sink 8081 198.51.100.12)"; done
 for _ in 1 2 3 4; do codes="$codes $(refused 8080 198.51.100.13)"; done
 for _ in 1 2 3 4; do codes="$codes $(refused 8081 198.51.100.14 --interface 127.0.0.2)"; done
 for _ in 1 2 3 4; do codes="$codes $(forged 8081 198.51.100.15)"; done
-want=" 403 403 403 403 200 200 200 200 200 200 200 200 200 200 200 200 200 403 403 403 403 403 403 403 403 403 403 403 403"
-if [ "$codes" = "$want" ]; then record $S http_codes PASS "29 requests answered as expected (403 for the refused ones)"
+for _ in 1 2 3 4; do codes="$codes $(gated 8081 198.51.100.18)"; done
+want=" 403 403 403 403 200 200 200 200 200 200 200 200 200 200 200 200 200 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403 403"
+if [ "$codes" = "$want" ]; then record $S http_codes PASS "33 requests answered as expected (403 for the refused ones)"
 else record $S http_codes FAIL "got:$codes"; fi
 
 # n <grep -E pattern>: number of event lines matching
@@ -157,7 +168,9 @@ check l3_observe_proposes_and_never_blocks "$_l3" 4 \
   "[sinks] observe with command_exec armed: 4 Layer 3 proposed lines for 198.51.100.12, action log, script field present"
 check forged_name_escaped "$(n '"action":"block","client_ip":"198\.51\.100\.15".*a\\"client_ip\\":\\"192\.0\.2\.66\\"')" 4 \
   "4 block lines for 198.51.100.15 whose reason carries the forged name, quotes escaped"
-check no_other_blocks "$(n '"action":"block"')" 16 "16 block lines in all, none for .10/.11/.12"
+check gate_lines_are_block "$(n '"action":"block","client_ip":"198\.51\.100\.18".*"rule":"multipart_not_allowed".*"uri":"/contact/send"|"action":"block","client_ip":"198\.51\.100\.18".*"rule":"multipart_not_allowed".*"uri":"\\/contact\\/send"')" 4 \
+  "body gate: 4 block lines for 198.51.100.18, rule multipart_not_allowed, uri /contact/send"
+check no_other_blocks "$(n '"action":"block"')" 20 "20 block lines in all, none for .10/.11/.12"
 
 # Every line is one JSON object of schema 2 written by this build.
 _ver=$(sed -n 's/^version *= *"\(.*\)"/\1/p' /src/Cargo.toml | head -1)

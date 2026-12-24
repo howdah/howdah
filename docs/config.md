@@ -98,19 +98,23 @@ mod_php setup.
 
 **What it costs.** The request that hit the error loses its response. The visitor
 gets a 502 behind nginx, or a closed connection on mod_php, instead of your error
-page. On an application that hits such errors often, that is visible, and each one
-also costs a new worker. Set `recycle_observe = true` together with
-`recycle_on_fatal = true` first: Howdah then only logs what it would have done, and
-you can count.
+page. **PHP's own error log loses the message too:** the worker ends before PHP
+writes it. All that is left of an uncaught error, a failed `require` or a timeout is
+Howdah's line with the file and line number, without the error text. Each such error
+also costs a new worker.
+
+Set `recycle_observe = true` together with `recycle_on_fatal = true` first. Howdah
+then only logs what it would have done, so you can count, and PHP still writes its
+own message and sends its error page.
 
 It runs on web servers only, never on the command line. Unlike `oom_exit` it does
 **not** turn itself off on a PHP that has the out-of-memory fix, because 8.3.36,
 8.4.27 and 8.5.12 have that fix and still have CVE-2026-129481. Turn it off
 yourself once your PHP has all three fixes. A global `mode = "off"` disables it.
 
-Each event is one `fatal_recycle` line. If the error came after the script had
-ended, while PHP was cleaning up, the line has no client address, method, path or
-file, and PHP's own log has no entry for it either.
+Each event is one `fatal_recycle` line. It never has a client address, method or
+path. Its `reason` ends with the file and line of the error; if the error came after
+the script had ended, while PHP was cleaning up, those are missing as well.
 
 Tested with `lab/integration/recycle.sh`. For CVE-2026-129182 the lab does not run
 the PHP bug itself. A test extension raises a fatal error at the same point, while
@@ -129,7 +133,9 @@ itself fails) both log and `_exit` cleanly.
 nested_request = true   # true (default) | false
 ```
 
-New in 1.10. Apache mod_php only; it does nothing on php-fpm, php-cgi or the
+New in 1.10. Needs Howdah 1.10 or later; older versions reject the file (see
+[`on_invalid_config`](#on_invalid_config)). Apache mod_php only; it does nothing on
+php-fpm, php-cgi or the
 command line. Under mod_php, Apache can start a second PHP request inside a worker
 that is still busy with the first one. PHP is not built for that, and on a PHP
 without the fix for CVE-2026-151113 the first request then goes on with memory that
@@ -162,7 +168,8 @@ in the 5.6 image does not start a second request there.
 aborted_include = true   # true (default) | false
 ```
 
-New in 1.10. Apache mod_php with PHP 8.0 or later only. A script can include another
+New in 1.10. Needs Howdah 1.10 or later; older versions reject the file.
+Apache mod_php with PHP 8.0 or later only. A script can include another
 Apache page with `virtual()`. If a PHP script included that way is aborted, a PHP
 without the fix for CVE-2026-150630 returns to the outer script although its memory
 is already gone. Howdah ends the worker instead.
@@ -181,15 +188,19 @@ request is skipped by this guard as well.
 
 `phpinfo()` row: `Aborted include guard (aborted_include)`.
 
-Tested on mod_php 8.3.30 (`lab/integration/aborted_include.sh`). On 8.4 and 8.6 we
-only checked that Howdah builds and loads. On 7.4 the guard stays off, as intended.
+Tested on mod_php 8.3.30 (`lab/integration/aborted_include.sh`). On 7.4 the guard
+stays off, as intended. On 8.4 and 8.6 we only built Howdah and loaded it on the
+command line, where this guard is never active. A PHP with upstream's fix for
+`virtual()` should not need the guard; that comes from reading PHP's source, not from
+a lab.
 
 > **If you ban addresses from the log.** `nested_request` and `aborted_include`
 > write `block` lines with the visitor's address, and an ordinary visitor can cause
 > them: by opening an `xbithack` page, or by closing the browser during an include.
-> The sample fail2ban and CrowdSec setups ban after three `block` lines in ten
-> minutes. If you see such lines from normal traffic, fix the page or turn the guard
-> off before you ban on it.
+> The sample fail2ban and CrowdSec setups from 1.10 skip `aborted_include` and count
+> `nested_request`. If you have `xbithack` pages, fix them or turn that guard off
+> before you ban. If you copied the samples earlier, or wrote your own rules, skip
+> `aborted_include` there too.
 
 ### Uploaded files when a worker is ended
 
@@ -343,7 +354,8 @@ The core also accepts the Layer 2 and 3 names (`sql_injection`,
 `path_traversal`, `command_injection`, `command_exec`, `include`, `eval`,
 `unserialize`) under `[rules]`, but the extension does not read them there:
 set Layer 2 classes in `[inspect.rule_modes]` and sinks in `[sinks.<sink>]
-mode`. The same goes for `out_of_memory`, `startup_fatal`, `fatal_recycle`,
+mode`. Nor does it read `input_encoding` there: use
+`[inspect] encoding`. The same goes for `out_of_memory`, `startup_fatal`, `fatal_recycle`,
 `nested_request` and `aborted_include`: they are switched by the top-level keys above.
 `multipart_not_allowed` under `[rules]` is a config error; use
 [`[body_gate]`](#body_gate--which-paths-may-receive-uploads-off-by-default).
@@ -369,6 +381,8 @@ without logging in, and several serious PHP bugs were in that parser. The body g
 lets you say which paths accept multipart bodies. On all others the request is
 refused before PHP parses the body.
 
+Needs Howdah 1.10 or later; older versions reject the file, table and all.
+
 ```toml
 [body_gate]
 mode = "off"            # off (default) | observe | block
@@ -376,8 +390,8 @@ multipart_paths = []    # the paths that may receive multipart bodies
 ```
 
 - `off`: nothing is checked.
-- `observe`: nothing is refused. Howdah logs a proposal for each path that received
-  a multipart body and is not listed yet.
+- `observe`: nothing is refused. Howdah logs a proposal for most unlisted paths that
+  receive a multipart body. Some paths get none; see step 4 below.
 - `block`: a multipart body on a path that is not listed gets a 403 with the
   "Howdah blocked" page. The script does not run, no temporary file is written and
   no upload-progress entry is made. The log gets a `multipart_not_allowed` line.
@@ -412,13 +426,25 @@ screens work this way. That is why you run `observe` first.
    had a status below 400. Many applications send everything through one `index.php`
    and answer 200 to any path, also to one that a scanner made up. List a path only
    if you know the form behind it.
-4. Put the paths in `multipart_paths`, set `mode = "block"` and restart php-fpm or
+4. Look for paths that got no proposal. **No new proposals does not prove that the list
+   is complete.** Howdah proposes nothing when
+
+   - the path has a character other than `A-Z a-z 0-9 _ . ~ / -`, or is longer than
+     255 bytes;
+   - the answer had a status of 400 or higher, for example an upload form that failed
+     while you watched, or Howdah refused the request for another reason;
+   - the worker has already proposed 256 different paths (it says so in one line);
+   - the web server does not pass `REQUEST_URI` to PHP.
+
+   `block` refuses all of these unless you list them. So compare your list with the
+   POST requests in the web server's access log, or with the routes of your
+   application. Look for upload URLs with unusual characters. A path with a `%` cannot
+   be listed at all: change that URL, or do not use `block`.
+5. Put the paths in `multipart_paths`, set `mode = "block"` and restart php-fpm or
    Apache.
 
 A path is proposed once per worker, so the same proposal can appear several times. A
-part of the path that is only digits becomes `*`, except the first part. Paths with
-unusual characters, or longer than 255 bytes, are not proposed. After 256 different
-paths a worker stops proposing and says so in one line.
+part of the path that is only digits becomes `*`, except the first part.
 
 ### How paths are compared
 
@@ -440,8 +466,8 @@ multipart_paths = [
   path. `/shop/*/upload` therefore matches `/shop/admin.php/upload`. Write the full
   path where you can.
 - Under `block`, a multipart body is always refused on a path that contains `%`, a
-  backslash, `//`, a `.` or `..` part, `#` or a control character, whatever the list
-  says. Such a path can mean something else to the web server than to Howdah. You
+  backslash, `//`, a `.` or `..` part, `#` or a control character, or that is not
+  valid UTF-8, whatever the list says. Such a path can mean something else to the web server than to Howdah. You
   cannot list one either: it is a config error. If your upload URLs contain encoded
   characters, the gate cannot allow them.
 
@@ -453,14 +479,14 @@ multipart_paths = [
   because Howdah then has no list. Check the file before you deploy it.
 - `multipart_not_allowed` is not accepted in `[rules]` or `[[exceptions]]`. Use
   `mode` and `multipart_paths`.
-- **Finding a refused path.** Under php-fpm the `uri` in the log line is the script,
-  which is `/index.php` for many applications. Look up the client's path in the web
-  server's access log, by time and address.
+- **Finding a refused path.** The `uri` in the log line is the path the client asked
+  for, so you can see what to list. It is cut after 512 bytes.
 - **`howdah-check web`** sends its two test requests as multipart. Under `block`, give
   it the URL of a listed path. On another path the gate answers first, and the tool
   reports the marker as not flagged.
-- **Bans.** A refusal is a `block` line with the visitor's address. If you ban
-  addresses from the log, a path you forgot to list can get normal visitors banned.
+- **Bans.** A refusal is a `block` line with the visitor's address, and a path you
+  forgot to list causes them for normal visitors. The sample fail2ban and CrowdSec
+  setups from 1.10 skip `multipart_not_allowed`. Do the same in your own rules.
 - Behind nginx, a large refused body makes nginx close its connection to php-fpm. The
   client still gets the 403.
 - **Not checked:** a body the script reads itself with `request_parse_body()` (PHP 8.4
@@ -571,14 +597,15 @@ path (`uri`). The path to `block` is:
 
 ### `input_encoding` — text that is not valid in the site's charset (log only)
 
-New in 1.10, on by default. **It only writes log lines.** It refuses nothing,
+New in 1.10, on by default. The two settings below need Howdah 1.10 or later; older
+versions reject the file. **It only writes log lines.** It refuses nothing,
 changes nothing in the request and does not fix a PHP bug. There is no `"block"` for
 it yet, because we have no figures from real sites on how often normal visitors
 cause a line.
 
 Several attacks on PHP and on databases use text that is broken in the site's
-charset: half a multibyte character, or a NUL byte in the middle of a word. Normal
-browsers do not send that to a site that is set up correctly. Howdah logs a GET or
+charset: half a multibyte character, or a NUL byte in the middle of a word. On a site
+that uses UTF-8 and says so, normal browsers do not send that. Howdah logs a GET or
 POST value (form fields of a multipart body included) or a request path when it is
 not valid in the site's charset, or holds a NUL byte. The line names the variable,
 never its value:

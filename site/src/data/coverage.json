@@ -638,9 +638,9 @@
     {
       "cve": "CVE-2026-109619",
       "title": "request state left half-built by a fatal error",
-      "does": "Recycles the worker after such an error (recycle_on_fatal)",
-      "def": "opt-in (recycle_on_fatal)",
-      "caveat": "Partial: opt-in; the visitor who hit the error gets no response. Lab with ordinary fatal errors, not the exploit, on php-fpm and mod_php"
+      "does": "Ends the worker when PHP runs out of memory or a request fails to start (oom_exit); after other fatal errors only with recycle_on_fatal",
+      "def": "oom_exit on; recycle_on_fatal opt-in",
+      "caveat": "Partial. oom_exit acts on unpatched PHP only. Lab with ordinary errors, not the exploit, on php-fpm and mod_php: running out of memory, and other fatal errors with recycle_on_fatal. Other errors while a request starts are covered by unit tests only. The visitor who hit the error gets no response"
     },
     {
       "cve": "CVE-2026-129182",

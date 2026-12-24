@@ -7,18 +7,19 @@
 #      in client_ip with and without nginx's realip module, and a known mix of
 #      block / log / excepted / proposed lines from documentation addresses
 #      (proposed lines from both observe modes: [behavior] and [sinks]).
-#   2. fail2ban (docs/integrations/fail2ban/): fail2ban-regex matches exactly
-#      the block lines, also in the syslog form (rsyslog's traditional and
+#   2. Apache mod_php (log_consumers_apache_container.sh): client_ip with and
+#      without mod_remoteip, and block lines of the two mod_php guards.
+#   3. fail2ban (docs/integrations/fail2ban/): fail2ban-regex matches exactly
+#      the block lines that count (not multipart_not_allowed and
+#      aborted_include, which an ordinary visitor can cause), also in the syslog form (rsyslog's traditional and
 #      RFC 3339 prefixes), and a live fail2ban with the shipped filter and jail
 #      (only banaction swapped for "dummy": no firewall in a container) bans
 #      exactly the addresses with 3+ blocks, and never a proxy address, a
 #      log-only, excepted or proposed address, or one forged inside a value.
-#   3. CrowdSec (docs/integrations/crowdsec/): every line parses, in the file
+#   4. CrowdSec (docs/integrations/crowdsec/): every line parses, in the file
 #      and the syslog form (through the hub's syslog-logs parser), and a live
 #      agent with the shipped acquisition, parser and scenario makes ban
 #      decisions for exactly those addresses.
-#   4. Apache mod_php (log_consumers_apache_container.sh): client_ip with and
-#      without mod_remoteip.
 #
 # Usage (repo root): lab/integration/log_consumers.sh [minor]   (default 8.3)
 # Needs the howdah-dev-php<minor> and howdah-dev-apache-php<minor> images
@@ -58,20 +59,32 @@ docker rm -f "$C_NGX" "$C_FPM" >/dev/null 2>&1 || true
 EV="$VOUT/events.log"
 [ -s "$EV" ] || { row capture events FAIL "no event log captured"; cat "$ALL"; exit 1; }
 
-# The addresses the fail2ban jail and the CrowdSec scenario must ban: 3+ block
-# lines each, not loopback (the stand-in for a proxy). Anything else banned is
-# a failure.
-WANT_BANNED="198.51.100.15 198.51.100.9"
-NEVER="198.51.100.10 198.51.100.11 198.51.100.12 198.51.100.13 198.51.100.14 192.0.2.66"
+# ---- 2. Apache mod_php with and without mod_remoteip --------------------------
+echo "== $V: Apache mod_php (howdah-dev-apache-php$V) =="
+docker run --rm -v "$ROOT":/src:ro -v "$VOUT":/out -v "howdah-refusal-target-ap-$V":/tmp/t \
+  -e CARGO_TARGET_DIR=/tmp/t "howdah-dev-apache-php$V" \
+  sh /src/lab/integration/log_consumers_apache_container.sh "$FEAT" /out/rows-ap.tsv \
+  || row apache driver FAIL "container script exited non-zero"
+cat "$VOUT/rows-ap.tsv" >> "$ALL" 2>/dev/null || true
+[ -s "$VOUT/ap-events.log" ] || { row capture ap_events FAIL "no Apache event lines captured"; cat "$ALL"; exit 1; }
+cat "$EV" "$VOUT/ap-events.log" > "$VOUT/all-events.log"
+EV="$VOUT/all-events.log"
 
-# ---- 2. fail2ban ---------------------------------------------------------------
+# The addresses the fail2ban jail and the CrowdSec scenario must ban: 3+ block
+# lines each, not loopback (the stand-in for a proxy), and not only lines of
+# multipart_not_allowed (.18) or aborted_include (.16). Anything else banned is a
+# failure.
+WANT_BANNED="198.51.100.15 198.51.100.17 198.51.100.9"
+NEVER="198.51.100.10 198.51.100.11 198.51.100.12 198.51.100.13 198.51.100.14 198.51.100.16 198.51.100.18 192.0.2.66"
+
+# ---- 3. fail2ban ---------------------------------------------------------------
 echo "== fail2ban ($F2B_IMAGE) =="
 F2B="$VOUT/f2b"; mkdir -p "$F2B/log"; chmod 777 "$F2B/log"
 docker run --rm --entrypoint fail2ban-regex -v "$INT/fail2ban":/f2b:ro -v "$VOUT":/d:ro "$F2B_IMAGE" \
-  -o ip /d/events.log /f2b/filter.d/howdah.conf > "$F2B/regex-ips.txt" 2>&1 || true
+  -o ip /d/all-events.log /f2b/filter.d/howdah.conf > "$F2B/regex-ips.txt" 2>&1 || true
 got=$(sort "$F2B/regex-ips.txt" | uniq -c | awk '{printf "%s=%s ", $2, $1}')
-want="127.0.0.1=4 127.0.0.2=4 198.51.100.15=4 198.51.100.9=4 "
-if [ "$got" = "$want" ]; then row fail2ban regex_matches_block_lines PASS "fail2ban-regex: $got(the 16 block lines, no other)"
+want="127.0.0.1=4 127.0.0.2=4 198.51.100.15=4 198.51.100.17=4 198.51.100.9=4 "
+if [ "$got" = "$want" ]; then row fail2ban regex_matches_block_lines PASS "fail2ban-regex: $got(20 of the 28 block lines: not the 8 of .16 and .18)"
 else row fail2ban regex_matches_block_lines FAIL "fail2ban-regex: got '$got' want '$want'"; fi
 # The same lines in the syslog form as rsyslog writes them to a file, with its
 # traditional and its RFC 3339 timestamp (the prefix is added here; the JSON is
@@ -105,11 +118,11 @@ while [ "$i" -lt 30 ]; do
 done
 docker exec "$C_F2B" fail2ban-client status howdah > "$F2B/status.txt" 2>&1 || true
 docker logs "$C_F2B" > "$F2B/fail2ban.log" 2>&1 || true
-if [ "$banned" = "$WANT_BANNED" ]; then row fail2ban live_bans PASS "banned exactly: $banned (127.0.0.x in ignoreip; .10 log, .11 excepted, .12 proposed, 192.0.2.66 forged: not banned)"
+if [ "$banned" = "$WANT_BANNED" ]; then row fail2ban live_bans PASS "banned exactly: $banned (127.0.0.x in ignoreip; .10 log, .11 excepted, .12 proposed, .16 aborted_include, .18 multipart_not_allowed, 192.0.2.66 forged: not banned)"
 else row fail2ban live_bans FAIL "banned '$banned', want '$WANT_BANNED' (see $F2B/status.txt)"; fi
 docker rm -f "$C_F2B" >/dev/null 2>&1 || true
 
-# ---- 3. CrowdSec ---------------------------------------------------------------
+# ---- 4. CrowdSec ---------------------------------------------------------------
 echo "== CrowdSec ($CS_IMAGE) =="
 CS="$VOUT/crowdsec"; mkdir -p "$CS/log"; chmod 777 "$CS/log"
 : > "$CS/log/events.log"; chmod 666 "$CS/log/events.log"
@@ -160,17 +173,9 @@ docker exec "$C_CS" cscli decisions list > "$CS/decisions.txt" 2>&1 || true
 docker exec "$C_CS" cscli alerts list > "$CS/alerts.txt" 2>&1 || true
 docker logs "$C_CS" > "$CS/crowdsec.log" 2>&1 || true
 if [ "$dec" = "$WANT_BANNED" ] && grep -q 'howdah/howdah-blocked' "$CS/alerts.txt"; then
-  row crowdsec live_decisions PASS "ban decisions exactly for: $dec, from howdah/howdah-blocked (loopback whitelisted; .10/.11/.12/192.0.2.66 none)"
+  row crowdsec live_decisions PASS "ban decisions exactly for: $dec, from howdah/howdah-blocked (loopback whitelisted; .10/.11/.12/.16/.18/192.0.2.66 none)"
 else row crowdsec live_decisions FAIL "decisions '$dec', want '$WANT_BANNED' (see $CS/decisions.txt, alerts.txt)"; fi
 docker rm -f "$C_CS" >/dev/null 2>&1 || true
-
-# ---- 4. Apache mod_php with and without mod_remoteip --------------------------
-echo "== $V: Apache mod_php (howdah-dev-apache-php$V) =="
-docker run --rm -v "$ROOT":/src:ro -v "$VOUT":/out -v "howdah-refusal-target-ap-$V":/tmp/t \
-  -e CARGO_TARGET_DIR=/tmp/t "howdah-dev-apache-php$V" \
-  sh /src/lab/integration/log_consumers_apache_container.sh "$FEAT" /out/rows-ap.tsv \
-  || row apache driver FAIL "container script exited non-zero"
-cat "$VOUT/rows-ap.tsv" >> "$ALL" 2>/dev/null || true
 
 for ip in $NEVER; do
   if grep -q "$ip" "$F2B/status.txt" "$CS/decisions.txt" 2>/dev/null; then row all "never_banned_$ip" FAIL "$ip appears in a fail2ban or CrowdSec ban"; fi

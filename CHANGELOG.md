@@ -10,8 +10,9 @@ All notable changes to Howdah are documented here. The format follows
 - **Body gate** (`[body_gate]`, off by default): say which paths may receive
   `multipart/form-data` bodies. With `mode = "block"` every other path answers 403
   before PHP parses the body, so no temporary file and no upload-progress entry is
-  made. `mode = "observe"` refuses nothing and logs a proposed `multipart_paths`
-  entry for each path that would need one. A listed path accepts multipart from
+  made. `mode = "observe"` refuses nothing and logs proposed `multipart_paths`
+  entries. It cannot propose every path, so check your list against the access log
+  before you block. A listed path accepts multipart from
   anyone, before your application checks a login. New rule `multipart_not_allowed`.
   Lab: `lab/integration/body_gate.sh`, php-fpm and CLI server on PHP 5.4 to 8.6,
   mod_php on 5.6, 7.4 and 8.3.
@@ -33,6 +34,11 @@ All notable changes to Howdah are documented here. The format follows
 
 Check these before you upgrade:
 
+- **New settings need 1.10:** `nested_request`, `aborted_include`, `[body_gate]` and
+  `[inspect] encoding` and `charset`. Older versions reject a file that has one of
+  them and run on their defaults instead (block mode, unless `on_invalid_config` says
+  `"off"`). Upgrade every server first, and remove the
+  keys before you go back to an older version.
 - **mod_php with `xbithack`:** an executable `.html` page that calls `virtual()` on a
   PHP file really starts a second PHP request, so `nested_request` now ends the
   worker and the visitor gets an incomplete page. Such pages seemed to work on PHP
@@ -44,8 +50,10 @@ Check these before you upgrade:
   Layers 1 and 2 write per request, and they use the `[log] exec` rate limit.
 - **New `block` lines by default on mod_php:** `nested_request` and
   `aborted_include`. A normal visitor can cause them, for example by closing the
-  browser during a `virtual()` include. Look for them if you ban addresses from the
-  log.
+  browser during a `virtual()` include.
+- **Sample fail2ban filter and CrowdSec scenario:** they no longer count
+  `multipart_not_allowed` and `aborted_include`, which normal visitors can cause. Copy
+  the files again if you use them. `nested_request` still counts.
 
 ### Fixed
 
@@ -55,7 +63,8 @@ Check these before you upgrade:
   that moment.
 - The documentation said that `recycle_on_fatal` turns itself off on a PHP with the
   out-of-memory fix. It does not, on purpose: 8.3.36, 8.4.27 and 8.5.12 have that
-  fix and still have CVE-2026-129481.
+  fix and still have CVE-2026-129481. It now also says that PHP's error log gets no
+  message for an error that ends the worker.
 
 - A missing event log file is created by the PHP worker again, as
   `docs/config.md` says. With `oom_exit` or `recycle_on_fatal` armed, the

@@ -24,7 +24,8 @@ import { REPO } from '../../lib/site';
       <ul class="facts">
         <li><strong>mod_php with <code>xbithack</code>:</strong> an executable <code>.html</code> page that calls <code>virtual()</code> on a PHP file will stop working. Use <code>include</code> instead, or set <code>nested_request = false</code>.</li>
         <li><strong>Sites in ISO-8859-1 or Windows-1252:</strong> if PHP's <code>default_charset</code> is still <code>UTF-8</code>, you get a log line for every request with accented text. Correct it, or set <code>charset = "single-byte"</code> under <code>[inspect]</code>.</li>
-        <li><strong>If you ban addresses from the log:</strong> the two mod_php guards write <code>block</code> lines, and a normal visitor can cause them. Look for <code>nested_request</code> and <code>aborted_include</code> first.</li>
+        <li><strong>If you ban addresses from the log:</strong> a normal visitor can cause <code>block</code> lines of the new rules. Our sample files for fail2ban and CrowdSec now skip <code>multipart_not_allowed</code> and <code>aborted_include</code>; copy them again. In your own rules, skip those two as well.</li>
+        <li><strong>The new settings need 1.10.</strong> Older versions reject a config file that has them. Upgrade all servers before you add them.</li>
       </ul>
 
       <h2>The body gate</h2>
@@ -35,7 +36,8 @@ multipart_paths = ["/account/avatar", "/orders/*/files"]</code></pre>
       <ul class="facts">
         <li><strong>In <code>block</code></strong>, a path that is not listed answers 403. Your script does not run, and PHP writes no temporary file.</li>
         <li><strong>A listed path stays open to anyone.</strong> The gate acts before your application checks a login. If your site takes no uploads, use an empty list. That is the strongest setting.</li>
-        <li><strong>Start with <code>observe</code>.</strong> Forms that JavaScript sends as <code>FormData</code> use the same format, even without a file. <code>observe</code> refuses nothing and logs a proposal for each path that would need an entry.</li>
+        <li><strong>Start with <code>observe</code>.</strong> Forms that JavaScript sends as <code>FormData</code> use the same format, even without a file. <code>observe</code> refuses nothing and logs a proposal for most paths that would need an entry.</li>
+        <li><strong>Then compare with your access log.</strong> There is no proposal for a path with unusual characters, a path over 255 bytes or an answer of 400 or higher, and <code>block</code> refuses those too unless you list them. A path with <code>%</code> cannot be listed.</li>
         <li><strong>Check each proposal.</strong> Many applications answer 200 to any path, also to one that a scanner made up.</li>
       </ul>
 
@@ -58,7 +60,7 @@ multipart_paths = ["/account/avatar", "/orders/*/files"]</code></pre>
       </ul>
 
       <h2>Should you turn on <code>recycle_on_fatal</code>?</h2>
-      <p>This setting is not new, and it is still off by default. It ends the worker after other fatal errors, such as an uncaught error or a timeout. Consider it if you run a PHP without the fixes for CVE-2026-109619, CVE-2026-129481 or CVE-2026-129182 and cannot upgrade soon. The cost is that a visitor who hits such an error gets a dropped connection instead of your error page. Run it with <code>recycle_observe = true</code> first and count.</p>
+      <p>This setting is not new, and it is still off by default. It ends the worker after other fatal errors, such as an uncaught error or a timeout. Consider it if you run a PHP without the fixes for CVE-2026-109619, CVE-2026-129481 or CVE-2026-129182 and cannot upgrade soon. The cost is that a visitor who hits such an error gets a dropped connection instead of your error page, and PHP's error log gets no message for that error. Howdah's own line has only the file and line. Run it with <code>recycle_observe = true</code> first and count; that keeps PHP's page and message.</p>
 
       <h2>What we tested</h2>
       <p>All labs use harmless requests, not working exploits.</p>

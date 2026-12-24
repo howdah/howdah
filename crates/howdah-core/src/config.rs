@@ -1054,9 +1054,9 @@ impl BehaviorConfig {
     }
 }
 
-/// Parsed Howdah configuration.
-///
-/// `[body_gate] mode`.
+/// `[body_gate] mode`: what happens to a multipart body sent to a path that is
+/// not listed. `off` parses it as usual, `observe` also proposes the path for
+/// the list, `block` refuses it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GateMode {
@@ -1077,6 +1077,8 @@ pub struct BodyGateConfig {
     pub multipart_paths: Vec<String>,
 }
 
+/// Parsed Howdah configuration.
+///
 /// Serializes to the same shape as the TOML file (`rule_modes` as `rules`),
 /// which is what the wasm validator hands the config editor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1245,6 +1247,11 @@ impl Config {
         for p in &raw.body_gate.multipart_paths {
             crate::exceptions::glob::Glob::parse(p)
                 .map_err(|e| ConfigError(format!("body_gate.multipart_paths entry: {e}")))?;
+            if !crate::body_gate::is_plain(p) {
+                return Err(ConfigError(format!(
+                    "body_gate.multipart_paths entry {p:?}: no request can match it (no '%', backslash, '#', '//', control characters, or '.' and '..' segments)"
+                )));
+            }
         }
         if raw.rules.contains_key(&RuleId::MultipartNotAllowed) {
             return Err(ConfigError(
@@ -2404,6 +2411,19 @@ self_test = "off"
         }
         assert!(Config::from_toml("[body_gate]\nmode = \"detect\"\n").is_err());
         assert!(Config::from_toml("[body_gate]\npaths = []\n").is_err());
+    }
+
+    #[test]
+    fn body_gate_rejects_entries_no_request_can_match() {
+        // TOML basic strings.
+        for bad in [r"/a%20b", r"/a\\b", "//a", "/a//b", "/a/./b", "/a/..", "/a#b", r"/a\tb", r"/a\u007fb"] {
+            let t = format!("[body_gate]\nmultipart_paths = [\"{bad}\"]\n");
+            let e = Config::from_toml(&t).unwrap_err();
+            assert!(e.to_string().contains("body_gate.multipart_paths"), "{bad:?}: {e}");
+        }
+        // `?` and `*` are the glob's wildcards, so they stay.
+        let ok = "[body_gate]\nmultipart_paths = ['/', '/up/', '/v?/up', '/a/*/b', '/a/**', '/a/..hidden']\n";
+        assert!(Config::from_toml(ok).is_ok());
     }
 
     #[test]

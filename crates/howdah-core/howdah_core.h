@@ -1076,7 +1076,8 @@ int32_t howdah_body_gate_check(struct howdah_ctx *ctx, const char *uri, size_t l
 /**
  * Observe mode: the `proposed:` log line for `uri`, or NULL when the gate is
  * not observing, the path is listed or may not be shown, its entry was already
- * proposed by this worker, or the table of proposed entries is full. Caller
+ * proposed by this worker. Once the table of proposed entries is full, the next
+ * new entry gets one line saying so, and then nothing. Caller
  * owns the string; free with `howdah_free_str`.
  *
  * # Safety

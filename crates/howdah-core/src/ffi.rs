@@ -344,6 +344,8 @@ pub struct howdah_ctx {
     gate_paths: Vec<Glob>,
     /// `[body_gate]` observe: the entries already proposed by this worker.
     gate_seen: crate::sinks::propose::SeenTable,
+    /// `[body_gate]` observe: the "table full" line was written.
+    gate_full_noted: bool,
 }
 
 fn describe(r: RuleId) -> &'static str {
@@ -483,6 +485,7 @@ impl howdah_ctx {
             observe_full_noted: false,
             gate_paths,
             gate_seen: crate::sinks::propose::SeenTable::new(),
+            gate_full_noted: false,
         }
     }
 
@@ -520,15 +523,23 @@ impl howdah_ctx {
         verdict
     }
 
-    /// The observe line for an unlisted path, once per proposed entry.
+    /// The observe line for an unlisted path, once per proposed entry, then one
+    /// line saying the table is full.
     fn body_gate_propose(&mut self, uri: &[u8]) -> Option<String> {
-        use crate::sinks::propose::Seen;
+        use crate::sinks::propose::{Seen, SEEN_SLOTS};
         if self.body_gate_verdict(uri) != GateMode::Observe as i32 {
             return None;
         }
         let reason = crate::body_gate::proposal(crate::body_gate::request_path(uri)?)?;
-        (self.gate_seen.note(reason.as_bytes()) == Seen::New)
-            .then(|| self.record(RuleId::MultipartNotAllowed, Action::Log, reason))
+        let reason = match self.gate_seen.note(reason.as_bytes()) {
+            Seen::New => reason,
+            Seen::Full if !self.gate_full_noted => {
+                self.gate_full_noted = true;
+                format!("proposed: body gate path table is full ({SEEN_SLOTS} paths); no further paths are proposed by this worker")
+            }
+            Seen::Again | Seen::Full => return None,
+        };
+        Some(self.record(RuleId::MultipartNotAllowed, Action::Log, reason))
     }
 
     /// A Layer 3 event line: [`Self::record`], plus the executing `script`
@@ -3474,7 +3485,8 @@ pub unsafe extern "C" fn howdah_body_gate_check(ctx: *mut howdah_ctx, uri: *cons
 
 /// Observe mode: the `proposed:` log line for `uri`, or NULL when the gate is
 /// not observing, the path is listed or may not be shown, its entry was already
-/// proposed by this worker, or the table of proposed entries is full. Caller
+/// proposed by this worker. Once the table of proposed entries is full, the next
+/// new entry gets one line saying so, and then nothing. Caller
 /// owns the string; free with `howdah_free_str`.
 ///
 /// # Safety
@@ -7374,7 +7386,7 @@ mod tests {
         let c = init("[body_gate]\nmode = \"block\"\nmultipart_paths = ['/**']\n");
         begin(c);
         assert_eq!(gate_check(c, b"/a/b"), 0);
-        for bad in [&b"/a/../b"[..], b"/a%2fb", b"//a", b""] {
+        for bad in [&b"/a/../b"[..], b"/a%2fb", b"//a", b"", b"/admin.php#/upload"] {
             assert_eq!(gate_check(c, bad), 2, "{bad:x?}");
         }
         assert_eq!(unsafe { howdah_body_gate_check(c, std::ptr::null(), 0) }, 2);
@@ -7443,7 +7455,17 @@ mod tests {
         for i in 0..SEEN_SLOTS {
             assert!(gate_propose(c, format!("/p{i}").as_bytes()).is_some(), "{i}");
         }
-        assert!(gate_propose(c, b"/one-more").is_none());
+        // Seen entries stay quiet; the first new one says the table is full, once.
+        assert!(gate_propose(c, b"/p0").is_none());
+        let line = gate_propose(c, b"/one-more").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["rule"], "multipart_not_allowed");
+        assert_eq!(v["action"], "log");
+        assert_eq!(
+            v["reason"],
+            format!("proposed: body gate path table is full ({SEEN_SLOTS} paths); no further paths are proposed by this worker")
+        );
+        assert!(gate_propose(c, b"/two-more").is_none());
         assert!(gate_propose(c, b"/p0").is_none());
         unsafe { howdah_free(c) };
     }

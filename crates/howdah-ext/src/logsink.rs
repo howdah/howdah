@@ -556,8 +556,8 @@ impl Settings {
     ///
     /// The descriptor is opened without `create`: MINIT runs as root in the
     /// php-fpm master or the Apache parent, and a file created there is one the
-    /// workers cannot open for their ordinary events. It lives as long as the
-    /// process.
+    /// workers cannot open for their ordinary events. `oom_filter::release_log`
+    /// closes it at MSHUTDOWN.
     pub fn prepare_raw(&self) -> Option<(CString, Option<i32>)> {
         match &self.target {
             Target::File { path, .. } => {

@@ -1432,6 +1432,8 @@ unsafe extern "C" fn mshutdown(_type: c_int, _module_number: c_int) -> c_int {
     sys::howdah_uninstall_request_hook();
     // Restore the prior sapi_module.read_post (§4.1 wrapper).
     sys::howdah_uninstall_read_post_hook();
+    // After the hooks: nothing can end the worker and write a line any more.
+    oom_filter::release_log();
     core::howdah_free(CTX);
     CTX = ptr::null_mut();
     sys::zend_unregister_ini_entries(MODULE_NUMBER);

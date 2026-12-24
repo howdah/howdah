@@ -96,6 +96,9 @@ Check these before you upgrade:
 - Events written while a worker is being ended (`oom_exit`, `recycle_on_fatal`)
   follow log rotation. They went through a descriptor opened at startup, so after
   a rename they still landed in the old file until the next restart.
+- The Apache parent no longer keeps one more descriptor of the event log open after
+  every graceful restart (mod_php with a log file and one of the worker-ending
+  settings on, as `oom_exit` is by default).
 
 ## [1.9.1] - 2026-12-23
 

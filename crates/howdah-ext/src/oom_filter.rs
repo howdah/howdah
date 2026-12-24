@@ -73,9 +73,28 @@ static LOG_FD: AtomicI32 = AtomicI32::new(libc::STDERR_FILENO);
 
 /// Set both (MINIT only). Without a descriptor the fallback is stderr.
 pub fn set_log(path: CString, fd: Option<i32>) {
-    // Never freed: it is needed until the process ends.
     LOG_PATH.store(path.into_raw(), Ordering::Relaxed);
     LOG_FD.store(fd.unwrap_or(libc::STDERR_FILENO), Ordering::Relaxed);
+}
+
+/// Undo [`set_log`] (MSHUTDOWN, once the hooks that lead to [`emit`] are gone).
+/// The Apache parent shuts PHP down and starts it again on every graceful restart,
+/// so without this it would keep one more descriptor each time. Each value is
+/// swapped out before it is released: a signal in between finds stderr, never a
+/// closed descriptor or a freed path.
+pub fn release_log() {
+    let path = LOG_PATH.swap(std::ptr::null_mut(), Ordering::Relaxed);
+    let fd = LOG_FD.swap(libc::STDERR_FILENO, Ordering::Relaxed);
+    // SAFETY: `path` came from `CString::into_raw` and `fd` from `into_raw_fd` in
+    // `set_log`'s caller; the swaps made this the only copy of each.
+    unsafe {
+        if !path.is_null() {
+            drop(CString::from_raw(path));
+        }
+        if fd != libc::STDERR_FILENO {
+            libc::close(fd);
+        }
+    }
 }
 
 /// Write one line with a single `write(2)`: to the log file, else to the

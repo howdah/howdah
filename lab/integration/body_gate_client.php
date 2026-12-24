@@ -101,6 +101,12 @@ function ask($port, $raw) {
     fclose($f);
     return $b;
 }
+// How many descriptors of a process are open on the event log.
+function open_logs($pid) {
+    $n = 0;
+    foreach (glob("/proc/$pid/fd/*") as $fd) { $n += (int) (@readlink($fd) === LOG); }
+    return $n;
+}
 function pid($port) {
     $b = ask($port, request('GET', '/pid'));
     return preg_match('/pid=(\d+)/', $b, $m) ? $m[1] : 'none';
@@ -336,11 +342,14 @@ case 'default-init-only':
 case 'graceful':
 case 'graceful-replaced':
     // A graceful restart shuts PHP down and starts it again in the same Apache.
-    // Twice: the second one starts from what the first one left behind.
+    // Three times: each one starts from what the one before left behind.
     $want = $set === 'graceful' ? 1 : 0;
     row('before', input_seen($port) === $want, 'seen=' . input_seen($port));
     $parent = trim((string) file_get_contents('/var/run/apache2/apache2.pid'));
-    foreach (array('first', 'second') as $n) {
+    // The parent keeps the event log open for its workers, once.
+    $n0 = open_logs($parent);
+    row('log-open-before', $n0 === 1, "descriptors=$n0");
+    foreach (array('first', 'second', 'third') as $n) {
         file_put_contents('/work/php.err', '');
         $p0 = pid($port);
         exec('apache2ctl graceful 2>&1', $out, $code);
@@ -351,6 +360,8 @@ case 'graceful-replaced':
         row($n, $code === 0 && $p1 !== $p0 && $p1 !== 'none' && $same && $seen === $want && $w === 1 - $want,
             "worker=$p0->$p1 same_apache=" . (int) $same . " seen=$seen warnings=$w " . implode(' ', $out));
     }
+    $n3 = open_logs($parent);
+    row('log-open-after-three', $n3 === 1, "descriptors=$n3");
     break;
 case 'filter-replaced':
     // The gate does not need the filter.

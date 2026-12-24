@@ -1300,7 +1300,8 @@ PHP before 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 escapes strings wrongly on
 a `gb18030` MySQL connection (CVE-2026-151070). A broken multibyte character
 is passed through unescaped; the server then joins it to the backslash PHP adds
 next, and the quote after that ends the string. Correctly escaped input can
-become SQL injection. PHP 5.6 to 8.1 have the bug and get no upstream fix.
+become SQL injection. PHP 5.6 to 8.1 have the bug and get no upstream fix
+(some distributions backport one).
 
 ```toml
 [sinks.mysql_escape]

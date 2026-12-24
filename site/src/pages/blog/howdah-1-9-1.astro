@@ -21,7 +21,7 @@ import { REPO } from '../../lib/site';
 
       <h2>Are you affected?</h2>
       <p>Only if your MySQL connection uses <code>gb18030</code>, a character set for Chinese text. The application can set it, or it can come from the database server's default. If you use <code>utf8mb4</code>, <code>latin1</code> or <code>gbk</code>, you are not affected by this bug.</p>
-      <p>PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 contain the fix. If you can upgrade, do that. PHP 5.6 to 8.1 have the same bug and no longer receive upstream fixes.</p>
+      <p>PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 contain the fix. If you can upgrade, do that. PHP 5.6 to 8.1 have the same bug and no longer receive upstream fixes, though your distribution may have added its own: Ubuntu 22.04 already has, in PHP 8.1. Howdah tests the engine itself, not the version number, so it handles both cases.</p>
       <p>Singapore's Cyber Security Agency describes this CVE as reportedly being exploited. It does not name a source, and we have not seen it confirmed elsewhere.</p>
 
       <h2>What goes wrong</h2>

@@ -69,8 +69,8 @@ From 1.10, Layer 1 also has:
   path you did not list, before PHP parses them. Run `observe` first.
 - **Two guards for Apache mod_php**, on by default, that end a worker instead of
   letting it go on with damaged memory: `nested_request` (CVE-2026-151113) and
-  `aborted_include` (CVE-2026-150630, PHP 8.0+, `virtual()` only). The first can
-  break pages that use `xbithack` with `virtual()`; see
+  `aborted_include` (CVE-2026-150630, PHP 8.0+, `virtual()` only). On PHP without
+  the fix, the first can break pages that use `xbithack` with `virtual()`; see
   [docs/config.md](docs/config.md#nested_request).
 
 What it does **not** do: it is not a general-purpose signature WAF, it does not fix the

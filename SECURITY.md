@@ -24,8 +24,8 @@ enough for us to reproduce and fix it.
 
 | Version | Supported |
 | ------- | --------- |
-| 1.9.x | Yes. Current release; fixes ship here first. |
-| 1.8.x and earlier | No. Upgrade to the latest 1.9.x release. |
+| 1.10.x | Yes. Current release; fixes ship here first. |
+| 1.9.x and earlier | No. Upgrade to the latest 1.10.x release. |
 
 Fixes land on `main` and ship in the next patch release of the current minor
 line. Releases and packages are available from the GitHub releases page and
@@ -45,6 +45,43 @@ This is a small open-source project, but we commit to the following:
   rather than let the deadline pass silently.
 - We keep you updated while we investigate, and credit you in the advisory if
   you want that.
+
+## Advisories and CVEs for Howdah
+
+When a flaw in a released version of Howdah is confirmed, we publish a GitHub
+security advisory in this repository together with the fix, and name it in the
+changelog. We request a CVE through that advisory when the flaw is one of these:
+
+- a bypass of a protection that blocks by default;
+- a crash, hang or memory error that a request can cause;
+- a leak of data that Howdah must not log;
+- a flaw in the package repositories, the signing or the build provenance.
+
+A missed detection in a rule that only logs is an ordinary bug, and so is a false
+positive.
+
+## Vulnerabilities in PHP or other projects
+
+Report a vulnerability in PHP itself to the PHP project, not to us: use
+[PHP's private form](https://github.com/php/php-src/security/advisories/new), or
+write to <security@php.net>. If you are not sure whether PHP or Howdah is at
+fault, report it to us privately and we will work it out with you.
+
+Our labs can also turn up a bug that nobody has reported yet. For contributors and
+maintainers, the rule is then:
+
+1. **Keep it private.** No issue, pull request, commit, lab script or CI run in this
+   public repository. Tell the maintainers through private vulnerability reporting.
+2. **Confirm where the bug is.** Reproduce it without Howdah loaded, on the newest
+   release of a PHP branch that still gets security fixes.
+3. **Check that it is new.** Compare it with PHP's
+   [published advisories](https://github.com/php/php-src/security/advisories) and with
+   [what PHP counts as a security issue](https://github.com/php/policies/blob/main/security-classification.rst).
+4. **Report it privately to the project that owns the code.** A maintainer sends the
+   report, with a short reproducer. That project decides on severity and on a CVE.
+5. **Publish after the fix.** A Howdah protection, a lab or a blog post about the bug
+   comes out after the project's fix, or on a date agreed with it, because the
+   protection alone can give the bug away.
 
 ## Verifying releases
 
@@ -110,4 +147,5 @@ its signed checksum is a bug).
 
 Out of scope: gaps already listed as limitations in docs/coverage.md, and
 Howdah is not a replacement for patching PHP or your application. A
-vulnerability in PHP itself should go to the PHP project.
+vulnerability in PHP itself goes to the PHP project (see
+[above](#vulnerabilities-in-php-or-other-projects)).

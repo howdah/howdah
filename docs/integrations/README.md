@@ -65,10 +65,10 @@ Three rules from 1.10 write `block` lines that do not always mean an attack.
 |---|---|---|
 | `multipart_not_allowed` | sends a form whose path is missing from `[body_gate] multipart_paths` | no |
 | `aborted_include` | leaves, or waits until a script times out, during a `virtual()` include (mod_php only) | no |
-| `nested_request` | opens an `xbithack` page that calls `virtual()` (mod_php only) | yes |
+| `nested_request` | opens an `xbithack` page that calls `virtual()` (mod_php without the fix for CVE-2026-151113) | yes |
 
-A visitor who opens three such `xbithack` pages within ten minutes is banned. If you
-have such pages, change them or set `nested_request = false` before
+A visitor who opens three such `xbithack` pages within ten minutes is banned, unless PHP has that fix. If you
+have such pages, update PHP, change them or set `nested_request = false` before
 you ban ([config.md](../config.md#nested_request)). If you installed these files
 before 1.10, copy them again: the old ones count all three rules.
 

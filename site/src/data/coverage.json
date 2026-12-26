@@ -626,14 +626,14 @@
       "title": "nested PHP request under mod_php (PHP 2026-12-17)",
       "does": "Ends the worker before the second request runs (nested_request)",
       "def": "on",
-      "caveat": "New in 1.10. Apache mod_php only. Lab with harmless requests: a request that starts while another reads its body was stopped on 5.6, 7.4 and 8.3; one caused by an invalid response header on 7.4 and 8.3. The client gets no response. Pages that use xbithack with virtual() trip it too"
+      "caveat": "New in 1.10. Apache mod_php only. Lab with harmless requests: a request that starts while another reads its body was stopped on 5.6, 7.4 and 8.3; one caused by an invalid response header on 7.4 and 8.3. The client gets no response. Without the PHP fix, pages that use xbithack with virtual() trip it too; on fixed 8.3.38 they do not"
     },
     {
       "cve": "CVE-2026-150630",
       "title": "aborted include under mod_php (PHP 2026-12-17)",
       "does": "Ends the worker when a script included with virtual() was aborted (aborted_include)",
       "def": "on",
-      "caveat": "Partial, new in 1.10. PHP 8.0 and later only, and only virtual(): PHP that the SSI filter includes is not covered. Lab: mod_php 8.3.30 only"
+      "caveat": "Partial, new in 1.10. PHP 8.0 and later only, and only virtual(): PHP that the SSI filter includes is not covered. Lab: mod_php 8.3.30 only; on fixed 8.3.38 it does not act"
     },
     {
       "cve": "CVE-2026-109619",

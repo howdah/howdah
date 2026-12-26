@@ -41,16 +41,24 @@ Check these before you upgrade:
   them and run on their defaults instead (block mode, unless `on_invalid_config` says
   `"off"`). Upgrade every server first, and remove the
   keys before you go back to an older version.
+- **The next two points are about PHP without the fixes of 17 December 2026**
+  (CVE-2026-151113 and CVE-2026-150630, fixed in PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1).
+  With released 1.10.0 on mod_php 8.3.38, neither guard acted on such pages.
+  (Corrected on 26 December 2026: these notes first said it of every PHP.)
 - **mod_php with `xbithack`:** an executable `.html` page that calls `virtual()` on a
-  PHP file really starts a second PHP request, so `nested_request` now ends the
+  PHP file really starts a second PHP request there, so `nested_request` now ends the
   worker and the visitor gets an incomplete page. Such pages seemed to work on PHP
-  7.4 and 8.3. Use `include` instead of `virtual()`, or set `nested_request = false`.
+  7.4 and 8.3. Update PHP, use `include` instead of `virtual()`, or set
+  `nested_request = false`.
 - **mod_php with PHP 8 and `virtual()`:** if a page includes a PHP script with
   `virtual()` and that script ends in an unhandled `E_USER_ERROR`, a timeout or
   PHP's memory limit, the outer page used to carry on and render to its end. Now
   `aborted_include` ends the worker: the page is cut off, on every view that hits
   the error. It is on by default because PHP carries on there with a broken internal
-  stack. Fix the error in the included script, or set `aborted_include = false`. An
+  stack. Fix the error in the included script, or set `aborted_include = false`. For
+  the memory limit that is often not enough: where `oom_exit` acts, it already ended
+  the worker before 1.10. A fixed PHP itself cuts the page off after an
+  `E_USER_ERROR` or a timeout. An
   uncaught exception, a missing `require` or `exit` in the included script does not
   trigger it.
 - **`mode = "detect"` does not soften the two mod_php guards.** `nested_request` and

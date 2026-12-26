@@ -20,7 +20,10 @@ platform notes, and code.
 ## Reporting a security issue
 
 Do **not** open a public issue for a vulnerability. Follow the
-[security policy](SECURITY.md) (GitHub private vulnerability reporting).
+[security policy](SECURITY.md) (GitHub private vulnerability reporting). The same
+goes for a PHP crash or memory error that no published advisory explains, also when
+one of our labs finds it: keep it out of commits, pull requests and CI, and follow
+[these steps](SECURITY.md#vulnerabilities-in-php-or-other-projects).
 
 ## Bugs and features
 

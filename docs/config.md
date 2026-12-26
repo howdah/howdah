@@ -150,9 +150,11 @@ worker cannot be ended "in the log only". A global `mode = "off"` disables it.
 
 **What it can break: `xbithack`.** With `php_flag xbithack on`, Apache runs
 executable `.html` files through PHP. If such a page calls `virtual()` on a PHP
-file, Apache really does start a second PHP request, and Howdah ends the worker.
-The page seems to work without Howdah on PHP 7.4 and 8.3; on 5.6 it crashes PHP. If
-you have such pages, replace `virtual()` with `include`, or set
+file, a PHP without the fix for CVE-2026-151113 really does start a second request,
+and Howdah ends the worker. The page seems to work without Howdah on PHP 7.4 and
+8.3.30; on 5.6 it crashes PHP. A PHP with the fix (8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1,
+or a distribution's backport) runs the file as an ordinary include: on mod_php 8.3.38
+the page works with the guard on. If you have such pages, update PHP, replace `virtual()` with `include`, or set
 `nested_request = false` and accept the risk.
 
 `phpinfo()` shows the state in the row `Nested request guard (nested_request)`:
@@ -184,13 +186,15 @@ ends normally, calls `exit`, or ends with an exception does not count.
 one `aborted_include` line with action `block`, to the same place as a
 `nested_request` line. A global `mode = "off"` disables the guard; `detect` does not.
 
-**What it can break.** A page that includes a script with `virtual()`, where that
-script ends in an unhandled `E_USER_ERROR`, a timeout or PHP's memory limit. Without
+**What it can break.** On a PHP without the fix: a page that includes a script with
+`virtual()`, where that script ends in an unhandled `E_USER_ERROR`, a timeout or PHP's memory limit. Without
 the guard the outer script carries on and the page renders to its end, so nobody may
 have noticed the error. With it, the page is cut off and the worker ends, on every
 view that hits the error. The guard is on by default because PHP carries on there
 with a broken internal stack. Fix the error in the included script, or set
-`aborted_include = false` and accept the risk.
+`aborted_include = false` and accept the risk. For the memory limit that setting is
+often not enough: where [`oom_exit`](#oom_exit) acts, it ends the worker first and logs
+`out_of_memory`.
 
 **Not covered.** PHP that Apache's SSI filter includes (`<!--#include -->`). And if
 you set `nested_request = false`, a `virtual()` call that started a second PHP
@@ -200,9 +204,9 @@ request is skipped by this guard as well.
 
 Tested on mod_php 8.3.30 (`lab/integration/aborted_include.sh`). On 7.4 the guard
 stays off, as intended. On 8.4 and 8.6 we only built Howdah and loaded it on the
-command line, where this guard is never active. A PHP with upstream's fix for
-`virtual()` should not need the guard; that comes from reading PHP's source, not from
-a lab.
+command line, where this guard is never active. On mod_php 8.3.38, which has upstream's
+fix, the guard did not act (checked by hand, 26 December 2026): PHP itself cut the page
+off after an `E_USER_ERROR` or a timeout, and carried on safely after the memory limit.
 
 > **If you ban addresses from the log.** `nested_request` and `aborted_include`
 > write `block` lines with the visitor's address, and an ordinary visitor can cause

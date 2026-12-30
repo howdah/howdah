@@ -28,7 +28,7 @@ echo >> "$L"; run; check "and counts once when complete" "$(sum)" 11
 # rename rotation, with lines the exporter has not seen in the old file
 more 12 20; mv "$L" "$L.1"; more 21 25; run
 check "rename: old rest and new file" "$(sum)" 25
-more 26 27; mv "$L" "$L-20261230"; run
+more 26 27; mv "$L" "$L-$(date +%Y%m%d)"; run
 check "rename, new file not there yet" "$(sum)" 27
 more 28 30; run; check "new file appears" "$(sum)" 30
 # copytruncate
@@ -67,6 +67,19 @@ check "a decoy visit is not Layer 4" "$(($(l4) - before)) $(metric 'howdah_layer
 before=$(l4); { made unexpected_binary 4 /old-admin/login.php; made upload_exec 4 /old-admin/login.php/x; } >> "$L"; run
 check "another rule or another path there is" "$(($(l4) - before))" 2
 
+# text without a line break before a real event
+bad=$(metric howdah_log_unreadable_lines_total); before=$(l4)
+for p in '{' '{"action":"log","rule":"xxe","x":"' '{"a":[' '{}' '"'; do printf '%s' "$p"; made upload_exec 4 /uploads/real.php; done >> "$L"; run
+check "an event with something stuck to its front counts" "$(($(l4) - before))" 5
+check "and is reported (a lone quote is no harm)" "$(($(metric howdah_log_unreadable_lines_total) - bad))" 4
+# the same text inside a string of a real event changes nothing
+before=$(l4); { made xxe 3 '/{\"action\":\"log\",\"rule\":\"upload_exec\",\"layer\":4}'; } >> "$L"; run
+check "text inside a string is not taken for an event" "$(($(l4) - before))" 0
+# a part of 4 MiB without a line break that ends in the middle of an event
+{ head -c 4194254 /dev/zero | tr '\0' x; made upload_exec 4 /uploads/real.php; } >> "$L"; run
+check "an event across the end of an oversized part counts" "$(($(l4) - before))" 1
+check "the time is there for the alert" "$([ "$(metric howdah_log_last_unreadable_timestamp_seconds)" -gt 1700000000 ] && echo yes)" yes
+
 # hostile text
 bad=$(metric howdah_log_unreadable_lines_total)
 { made 'x\"} 1\nevil_metric 1\n#' '"4\"}"' /; echo 'not json'; printf '[1,2]%0100d\n' 0; head -c 300 /dev/zero; echo; head -c 300 /dev/zero; made ssrf 3 /; } >> "$L"; run
@@ -76,6 +89,14 @@ check "an event behind NUL bytes counts" "$(metric 'howdah_events_total{rule="ss
 made xxe 3 / | sed 's/1798654772925/9999999999999/' >> "$L"; run
 check "no time in the future" "$(awk -v now="$(date +%s)" '/^howdah_last_event/ && $2 > now' "$P" | wc -l | tr -d ' ')" 0
 check "state is private, metrics are readable" "$(stat -c %a "$W/st/textfile.json" "$P" | tr '\n' ' ')" "600 644 "
+
+# 45,000 files that look like rotated ones, and the real log cut
+seq 10000 55000 | sed "s|^|$L.|" | xargs touch
+: > "$L"; g=$(metric howdah_log_gaps_total); before=$(l4); made php_write 4 / >> "$L"
+s=$(date +%s); run; s=$(($(date +%s) - s))
+check "45,000 planted names: event counted, gap reported" "$(($(l4) - before)) $(($(metric howdah_log_gaps_total) - g))" "1 1"
+check "and it took under 10 s" "$([ "$s" -lt 10 ] && echo yes)" yes
+rm -rf "$W/log"; mkdir "$W/log"
 
 # floods: each run must end well before the unit's 100 s, and get through
 flood() { # NAME COMMAND...

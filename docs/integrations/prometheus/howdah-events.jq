@@ -21,15 +21,36 @@ def known_rules: {
   secret_read: 4, risky_env: 4
 };
 
+# No control character of a log string gets out of here: a tab or a line break
+# could otherwise pass for one of our own separators.
+def no_controls:
+  if test("\\p{Cc}|\u2028|\u2029") | not then . else explode
+  | map(if . < 32 or (. >= 127 and . < 160) or . == 8232 or . == 8233 then 63 else . end) | implode end;
+
+# line_json: the object in a line, or null. Something written without a line
+# break ("{" is enough) sticks to the next event and breaks it. So if, and only
+# if, the whole line does not parse, try again from the last {"action": in it.
+# Inside a string of a real event the quotes are written \", so this text can
+# only be the start of an event.
+def line_json:
+  (sub("\\A[^{]*"; "") | (fromjson? // null)) as $e
+  | if ($e | type) == "object" then $e
+    else (split("{\"action\":")) as $p
+      | if ($p | length) < 2 then null
+        else ("{\"action\":" + $p[-1] | (fromjson? // null)) as $e
+          | if ($e | type) == "object" then $e + { glued: true } else null end end
+    end;
+
 # event($now; $decoys): null for a line that is not an event, else
-# { rule, action, layer, ts, uri, ip, file }. $decoys is a list of paths.
+# { rule, action, layer, ts, uri, ip, file, glued }. $decoys is a list of paths.
+# glued: the line held something else as well.
 #
 # An upload_exec line of a decoy page gets the layer "decoy", because any
 # visitor can cause it. Only that rule: if somebody replaces the decoy's file
 # with a real shell, its other Layer 4 lines still count as Layer 4.
 def event($now; $decoys):
-  (sub("\\A[^{]*"; "") | (fromjson? // null)) as $e
-  | if ($e | type) != "object" or ($e.rule | type) != "string" then null
+  line_json as $e
+  | if $e == null or ($e.rule | type) != "string" then null
     else
       ($e.rule | if known_rules[.] then . else "unknown" end) as $rule
       | ($e.uri | if type == "string" then . else "" end) as $uri
@@ -43,7 +64,8 @@ def event($now; $decoys):
                   else "0" end),
           ts: ($e.ts | if type == "string" and test("\\A[0-9]{10,16}\\z")
                        then [(tonumber / 1000 | floor), $now] | min else $now end),
-          uri: $uri[0:200],
-          ip: ($e.client_ip | if type == "string" then .[0:64] else "" end),
-          file: ($e.script_sha256 | if type == "string" and test("\\A[0-9a-f]{64}\\z") then .[0:8] else "" end) }
+          uri: ($uri[0:200] | no_controls),
+          ip: ($e.client_ip | if type == "string" then .[0:64] | no_controls else "" end),
+          file: ($e.script_sha256 | if type == "string" and test("\\A[0-9a-f]{64}\\z") then .[0:8] else "" end),
+          glued: ($e.glued == true) }
     end;

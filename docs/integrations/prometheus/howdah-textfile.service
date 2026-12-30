@@ -8,7 +8,8 @@ StateDirectory=howdah-monitor
 StateDirectoryMode=0700
 Environment=HOWDAH_LOG=/var/log/howdah/events.log
 Environment=HOWDAH_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
-# The exact "uri" values of your decoy pages, separated by spaces:
+# The exact "uri" values of your decoy pages in PHP, separated by spaces.
+# Never a page that your site uses: its upload_exec lines would not alert.
 #Environment="HOWDAH_DECOY_PATHS=/old-admin/login.php"
 ExecStart=/usr/local/bin/howdah-textfile
 TimeoutStartSec=100
@@ -16,5 +17,5 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/prometheus/node-exporter
+ReadWritePaths=-/var/lib/prometheus/node-exporter
 PrivateNetwork=yes

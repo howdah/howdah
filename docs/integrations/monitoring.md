@@ -95,7 +95,7 @@ promtool test rules howdah-alerts.test.yml
 | `howdah_layer_events_total` | `layer`, `action` | the same events without `self_test`; every series exists from zero |
 | `howdah_log_gaps_total`, `howdah_log_last_gap_timestamp_seconds` | | how often, and when last, the log was cut, deleted or edited |
 | `howdah_log_unread_bytes` | | what one run could not finish; normally 0 |
-| `howdah_log_unreadable_lines_total` | | lines that are not Howdah events |
+| `howdah_log_unreadable_lines_total`, `howdah_log_last_unreadable_timestamp_seconds` | | how many lines were not clean Howdah events, and when the last one was read |
 | `howdah_textfile_last_run_timestamp_seconds` | | when these numbers were updated |
 
 From a lab run:
@@ -122,10 +122,13 @@ howdah_events_total{rule="unexpected_binary",action="log",layer="4"} 3
 
 ### Decoy pages
 
-A [decoy page](smarter-bans.md#3-a-decoy-page) writes a Layer 4 `upload_exec` line
-for every visitor, so anybody could set off the most serious alert, or bury a
-real one under it. Tell the scripts the exact `uri` values of your decoys, with
-spaces between them, in `howdah-textfile.service` and in `notify.env`:
+The [decoy page](smarter-bans.md#3-a-decoy-page) we recommend is answered by nginx. It
+writes no Howdah event, and you need nothing from this section.
+
+An older or home-made decoy in PHP, one that runs from a `deny_exec_dirs` directory,
+writes a Layer 4 `upload_exec` line for every visitor. So anybody could set off the most
+serious alert, or bury a real one under it. Better replace it with the nginx one. Until
+then, tell the scripts the exact `uri` values of your decoys, with spaces between them, in `howdah-textfile.service` and in `notify.env`:
 
 ```
 Environment="HOWDAH_DECOY_PATHS=/old-admin/login.php"
@@ -133,7 +136,12 @@ Environment="HOWDAH_DECOY_PATHS=/old-admin/login.php"
 
 Those lines then count as `layer="decoy"`. Only `upload_exec` at exactly that
 path does: if an intruder replaces the decoy with a real shell, what the shell does
-is still Layer 4.
+is still Layer 4. So is a longer path such as `/old-admin/login.php/x.php`.
+
+**Never list a page that your site uses.** `HOWDAH_DECOY_PATHS=/index.php` would hide
+every `upload_exec` that goes through `/index.php`, which on many sites is every
+request. The match does not look at the host name: if several sites share one log, the
+path is a decoy on all of them.
 
 ### The alerts
 
@@ -143,6 +151,7 @@ is still Layer 4.
 | `HowdahRuleFirstInDays` | a rule had an event in the last hour and none in the 7 days before |
 | `HowdahUnknownRule` | there was a rule name the exporter does not know: a newer Howdah, or invented lines |
 | `HowdahLogGap` | the log was cut, deleted or edited |
+| `HowdahLogForeignLines` | the log has lines that are not events, or an event with something stuck to its front. Only Howdah should write there |
 | `HowdahLogBehind` | the exporter has not caught up with the log for 5 minutes |
 | `HowdahBurst` | there were more than 100 events in 5 minutes. Set the number to fit your traffic |
 | `HowdahSilent` | the heartbeat has not worked for 20 minutes |
@@ -169,15 +178,22 @@ alerts on (Alertmanager) is not tested here.
 - If the log is rotated more than once between two runs, lines are missed. If the old
   file is compressed at once (no `delaycompress`), `HowdahLogGap` can fire although
   nobody touched the log.
+- The old file is looked for as `events.log.1` to `.7` and as `events.log-YYYYMMDD` of the
+  last seven days, logrotate's own names. With other names, every rotation looks like a
+  gap.
 - After a gap the log is read again from its start, so some events count twice.
 - Code that runs as the PHP user can still hide things: it can stop Howdah from
   writing, or change old text to other text of the same length. The exporter
-  notices missing or moved text, not every edit.
+  notices missing or moved text, not every edit. A line that is added and cut off again
+  between two runs leaves no gap.
 - The log is read in parts of 4 MiB, and each part is saved. One run stops after about
   25 seconds and the next goes on. In the lab, 32 MiB of junk lines took one run.
-- Undo: `systemctl disable --now howdah-textfile.timer`, then delete
-  `howdah.prom` and `/var/lib/howdah-monitor`. Deleting the state sets the
-  counters back to what is in the log now.
+- Undo: take `howdah-alerts.yml` out of `rule_files` and reload Prometheus, or
+  `HowdahMetricsStale` fires for up to a day. Then
+  `systemctl disable --now howdah-textfile.timer` and delete `howdah.prom` and
+  `/var/lib/howdah-monitor/textfile.json`. The heartbeat uses the same directory, so
+  delete the directory only if you remove both. Deleting the state sets the counters
+  back to what is in the log now.
 
 ## Heartbeat: proof that silence is real
 
@@ -224,7 +240,10 @@ It exports `howdah_heartbeat_web_ok`, `howdah_heartbeat_log_ok` and
 `howdah_heartbeat_last_success_timestamp_seconds`. The age is
 `time() - howdah_heartbeat_last_success_timestamp_seconds`. We export the time
 and not the age, because an age in a file stops growing when the script stops.
-Without Prometheus, use the exit status: 1 marks the unit as failed.
+
+Without Prometheus, set `Environment=HOWDAH_TEXTFILE_DIR=` (empty) in
+`howdah-heartbeat.service`. Then it writes no metrics, and the exit status tells the
+result: 1 marks the unit as failed.
 
 **Do not put a plain `howdah-check web` in a timer.** Its second request goes
 one part over the limit on purpose, and Howdah logs it as a `max_parts` block.
@@ -239,6 +258,11 @@ log. Code that runs as the PHP user can delete other lines and leave these in.
 A copy on another host helps against that ([Vector](#vector-one-log-three-destinations)).
 The heartbeat lines travel there too, so the other side can also notice when
 they stop.
+
+Undo: `systemctl disable --now howdah-heartbeat.timer`, then delete
+`howdah_heartbeat.prom`, `/var/lib/howdah-monitor/heartbeat.last` and `howdah-check.php`.
+Take `/howdah-check.php` out of `multipart_paths`. If you keep the alert rules,
+`HowdahMetricsStale` can fire for up to a day after this.
 
 ## Grafana dashboard
 
@@ -263,6 +287,10 @@ The lab loads all of this into Grafana and sends every panel's query through
 Grafana's API. For the event lines themselves, use the
 [Loki recipe](README.md#loki); the dashboard has only numbers.
 
+Undo: delete the two `howdah.yaml` files under `/etc/grafana/provisioning/` and
+`/var/lib/grafana/dashboards/howdah/`, then restart Grafana. If you imported the dashboard
+by hand, delete it in Grafana.
+
 ## Chat and push messages
 
 [`notify/howdah-notify`](notify/howdah-notify) reads the new lines every minute
@@ -277,16 +305,25 @@ Layer 1 and 2 `log` lines, Layer 3 proposals and `excepted` lines.
 After the first message it sends at most one per ten minutes
 (`HOWDAH_NOTIFY_INTERVAL`) and adds up what happens in between. A Layer 4 event
 or a problem with the log does not wait behind a message about something else. So
-there are at most two messages in ten minutes. A failed send is tried again.
+there are at most two messages in ten minutes.
+
+If the server is down, the next run tries again. If it refuses the message (an HTTP 4xx
+answer), a short fixed message goes out instead: "new events, look at the event log".
+A summary is at most 3500 bytes, because ntfy takes 4096. Slack cuts a text only after
+40,000 characters. Layer 4 stands first, and "(shortened)" at the end shows that lines
+were left out.
 
 That rule has a limit: right after a message with a Layer 4 event, a second Layer 4
 event waits up to ten minutes too. A decoy page that you did not list in
 `HOWDAH_DECOY_PATHS` lets any visitor cause that wait. In the next message, a path or a
-script that no message has counted before comes first and is marked "new", so it is
-not lost among repeats.
+script that no message has named before comes first in its rule and is marked "new". A
+rule shows four places. If more new ones are waiting, the top of the message says
+`NOT SHOWN: 13 new places`: somebody who makes many new places can still push a real one out
+of the text, so then look at the log.
 
-You also get a message when the log was cut, deleted or edited, when it cannot be
-read (at once, then every hour), and when it grows faster than it can be read. If the
+You also get a message when the log was cut, deleted or edited, when it has lines that do
+not come from Howdah, when it cannot be read (at once, then every hour), and when it grows
+faster than it can be read. If the
 timer itself stops, there is no message: only the Prometheus alerts and the
 [heartbeat](#heartbeat-proof-that-silence-is-real) notice that.
 
@@ -351,7 +388,7 @@ server is allowed to delete lines there, the copy proves nothing.
 
 | Destination | Gets | If it is down |
 |---|---|---|
-| `archive` | every line, unchanged, also lines that are not valid events | lines wait on disk, up to 512 MB; after that Vector stops reading, for all three, until it is back |
+| `archive` | every line up to 65,536 bytes, unchanged, also lines that are not valid events | lines wait on disk, up to 512 MB; after that Vector stops reading, for all three, until it is back |
 | `alerts` | Layer 3 and 4 and unknown rules, without `excepted`, at most 10 a minute per group | up to 500 events wait in memory, newer ones are dropped |
 | `statistics` | every event, only `ts`, `layer`, `rule` (or `unknown`, or `decoy`), `action`, `version` and a hash of the address | up to 5000 events wait in memory, newer ones are dropped |
 
@@ -396,7 +433,14 @@ in which the archive answers with errors. TLS and logins at the destinations
 are not tested. Vector may send a batch twice after a failure, so an archive
 can hold the same line two times.
 
-Undo: stop Vector and remove the file. Nothing on the Howdah side changes.
+Vector drops a line over 65,536 bytes. So code running as the PHP user can hide one event
+from it by writing that much text without a line break just before. The exporter and
+`howdah-notify` still find the event and report the foreign text.
+
+Undo: remove the `VECTOR_CONFIG` line from `/etc/default/vector` first, or Vector will not
+start again. Then delete `/etc/vector/howdah.yaml` and `/etc/vector/secrets/howdah_ip_key`,
+and restart Vector, or stop it if you use it for nothing else. Nothing on the Howdah side
+changes.
 
 ## Idea: join with a kernel sensor (not tested)
 

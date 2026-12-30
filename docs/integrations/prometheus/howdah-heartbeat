@@ -14,6 +14,9 @@
 # max_parts block line, and a few of those can get the sender banned by a tool
 # that counts blocks.
 #
+# Without node_exporter, set HOWDAH_TEXTFILE_DIR to nothing: then only the exit
+# status and the message tell the result.
+#
 # Exit status: 0 both steps worked, 1 not. Needs curl. Run it as a user that
 # can read the log, never as the PHP user.
 set -eu
@@ -21,7 +24,7 @@ umask 077
 URL=${HOWDAH_HEARTBEAT_URL:-http://127.0.0.1/howdah-check.php}
 LOG=${HOWDAH_LOG:-/var/log/howdah/events.log}
 STATE_DIR=${HOWDAH_STATE_DIR:-/var/lib/howdah-monitor}
-TEXTFILE_DIR=${HOWDAH_TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
+TEXTFILE_DIR=${HOWDAH_TEXTFILE_DIR-/var/lib/prometheus/node-exporter}
 CHECK=${HOWDAH_CHECK:-howdah-check}
 
 web=0 log=0
@@ -31,8 +34,7 @@ if [ -n "$id" ]; then
   web=1
   for try in 1 2 3 4 5; do
     # the rotated names too, in case logrotate ran a moment ago
-    for f in "$LOG" "$LOG".[0-9]* "$LOG"-[0-9]*; do
-      case $f in *.gz|*.xz|*.bz2|*.zst) continue ;; esac
+    for f in "$LOG" "$LOG.1" "$LOG-$(date +%Y%m%d)"; do
       [ -f "$f" ] || continue
       if tail -c 10485760 "$f" | grep -F "\"request_id\":\"$id\"" | grep -qF '"rule":"self_test"'; then
         log=1; break 2
@@ -40,6 +42,18 @@ if [ -n "$id" ]; then
     done
     [ "$try" = 5 ] || sleep 1
   done
+fi
+
+result() {
+  if [ "$log" -eq 1 ]; then echo "heartbeat ok: request $id is in the log"; exit 0; fi
+  if [ "$web" -eq 1 ]; then echo "heartbeat FAILED: Howdah answered request $id, but no line with that id is in $LOG" >&2
+  else echo "heartbeat FAILED: Howdah did not answer the self-test at $URL" >&2; printf '%s\n' "$out" | grep '^selftest' >&2 || :; fi
+  exit 1
+}
+[ -n "$TEXTFILE_DIR" ] || result
+if [ ! -d "$TEXTFILE_DIR" ]; then
+  echo "howdah-heartbeat: no directory $TEXTFILE_DIR, so no metrics. Without node_exporter, set HOWDAH_TEXTFILE_DIR=" >&2
+  result
 fi
 
 now=$(date +%s)
@@ -61,7 +75,4 @@ END
 chmod 0644 "$prom.tmp"   # node_exporter runs as another user
 mv "$prom.tmp" "$prom"
 
-if [ "$log" -eq 1 ]; then echo "heartbeat ok: request $id is in the log"; exit 0; fi
-if [ "$web" -eq 1 ]; then echo "heartbeat FAILED: Howdah answered request $id, but no line with that id is in $LOG" >&2
-else echo "heartbeat FAILED: Howdah did not answer the self-test at $URL" >&2; printf '%s\n' "$out" | grep '^selftest' >&2 || :; fi
-exit 1
+result

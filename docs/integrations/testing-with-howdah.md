@@ -20,8 +20,8 @@ loaded, look in the event lines first.
 ## A CI gate: fail the build when new code does something new
 
 **Use it when** you review pull requests and want to see that a change starts to run
-programs, call `eval`, or build a query from request text, even when the diff hides it
-(for example in an updated package).
+programs, call `eval`, or build a query from request text, also when that is easy to miss
+in the diff (for example in an updated package).
 
 **What it does.** `howdah-gate.sh` runs your test command with Howdah loaded, collects
 the event lines, and reduces each one to a pair: the rule, and the script (or, without
@@ -34,6 +34,12 @@ the committed `baseline.tsv` fails the build.
 | [`ci/howdah-gate.php`](ci/howdah-gate.php) | reads the events; called by the script |
 | [`ci/howdah-ci.toml`](ci/howdah-ci.toml) | the Howdah config for tests |
 | [`ci/github-actions.yml`](ci/github-actions.yml) | an example workflow |
+
+**It finds surprises, not attackers.** It helps against mistakes and forgotten side effects.
+Hostile code runs in the same job: it can empty the event file or start PHP without
+Howdah, and a pull request can edit `baseline.tsv` or the script. So review changes to
+`ci/howdah/` with care, for example with a `CODEOWNERS` entry, and do not use a green gate
+as proof that a package is safe.
 
 ### Set it up
 

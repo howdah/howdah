@@ -6,7 +6,7 @@
 #   howdah-manifest.sh check MANIFEST DOCROOT EVENTS...
 #
 # Reads only. Needs jq (check) and sha256sum. Exit: 0 every digest is in the
-# manifest, 1 at least one is not, 2 error.
+# manifest, 1 at least one is not or an event has no digest, 2 error.
 set -eu
 export LC_ALL=C
 die() { echo "howdah-manifest: $*" >&2; exit 2; }
@@ -23,10 +23,10 @@ make)
 check)
   [ $# -ge 4 ] || usage
   manifest=$2; docroot=$3; shift 3
-  [ -s "$manifest" ] || die "cannot read the manifest"
+  [ -f "$manifest" ] && [ -s "$manifest" ] || die "cannot read the manifest"
   [ -d "$docroot" ] || die "no such directory: $docroot"
   command -v jq >/dev/null || die "needs jq"
-  for f in "$@"; do [ -r "$f" ] || die "cannot read $f"; done
+  for f in "$@"; do [ -f "$f" ] && [ -r "$f" ] || die "not a regular file that I can read: $f"; done
   t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
   # sha256sum puts a backslash before a line whose file name it had to escape
   sed 's/^\\//' "$manifest" > "$t/then"
@@ -40,7 +40,7 @@ check)
   rc=0
   while read -r n sha rule action; do
     if [ "$sha" = none ]; then
-      verdict='NO DIGEST'; path='-'
+      verdict='NO DIGEST'; path='-'; rc=1
     elif path=$(grep -m 1 "^$sha " "$t/then" | cut -c67-) && [ -n "$path" ]; then
       verdict='OURS'
     else

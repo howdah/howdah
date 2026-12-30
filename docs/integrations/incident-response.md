@@ -52,11 +52,11 @@ OURS       risky_env         log       3 event(s)  74c67768e5ff  ./lib/locale.ph
 | `CHANGED` | The path is in the list, with another digest. |
 | `NOT OURS` | The file is there now, and its path is not in the list. |
 | `GONE` | Not in the list, and no file has that digest now. It was removed, or changed again. |
-| `NO DIGEST` | The event has none, for example for code in `eval()` or a file over 4 MiB. |
+| `NO DIGEST` | The event has none, for example for code in `eval()` or a file over 4 MiB. Look at it by hand. |
 
 `lib/locale.php` is there twice because the events are from before and after the edit.
 So you also learn when it changed: look at the times of those lines. The exit code is 1
-if any digest is not in the list.
+if any digest is not in the list, or an event has no digest.
 
 **Limits.** It looks only at files that caused a Layer 4 event. Use `diff` on two manifests
 to see every changed file. `OURS` does not mean harmless: your own code can have a hole.
@@ -81,7 +81,7 @@ howdah-evidence.sh --request-id 1a2d239820e2f06bc --docroot /var/www/site \
 It does this, and stops:
 
 1. Copies all lines of that request, and all lines of the same address within 24 hours,
-   to a new folder.
+   byte for byte to a new folder.
 2. Runs [`howdah-check scan`](../scan.md), which only reads, and keeps the report.
 3. Looks for the file in the upload directory that has the digest of the event.
 4. Shows the `howdah-check quarantine` dry run and prints the command for a person.
@@ -122,6 +122,8 @@ reason to log.
 - If the file was removed or changed since the event, no command is printed.
 - A file name with control characters or non-ASCII letters gets no command either. The
   path is in `match.json`.
+- More than 50 copies of the file: no command either, see `match.json`.
+- The event files must be normal files. Unpack a rotated `.gz` first.
 - `SHA256SUMS` in the folder shows later changes only if you also keep a copy elsewhere.
 
 **Undo:** `howdah-check quarantine --to /root/quarantine --restore PATH --apply` puts the
@@ -139,22 +141,62 @@ earlier, reloads php-fpm, checks that it works, and puts the normal one back by 
 | [`incident/howdah-shields`](incident/howdah-shields) | `/usr/local/sbin/howdah-shields`, mode 0755 |
 | [`incident/shields.conf`](incident/shields.conf) | `/etc/howdah/shields.conf`, mode 0600. Set the paths, the reload command and `CHECK_URL` |
 | [`incident/howdah.strict.toml`](incident/howdah.strict.toml) | `/etc/howdah/howdah.strict.toml`, mode 0644. An example to change |
+| [`incident/howdah-check-pool.conf`](incident/howdah-check-pool.conf) | the `pool.d` directory of php-fpm. A small pool for the check page |
+| [`incident/howdah-check-nginx.conf`](incident/howdah-check-nginx.conf) | the server block of the site in nginx |
 | [`incident/shields.cron`](incident/shields.cron) | `/etc/cron.d/howdah-shields`, mode 0644. Switches back |
 
 All owned by root, and so is `/etc/howdah` itself. Also put a small page at `CHECK_URL`,
-such as `<?php echo "check";`. `howdah-check` must be installed.
+`/howdah-check.php` in the docroot, with `<?php echo "check";`. The heartbeat of the
+monitoring recipes uses the same page. `howdah-check` must be installed.
+
+**Why a pool of its own?** You will need this script when the site is overloaded. If the
+check page shares the workers of the site, it gives no answer then. In the lab, with all
+workers of the site busy, the check through its own pool still worked. It sees the same
+Howdah config, because php-fpm reads that once for all pools.
 
 ### Prepare the strict file
 
-Start from a copy of your normal file. Keep `[log]` and all `[[exceptions]]`, then tighten.
+Start from a copy of your normal file. Keep `[log]`, `[behavior]` and all `[[exceptions]]`,
+then tighten. The strict file replaces the normal one: without your `deny_exec_dirs`, for
+example, there are no `upload_exec` events while shields are up.
 The example refuses all uploads and lets Layer 2 and the two "it arrived" rules block.
-Two things are needed for the check: `max_parts` below 600, and the path of `CHECK_URL` in
-`[body_gate] multipart_paths`.
+Two things are needed for the check: `max_parts` below 600, and `/howdah-check.php` in
+`[body_gate] multipart_paths`. Without that path the heartbeat also reports Howdah as
+silent, in the middle of an incident.
 
 **Try it on staging, and once on the live site at a quiet time.** Layer 2 in block mode
 refuses harmless text that looks like SQL, for example in a CMS editor or a support form.
 Do not set `[sinks.command_exec] mode = "block"` without its `allow` list: everything not
 on the list is refused.
+
+### Pause the basic fail2ban jail
+
+The [basic jail](README.md#fail2ban) bans an address for an hour after three `block` lines.
+In normal times few honest visitors cause those. Under the strict file they do: somebody
+who posts text that looks like SQL three times, in a support form for example, is refused
+three times **and then locked out of the whole server**, with everybody who shares the
+address. Another website can also make a visitor's browser send such requests.
+
+So `shields.conf` pauses that jail before the switch and resumes it afterwards:
+
+```sh
+fail2ban-client set howdah addignoreip 0.0.0.0/0     # and ::/0
+fail2ban-client set howdah delignoreip 0.0.0.0/0     # and ::/0, after switching back
+```
+
+Lines from the pause are not counted later. Your own `ignoreip` entries stay, and so does
+the action of the jail: nothing is stopped or reloaded. After the first time, check both with
+`fail2ban-client get howdah ignoreip` and `fail2ban-client get howdah actions`. Howdah still
+refuses the requests; only the ban is missing. In the lab, the same three posts led to a
+ban without the pause, and to none with it.
+
+- If you do not use that jail, set `ON_UP` and `ON_DOWN` to `''`. If you use another tool
+  or jail that counts `block` lines, put its commands there. The script does not switch if
+  `ON_UP` fails. If `ON_DOWN` fails, cron tries again every minute.
+- A restart of fail2ban while shields are up ends the pause.
+- Bans from before the pause stay.
+- CrowdSec with the scenario of the README has the same problem. Pausing it is not
+  tested here.
 
 ### Use it
 
@@ -163,6 +205,9 @@ howdah-shields up 30m      # s, m or h; at most 24h
 howdah-shields status
 howdah-shields down        # earlier than planned
 ```
+
+The exit code is 0 when it is done and checked, 1 when it was not done, and 3 when it was
+done but the check page gave no answer.
 
 ```
 howdah-shields: shields up until Wed Dec 30 18:20:00 UTC 2026
@@ -184,10 +229,16 @@ that your installed Howdah is too old to know. So:
   ``php-fpm does not accept /etc/howdah/howdah.strict.toml: Config status => INVALID (fell back to block): at line 1, column 1: unknown field `from_a_newer_version` ``
 - **After the reload** it asks the web server, not the command line. It runs
   `howdah-check web` with 600 form fields. The normal config allows that many, the strict
-  one does not, so the answer shows which one is live. If the strict config is not live
-  within 15 seconds, the normal one goes back at once.
+  one does not, so the answer shows which one is live. It allows 15 seconds, plus
+  `process_control_timeout`, because php-fpm waits that long for running requests. If the
+  normal config still answers then, the switch did not work and is undone.
+- **No answer is not a wrong answer.** An overloaded site may not answer the check at all.
+  Before the switch, `up` then refuses after about 10 seconds. `--no-check` switches anyway.
+  After the switch, the strict file **stays** (php-fpm accepted it and reloaded), the
+  script says `not confirmed`, and the exit code is 3. Cron still ends it on time.
 - **Switching back does not depend on the script still running.** The end time is in
-  `/var/lib/howdah-shields`, and cron looks every minute. If the cron job has not run in the
+  `/var/lib/howdah-shields`, and cron looks every minute. An empty or damaged end time
+  counts as over. If the disk is full, `up` refuses. If the cron job has not run in the
   last 3 minutes, `up` refuses. It can take up to a minute longer than you asked.
 - **If somebody edits `howdah.toml` meanwhile**, for example a deploy or a config management
   tool, the script does not overwrite it. It says so, stops, and leaves the decision to
@@ -195,7 +246,8 @@ that your installed Howdah is too old to know. So:
 
 **A reload has a cost.** By default php-fpm drops requests that are running when it
 reloads. In our test, a slow page got a 502. With `process_control_timeout = 10s` in the
-`[global]` part of `php-fpm.conf` it finished normally. The OPcache is empty after a reload.
+`[global]` part of `php-fpm.conf` it finished normally. New requests wait during that
+time, so do not set it much higher. The OPcache is empty after a reload.
 
 ### Should an alert start it?
 
@@ -215,8 +267,11 @@ howdah-shields up 30m --from-alert
 With it, a running period is never extended, and after it ends nothing happens for two
 hours (`COOLDOWN_MIN` in the script). An attacker can then still cause 30 minutes out of
 every 150. Choose a strict file that you can live with for that long. Trigger only on
-events that mean something arrived, such as `upload_exec`, `input_reaches_sink` or
-`sql_injection_at_query`, not on Layer 2 lines. Do not start it from `[log] exec`: that
+events that mean something arrived, `input_reaches_sink` or `sql_injection_at_query`, not on
+Layer 2 lines. Even these are easy to cause if your site has such a hole.
+**Do not trigger on `upload_exec` if you have a decoy page that is a PHP file**, an older or
+home-made one: anybody can cause that line there with one visit. The decoy in
+[smarter bans](smarter-bans.md) is answered by nginx and writes no Howdah event. Do not start it from `[log] exec`: that
 runs as the PHP user, which must not be able to change Howdah's config.
 
 ### Limits
@@ -227,10 +282,16 @@ runs as the PHP user, which must not be able to change Howdah's config.
 - **Not tested:** `systemctl reload` (the lab sends php-fpm the same signal, `USR2`), a
   reboot while shields are up, Apache mod_php, and a file managed by a config
   management tool.
+- **Not tested on RHEL and its relatives.** Paths and names differ there (`php-fpm`,
+  `/etc/php-fpm.d`, user `apache`), and SELinux may stop php-fpm from reading a new file or
+  socket.
 
-**Undo:** `howdah-shields down`, then remove the four files and `/var/lib/howdah-shields`.
+**Undo:** `howdah-shields down`, then remove the files from the table (first take
+the nginx part out and reload nginx), the check page and `/var/lib/howdah-shields`. Keep
+the check page and its pool if the heartbeat uses them.
 
 ## Test these recipes
 
 `lab/integration/incident_recipes.sh` runs all three with Howdah 1.11.0, php-fpm 8.3,
-nginx and cron in throwaway containers. It needs Docker.
+nginx, cron and fail2ban in throwaway containers, also with all php-fpm workers busy and
+with a full disk. It needs Docker.

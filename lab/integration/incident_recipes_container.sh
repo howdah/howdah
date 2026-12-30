@@ -28,9 +28,16 @@ echo 'howdah.config = /etc/howdah/howdah.toml' > /usr/local/etc/php/conf.d/zz-ho
 # X-Lab-Addr stands in for the visitor's address (lab only, never do this)
 cat > /etc/nginx/sites-enabled/default <<'C'
 server { listen 80; root /var/www/site; index index.php;
+  include /etc/nginx/howdah-check-nginx.conf;
   location ~ \.php$ { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
     fastcgi_param REMOTE_ADDR $http_x_lab_addr; fastcgi_pass 127.0.0.1:9000; } }
 C
+mkdir -p /run/php; cp $IN/howdah-check-nginx.conf /etc/nginx/
+FPMD=/usr/local/etc/php-fpm.d; cp $IN/howdah-check-pool.conf $FPMD/
+[ "$part" != samepool ] || { : > /etc/nginx/howdah-check-nginx.conf; rm /usr/local/etc/php-fpm.d/howdah-check-pool.conf; }
+case $part in *pool) # two workers, and a reload that waits for running requests
+  printf '[global]\nprocess_control_timeout = 10s\n[www]\npm = static\npm.max_children = 2\n' > $FPMD/zzz.conf
+  echo '<?php $t = time() + 20; while (time() < $t) { usleep(100000); }' > $S/slow.php ;; esac
 nginx; php-fpm -D -g /run/php-fpm.pid; sleep 1
 get() { curl -s -H "X-Lab-Addr: $1" "http://127.0.0.1$2"; echo; }
 EV=/var/log/howdah/events.log
@@ -74,6 +81,27 @@ if [ "$part" = evidence ]; then
   rc=0; $IN/howdah-evidence.sh --request-id "$id" --docroot $S --upload-dir uploads \
     --quarantine /root/quarantine --out /root/case2 $EV > /tmp/ev || rc=$?
   ok evidence_file_gone "exit $rc, no command printed" test "$rc $(grep -c -- --apply /tmp/ev)" = '1 0'
+
+  # An event without a digest is an open question, so not exit 0.
+  echo '{"action":"log","layer":4,"rule":"upload_exec","reason":"x"}' > /tmp/nodigest
+  rc=0; $IN/howdah-manifest.sh check /root/manifest.txt $S /tmp/nodigest > /tmp/o || rc=$?
+  ok manifest_no_digest "exit $rc: $(cat /tmp/o)" test "$rc $(cut -c1-9 /tmp/o)" = '1 NO DIGEST'
+  # A FIFO instead of a file must not hang either script.
+  mkfifo /tmp/fifo
+  rc=0; timeout 5 $IN/howdah-manifest.sh check /root/manifest.txt $S /tmp/fifo > /tmp/o 2>&1 || rc=$?
+  ok manifest_fifo "exit $rc: $(cat /tmp/o)" test $rc = 2
+  rc=0; timeout 5 $IN/howdah-evidence.sh --request-id "$id" --docroot $S --upload-dir uploads \
+    --quarantine /root/quarantine --out /root/case3 /tmp/fifo > /tmp/o 2>&1 || rc=$?
+  ok evidence_fifo "exit $rc: $(cat /tmp/o)" test $rc = 2
+  # Two copies of the upload, and a line of the same request that is not valid UTF-8.
+  echo '<?php echo "lab stand-in";' | tee "$S/uploads/a.php" > "$S/uploads/b c.php"
+  printf '{"action":"log","client_ip":"","request_id":"%s","rule":"x\377y","ts":"1","uri":"/"}\n' "$id" > /tmp/raw
+  rc=0; PATH=$PATH:/src/tools $IN/howdah-evidence.sh --request-id "$id" --docroot $S --upload-dir uploads \
+    --quarantine /root/quarantine2 --out /root/case4 $EV /tmp/raw > /tmp/ev || rc=$?
+  tail -n 1 /root/case4/request.jsonl > /tmp/copied
+  ok evidence_exact_bytes 'a line with a byte that is not UTF-8 is copied exactly' cmp /tmp/copied /tmp/raw
+  ok evidence_two_copies "$(grep -e --apply /tmp/ev | tail -n 1)" \
+    grep -q -e "--apply -- '$S/uploads/a.php' '$S/uploads/b c.php'\$" /tmp/ev
   exit 0
 fi
 
@@ -81,13 +109,45 @@ fi
 cp $IN/howdah-shields /usr/local/sbin/; cp $IN/howdah.strict.toml /etc/howdah/
 sed -e 's#^FPM=.*#FPM=/usr/local/sbin/php-fpm#' \
     -e "s#^RELOAD=.*#RELOAD='kill -USR2 \$(cat /run/php-fpm.pid)'#" $IN/shields.conf > /etc/howdah/shields.conf
+no_hooks() { sed -i "s/^ON_UP=.*/ON_UP=''/; s/^ON_DOWN=.*/ON_DOWN=''/; /^  ! fail2ban/d" /etc/howdah/shields.conf; }
 chmod 600 /etc/howdah/shields.conf; chown root:root /etc/howdah/*
 cp /etc/howdah/howdah.toml /tmp/normal; cp /etc/howdah/howdah.strict.toml /tmp/strict
-L=/etc/howdah/howdah.toml
+L=/etc/howdah/howdah.toml; ST=/var/lib/howdah-shields
 upload() { curl -s -o /dev/null -w '%{http_code}' -H 'X-Lab-Addr: 198.51.100.4' -F 'f=@/tmp/normal' http://127.0.0.1/index.php; }
 is_normal() { cmp -s $L /tmp/normal && [ "$(upload)" = 200 ]; }
 is_strict() { cmp -s $L /etc/howdah/howdah.strict.toml && [ "$(upload)" = 403 ]; }
-sh_up() { rc=0; howdah-shields "$@" > /tmp/o 2>&1 || rc=$?; cat /tmp/o; }
+sh_up() { rc=0; t0=$(date +%s); howdah-shields "$@" > /tmp/o 2>&1 || rc=$?; took=$(($(date +%s) - t0)); cat /tmp/o; }
+
+case $part in *pool)
+  no_hooks; howdah-shields tick
+  # 40 requests of 20 seconds for 2 workers: the site itself no longer answers
+  i=0; while [ $i -lt 40 ]; do curl -s -o /dev/null -m 200 http://127.0.0.1/slow.php & i=$((i+1)); done; sleep 1
+  if [ $part = ownpool ]; then
+    sh_up up 30m
+    ok load_own_pool_up "exit $rc after $took s: $(tail -n 1 /tmp/o)" test "$rc $(cmp $L /tmp/strict && echo strict)" = '0 strict'
+    sh_up down
+    ok load_own_pool_down "exit $rc after $took s: $(tail -n 1 /tmp/o)" test "$rc $(cmp $L /tmp/normal && echo normal)" = '0 normal'
+  else
+    sh_up up 30m
+    ok load_refuses_soon "exit $rc after $took s: $(tail -n 1 /tmp/o)" \
+      test "$rc $(cmp $L /tmp/normal && echo normal) $([ $took -le 20 ] && echo soon)" = '1 normal soon'
+    sh_up up 30m --no-check
+    ok load_no_answer_stays_up "exit $rc after $took s: $(tail -n 1 /tmp/o)" \
+      test "$rc $(cmp $L /tmp/strict && echo strict) $(ls $ST/until)" = "3 strict $ST/until"
+  fi
+  exit 0 ;;
+esac
+
+rm -f /etc/fail2ban/jail.d/*.conf
+cp /src/docs/integrations/fail2ban/filter.d/howdah.conf /etc/fail2ban/filter.d/
+cp /src/docs/integrations/fail2ban/jail.d/howdah.conf /etc/fail2ban/jail.d/
+printf '[howdah]\nbanaction = dummy\n' > /etc/fail2ban/jail.d/zz-lab.local   # no firewall in a container
+fail2ban-client start > /dev/null; sleep 1
+# three posts of text that looks like SQL, as a visitor may write it in a support form
+posts() { for i in 1 2 3; do curl -s -o /dev/null -w '%{http_code} ' -H "X-Lab-Addr: $1" \
+  --data-urlencode "text=my query is ' OR '1'='1" http://127.0.0.1/index.php; done; }
+blocks() { grep -F "\"client_ip\":\"$1\"" $EV | grep -c '"action":"block"' || true; }
+banned() { fail2ban-client get howdah banip | grep -Fq "$1"; }
 
 sh_up up 30m
 ok shields_needs_cron "$(tail -n 1 /tmp/o)" test "$rc $(is_normal && echo n)" = '1 n'
@@ -98,20 +158,56 @@ ok shields_refuses_broken_file "$(head -n 1 /tmp/o)" test "$rc $(is_normal && ec
 cp /tmp/strict /etc/howdah/howdah.strict.toml; chmod 666 /etc/howdah/howdah.strict.toml; sh_up up 30m
 ok shields_refuses_writable_file "$(head -n 1 /tmp/o)" test "$rc $(is_normal && echo n)" = '1 n'
 chmod 644 /etc/howdah/howdah.strict.toml; sed -i '/^max_parts/d' /etc/howdah/howdah.strict.toml; sh_up up 30m
-ok shields_rolls_back 'a file the check cannot confirm is taken out again' test "$rc $(is_normal && echo n)" = '1 n'
+ok shields_rolls_back 'a file the check shows not to be live is taken out again' test "$rc $(is_normal && echo n)" = '1 n'
 cp /tmp/strict /etc/howdah/howdah.strict.toml
-rm -f /var/lib/howdah-shields/last-down
+: > $ST/last-down   # the roll-back above counts as a period, forget it
 howdah-shields tick
-sh_up up 3s; cp /tmp/o /out/shields-output.txt
+sh_up up 15s; cp /tmp/o /out/shields-output.txt
 ok shields_up "$(head -n 1 /tmp/o); upload gets $(upload)" is_strict
+echo "posts: $(posts 198.51.100.77)"
+ok strict_blocks_text 'three posts of SQL-looking text gave three block lines' test "$(blocks 198.51.100.77)" = 3
+echo '<?php echo "lab stand-in";' > $S/uploads/note.php; get 203.0.113.7 /uploads/note.php
+ok strict_keeps_upload_exec 'upload_exec is still logged under the strict file' grep -q '"rule":"upload_exec"' $EV
+HOWDAH_CHECK_PARTS=1 howdah-check web http://127.0.0.1/howdah-check.php > /tmp/o || true
+ok strict_heartbeat "$(head -n 1 /tmp/o)" grep -q '^selftest marker:   flagged  (HTTP 200' /tmp/o
 sh_up up 24h --from-alert
 ok shields_alert_no_extend "$(head -n 1 /tmp/o)" grep -q 'does not extend' /tmp/o
 cron; t0=$(date +%s)
-while [ -f /var/lib/howdah-shields/until ] && [ $(($(date +%s) - t0)) -lt 90 ]; do sleep 1; done; sleep 2
+while [ -f $ST/until ] && [ $(($(date +%s) - t0)) -lt 90 ]; do sleep 1; done; sleep 2
 ok shields_cron_switches_back "after $(($(date +%s) - t0)) s; upload gets $(upload)" is_normal
+i=0; while [ -f $ST/paused ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+ok jail_resumed 'fail2ban ignores no more than before' \
+  not sh -c 'fail2ban-client get howdah ignoreip | grep -Eq " (0\.0\.0\.0|::)(/0)?$"'
+ok jail_paused 'the visitor with three blocks was not banned, and is not banned now' not banned 198.51.100.77
 sh_up up 30m --from-alert
 ok shields_alert_cooldown "$(head -n 1 /tmp/o)" test "$(is_normal && grep -c 'ignored an alert' /tmp/o)" = 1
+no_hooks
 sh_up up 30m; sh_up down; tee -a /out/shields-output.txt < /tmp/o; chmod 666 /out/shields-output.txt
 ok shields_down_by_hand "$(head -n 1 /tmp/o)" is_normal
+# the other side of the pause: without ON_UP the same visitor is banned
+sh_up up 30m; posts 198.51.100.78; i=0; until banned 198.51.100.78 || [ $i = 10 ]; do sleep 1; i=$((i+1)); done
+ok jail_without_pause_bans 'without ON_UP the jail bans that visitor' banned 198.51.100.78
+# the same jail was paused and resumed above: its action is still there and still runs
+ok jail_action_survives "action: $(fail2ban-client get howdah actions | tail -n 1)" \
+  grep -rq '+198.51.100.78' /var/run/fail2ban/
+howdah-shields down
+# a damaged end time must bring the normal file back, not keep the strict one for ever
+for bad in '' garbage 9999999999; do
+  sh_up up 30m; printf '%s' "$bad" > $ST/until
+  howdah-shields status; howdah-shields tick
+  ok "shields_bad_until_${bad:-empty}" 'the next cron run switched back' is_normal
+done
+# a full state directory: an end time that is there survives, a new period is refused
+fill() { dd if=/dev/zero of="$1/fill" bs=1k 2>/dev/null || true; }
+sh_up up 30m; was=$(cat $ST/until); fill $ST; sh_up up 1h
+ok shields_full_disk_extend "exit $rc: $(tail -n 1 /tmp/o)" test "$rc $(cat $ST/until)" = "1 $was"
+rm /var/lib/howdah-shields/fill; howdah-shields down
+howdah-shields tick; fill $ST; sh_up up 30m
+ok shields_full_disk_up "exit $rc: $(tail -n 1 /tmp/o)" test "$rc $(is_normal && echo n)" = '1 n'
+rm /var/lib/howdah-shields/fill; howdah-shields tick
+# no room for the new live file: nothing half-written and nothing left over
+fill /etc/howdah; sh_up up 30m; rm /etc/howdah/fill; ls /etc/howdah
+ok shields_no_leftover "exit $rc, no howdah.toml.new.* left" \
+  test "$rc $(is_normal && echo n) $(ls /etc/howdah | grep -c '\.new\.')" = '1 n 0'
 sh_up up 30m; echo '# an admin was here' >> $L; cp $L /tmp/edited; sh_up down
 ok shields_keeps_your_edit "$(head -n 1 /tmp/o)" test "$rc $(cmp $L /tmp/edited && echo same)" = '1 same'

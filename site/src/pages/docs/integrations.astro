@@ -73,6 +73,7 @@ sudo cscli decisions list`;
           <li><strong>Only refusals lead to a ban.</strong> A line counts when Howdah refused the request or denied the call (<code>"action":"block"</code>). Detect-mode lines, observe's <code>proposed:</code> lines and <code>excepted</code> lines never count.</li>
         </ul>
       </div>
+      <p>This page has the basic setups. The <a href="/recipes/">recipes</a> also use lines that Howdah only logged, with milder reactions: a <a href="/recipes/slow-lane/">slow lane</a>, a <a href="/recipes/decoy-page/">decoy page</a>, a <a href="/recipes/crowdsec/">captcha</a>.</p>
       <h3>If you use Howdah 1.10 or later, or syslog</h3>
       <ul class="facts">
           <li><strong>Two rules new in 1.10 do not count</strong>, although they write <code>block</code> lines, because a normal visitor can cause them: <code>multipart_not_allowed</code> (a form whose path is missing from <code>[body_gate] multipart_paths</code>) and <code>aborted_include</code> (a timeout or a closed browser, mod_php only). If you installed the fail2ban or CrowdSec files before 1.10, copy them again.</li>
@@ -132,7 +133,8 @@ sudo cscli decisions list`;
   <section>
     <div class="wrap">
       <h2 id="siem">Wazuh and Loki</h2>
-      <p>For alerts and search rather than bans, the configuration page has a <a href="/docs/configuration/#siem">Wazuh decoder and rules and a Promtail pipeline</a>. Wazuh raises level 10 for <code>block</code> and 5 for <code>log</code>. Promtail labels <code>rule</code>, <code>action</code> and <code>layer</code>. Both are run in the real tools by <code>lab/integration/siem_snippets.sh</code>.</p>
+      <p>For numbers and alerts, see <a href="/recipes/prometheus-grafana/">Prometheus and Grafana</a>, <a href="/recipes/chat-messages/">messages on your phone</a> and <a href="/recipes/vector/">a copy on another host</a>.</p>
+      <p>For alerts and search, the configuration page has a <a href="/docs/configuration/#siem">Wazuh decoder and rules and a Promtail pipeline</a>. Wazuh raises level 10 for <code>block</code> and 5 for <code>log</code>. Promtail labels <code>rule</code>, <code>action</code> and <code>layer</code>. Both are run in the real tools by <code>lab/integration/siem_snippets.sh</code>.</p>
 
       <h2 id="exec">Why not the exec hook?</h2>
       <p><code>[log] exec</code> runs a program for each event as the PHP worker user. That user must not be able to change the firewall. Use the hook for notifications, such as a webhook or a chat message, and let a log reader with its own privileges do the banning.</p>

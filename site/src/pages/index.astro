@@ -1,6 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import Elephant from '../components/Elephant.astro';
+import Flow from '../components/Flow.astro';
 import Spot, { type SpotName } from '../components/Spot.astro';
 import { VERSION } from '../lib/site';
 import { phpVersions, CHECKED } from '../data/php-versions';
@@ -60,6 +61,20 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
           <pre class="fold" data-sample="event"><code>{`{"action":"log","client_ip":"203.0.113.7","layer":2,"method":"GET","reason":"sql_injection pattern in get variable 'q'","request_id":"1a2d239820e2f06bc","rule":"sql_injection","schema":2,"ts":"1792864974146","uri":"/index.php","version":"1.7.0"}`}</code></pre>
         </details>
       </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Put its notes to work</h2>
+      <p>Howdah writes one line for each thing it notices. Other tools can read those lines and react.</p>
+      <Flow label="What other tools can do with Howdah's notes" steps={[
+        { mark: 'line', title: 'Howdah\'s notes', text: 'One line for each thing.' },
+        { mark: 'slow', title: '<a href="/recipes/slow-lane/">Slow down a scanner</a>', text: 'With fail2ban and nginx.' },
+        { mark: 'bell', title: '<a href="/recipes/chat-messages/">Get a message</a>', text: 'On your phone or in a chat.' },
+        { mark: 'file', title: '<a href="/recipes/ci-gate/">Stop a risky build</a>', text: 'When a change does something new.' },
+      ]} />
+      <p><a href="/recipes/">All recipes</a>, sorted by what you want to do.</p>
     </div>
   </section>
 

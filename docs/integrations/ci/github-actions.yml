@@ -1,0 +1,25 @@
+# Copy to .github/workflows/howdah-gate.yml. The files of this folder are
+# expected in ci/howdah/ of your repository, together with baseline.tsv.
+name: howdah-gate
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    container: ghcr.io/howdah/howdah:1.11.0-php8.3   # use the tag of your PHP version
+    steps:
+      - uses: actions/checkout@v4
+      # Install your PHP extensions and Composer packages here.
+      - name: Tests with Howdah as a sensor
+        run: >
+          ci/howdah/howdah-gate.sh --baseline ci/howdah/baseline.tsv
+          --events howdah-events.log -- php tests/run.php
+      - name: Keep the event lines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: howdah-events
+          path: howdah-events.log
+          if-no-files-found: ignore
+          retention-days: 7

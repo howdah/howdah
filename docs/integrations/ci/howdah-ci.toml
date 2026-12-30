@@ -1,0 +1,18 @@
+# Howdah as a test sensor: log, propose, refuse as little as possible.
+# Use it in CI only. Needs Howdah 1.9 or later. howdah-gate.sh sets the log file.
+mode = "detect"
+
+[sinks]
+mode = "detect"
+observe = true          # adds the "script" field the gate compares
+
+[sinks.include]
+mode = "off"            # its proposals come once per directory and worker, so a
+                        # baseline would change with the order of the tests. The
+                        # php:// and data: include checks keep their own mode.
+
+[sinks.unserialize]
+mode = "detect"         # off by default
+
+[behavior]
+mode = "detect"

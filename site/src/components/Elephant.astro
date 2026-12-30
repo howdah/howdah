@@ -1,0 +1,30 @@
+---
+// Original drawing: an elephant carrying a howdah. Decorative parts use the site's colour tokens.
+const tri = Array.from({ length: 11 }, (_, i) => 187 + i * 16);
+---
+<svg class="elephant" viewBox="70 10 580 440" role="img" aria-label="An elephant walking with a howdah, a covered seat, on its back">
+  <g fill="var(--e-far)">
+    <path d="M222 300h58l-6 132q-1 6-8 6h-34q-7 0-7-7z"/><path d="M374 290h56l-5 142q-1 6-8 6h-32q-7 0-7-7z"/>
+  </g>
+  <path d="M126 236C104 262 112 300 98 336" fill="none" stroke="var(--e-body)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M98 326c10 8 9 26-4 38-10-12-9-30 4-38z" fill="var(--e-line)"/>
+  <path fill="var(--e-body)" d="M120 292C106 208 168 166 262 164c70-1 116 0 158 14 52-24 104 6 112 52 6 34 2 62 6 92 3 26 28 36 44 18 8-9 22-2 17 10-14 40-74 44-90 2-10-28-8-52-28-62-14 10-30 14-44 12-4 18-8 24-10 40l-6 90q-1 7-8 7h-40q-8 0-8-8l-4-90c-46 12-92 12-140 2l-10 89q-1 7-8 7h-42q-8 0-8-8l-2-92c-20-10-34-26-39-47z"/>
+  <path fill="var(--e-ear)" d="M436 180c-46-10-76 30-64 82 8 34 42 44 60 14 18-28 28-78 4-96z"/>
+  <path fill="var(--e-tusk)" d="M500 262c6 26 28 40 52 30-16-4-28-16-30-34z"/>
+  <circle cx="490" cy="212" r="5.5" fill="var(--e-line)"/><path d="M480 200q10-8 20-1" fill="none" stroke="var(--e-line)" stroke-width="3" stroke-linecap="round"/>
+  <path fill="var(--madder)" d="M186 170q80-12 162-4l8 138q-90 16-178 0z"/>
+  <path fill="var(--saffron)" d="M181 262q88 14 173 0l2 26q-88 15-177 0z"/>
+  <g fill="var(--indigo)">{tri.map((x) => <path d={`M${x - 6} 289l7-19 7 19z`}/>)}</g>
+  <g fill="var(--saffron)">{tri.map((x) => <circle cx={x} cy="315" r="4.5"/>)}</g>
+  <g fill="none" stroke="var(--saffron)" stroke-width="4"><circle cx="267" cy="216" r="25"/><path d="M267 200v32M251 216h32M256 205l22 22M278 205l-22 22"/></g>
+  <path fill="var(--indigo-soft)" d="M206 88h122v78H206z"/>
+  <path fill="var(--saffron)" d="M196 132h142v34q-70 10-142 2z"/><path d="M206 146h122" stroke="var(--madder)" stroke-width="5" stroke-dasharray="7 7"/>
+  <g stroke="var(--e-tusk)" stroke-width="8" stroke-linecap="round"><path d="M206 92v42M328 92v42M267 92v42"/></g>
+  <path fill="var(--saffron)" d="M182 92c6-34 40-58 85-58s79 24 85 58z"/>
+  <path fill="var(--madder)" d="M236 92c0-30 12-50 31-58 19 8 31 28 31 58z"/>
+  <path fill="var(--madder)" d="M180 90h174v7q-7 12-14.5 0-7 12-14.5 0-7 12-14.5 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0-7 12-14.500 0z"/>
+  <path d="M267 34V20" stroke="var(--e-tusk)" stroke-width="5" stroke-linecap="round"/><circle cx="267" cy="18" r="5" fill="var(--saffron)"/>
+</svg>
+<style>
+  .elephant { display: block; width: 100%; height: auto; }
+</style>

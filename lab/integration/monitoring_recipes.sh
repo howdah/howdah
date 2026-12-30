@@ -314,7 +314,15 @@ R cat /recv/small | jq -sr '.[0].text' > "$OUT/webhook-long.txt"
 yes "the longest message, in bytes" "$(wc -c < "$OUT/webhook-long.txt" | tr -d ' ')"
 check "it says what it left out" "$(grep -c -e '^NOT SHOWN: [0-9]* new places' -e '^(shortened)$' "$OUT/webhook-long.txt")" 2
 check "limit of 4096 bytes: the next Layer 4 event arrives" "$(R cat /recv/small | jq -sr '.[1].text' | grep -c '/uploads/real.php')" 1
-check "a server that refuses summaries gets the short message, twice" "$(R cat /recv/picky | jq -sr '[.[].text | contains("Look at the event log")] | tostring')" "[true,true]"
+R cat /recv/picky | jq -r .text > "$OUT/webhook-refused.txt"
+check "a server that refuses summaries gets the short message, twice" "$(sed 's/.*web1: //; s/ The summary.*//' "$OUT/webhook-refused.txt" | paste -sd ' ')" \
+  "55 events, 35 of them Layer 4. 1 events, 1 of them Layer 4."
+# 15 invented groups on layers 5 to 9 and one real Layer 4 event
+T mkdir /tmp/crowd; to crowd >/dev/null
+{ for l in 5 6 7 8 9; do for a in block log odd; do for i in 1 2; do event "fake_$i" "$l" "/$i$long" "$a"; done; done; done
+  event upload_exec 4 /uploads/real.php log; event max_parts 1 / block; } | into_log
+to crowd >/dev/null; R cat /recv/crowd | jq -r .text > "$OUT/webhook-crowd.txt"
+check "invented layers do not push out a Layer 4 rule: it comes first" "$(sed -n 2,4p "$OUT/webhook-crowd.txt" | grep -c '^upload_exec (layer 4, log): 1x')" 1
 R curl -s 'http://ntfy/big/json?poll=1' > "$OUT/ntfy-big.jsonl"
 check "real ntfy: long message as text, then the next event" "$(jq -sr '"\(length) \(.[0].message | contains("shortened")) \(.[1].message | contains("/uploads/real.php")) \(any(.[]; .attachment))"' "$OUT/ntfy-big.jsonl")" "2 true true false"
 to tab >/dev/null

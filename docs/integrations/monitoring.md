@@ -151,7 +151,7 @@ path is a decoy on all of them.
 | `HowdahRuleFirstInDays` | a rule had an event in the last hour and none in the 7 days before |
 | `HowdahUnknownRule` | there was a rule name the exporter does not know: a newer Howdah, or invented lines |
 | `HowdahLogGap` | the log was cut, deleted or edited |
-| `HowdahLogForeignLines` | the log has lines that are not events, or an event with something stuck to its front. Only Howdah should write there |
+| `HowdahLogForeignLines` | the log has lines that are not events, or an event with text containing `{` stuck to its front. Only Howdah should write there |
 | `HowdahLogBehind` | the exporter has not caught up with the log for 5 minutes |
 | `HowdahBurst` | there were more than 100 events in 5 minutes. Set the number to fit your traffic |
 | `HowdahSilent` | the heartbeat has not worked for 20 minutes |
@@ -178,6 +178,10 @@ alerts on (Alertmanager) is not tested here.
 - If the log is rotated more than once between two runs, lines are missed. If the old
   file is compressed at once (no `delaycompress`), `HowdahLogGap` can fire although
   nobody touched the log.
+- If the log was empty when a run started, and it is filled and rotated during that same
+  run, those lines can be lost without a gap.
+- The PHP user can plant a huge `events.log.1`. The scripts may then read that file for
+  hours before they come back to the real log. `HowdahLogBehind` fires meanwhile.
 - The old file is looked for as `events.log.1` to `.7` and as `events.log-YYYYMMDD` of the
   last seven days, logrotate's own names. With other names, every rotation looks like a
   gap.
@@ -307,11 +311,22 @@ After the first message it sends at most one per ten minutes
 or a problem with the log does not wait behind a message about something else. So
 there are at most two messages in ten minutes.
 
-If the server is down, the next run tries again. If it refuses the message (an HTTP 4xx
-answer), a short fixed message goes out instead: "new events, look at the event log".
+If there is no answer, or the answer is HTTP 408, 425, 429 or 5xx, the next run tries
+again. Every other answer that is not 2xx counts as a refusal, a redirect (3xx) too. Then a
+short message with two numbers and nothing else from the log goes out instead:
+
+```
+Howdah on web1: 12 events, 3 of them Layer 4. The summary was refused (HTTP 400). Look at the event log.
+```
+
+If that is refused too, the address, the topic or the token is wrong, and every run tries
+again. A chat server that takes a message but answers only after 10 seconds gets the same
+message again every minute.
+
 A summary is at most 3500 bytes, because ntfy takes 4096. Slack cuts a text only after
-40,000 characters. Layer 4 stands first, and "(shortened)" at the end shows that lines
-were left out.
+40,000 characters. Layer 4 stands first, then rule names that `howdah-notify` does not
+know, then the rest. If not everything fits, one line for each Layer 4 rule comes before
+any path, and "(shortened)" at the end shows that lines were left out.
 
 That rule has a limit: right after a message with a Layer 4 event, a second Layer 4
 event waits up to ten minutes too. A decoy page that you did not list in
@@ -435,7 +450,8 @@ can hold the same line two times.
 
 Vector drops a line over 65,536 bytes. So code running as the PHP user can hide one event
 from it by writing that much text without a line break just before. The exporter and
-`howdah-notify` still find the event and report the foreign text.
+`howdah-notify` still find the event. They report the foreign text only if it contains a
+`{`: they skip any other text in front of an event, as they do with a syslog prefix.
 
 Undo: remove the `VECTOR_CONFIG` line from `/etc/default/vector` first, or Vector will not
 start again. Then delete `/etc/vector/howdah.yaml` and `/etc/vector/secrets/howdah_ip_key`,

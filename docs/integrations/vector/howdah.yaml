@@ -1,6 +1,6 @@
 # /etc/vector/howdah.yaml - send Howdah's event log to three places.
 #
-#   archive     every line, unchanged: the copy the PHP user cannot edit
+#   archive     every line up to 64 KiB: the copy the PHP user cannot edit
 #   alerts      Layer 3 and 4 and rules it does not know, at most 10 a minute per group
 #   statistics  every event, without the address: client_ip becomes a keyed
 #               hash, and path, reason and request id are left out
@@ -34,7 +34,16 @@ transforms:
     drop_on_abort: true
     drop_on_error: true
     source: |
-      . = object!(parse_json!(string!(.message)))
+      line = string!(.message)
+      parsed, err = parse_json(line)
+      if err != null {
+        # Something without a line break is stuck to the front of an event.
+        # Take the event: this text cannot stand inside a string of a real one.
+        parts = split(line, "{\"action\":")
+        if length(parts) < 2 { abort }
+        parsed = parse_json!("{\"action\":" + string!(parts[-1]))
+      }
+      . = object!(parsed)
       if !is_string(.rule) || !is_string(.action) || !is_integer(.layer) { abort }
       # The rule names of docs/log-schema.md. Anything else shares one group, so
       # invented names cannot get around the limit below.

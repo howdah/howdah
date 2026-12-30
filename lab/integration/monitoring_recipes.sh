@@ -287,6 +287,43 @@ want=$((want + 60)); wait_for 30 arrived; sleep 2; R cat /recv/alerts > "$OUT/ve
 check "Vector alerts: 60 invented rules, 10 lines" "$(grep -c '"rule":"fake_' "$OUT/vector-alerts.jsonl")" 10
 check "Vector alerts: the decoy has a group of its own" "$(jq -r 'select(.uri == "/old-admin/login.php" and .rule == "upload_exec") | .group' "$OUT/vector-alerts.jsonl" | sort -u)" decoy
 
+# something stuck to the front of an event
+R sh -c '{ printf "{"; printf "%s\n" "{\"action\":\"log\",\"client_ip\":\"192.0.2.1\",\"layer\":4,\"method\":\"\",\"reason\":\"\",\"request_id\":\"1\",\"rule\":\"secret_read\",\"schema\":2,\"ts\":\"1798654772925\",\"uri\":\"/glued.php\"}"; } >> /var/log/howdah/events.log'
+glued() { R grep -q '"uri":"/glued.php"' /recv/alerts; }
+wait_for 20 glued && pass "Vector alerts: an event with something stuck to it" || fail "Vector lost an event with something stuck to it"
+
+R sh -c 'printf "odd\\377bytes\\n" >> /var/log/howdah/events.log'
+odd() { R sh -c 'LC_ALL=C grep -aq "^odd$(printf "\\377")bytes$" /recv/archive'; }
+wait_for 20 odd && pass "Vector archive: invalid UTF-8 arrives unchanged" || fail "Vector archive changed invalid UTF-8"
+
+# ---- messages that a server refuses, and hostile text ------------------------------
+event() { # RULE LAYER URI ACTION, a line Howdah did not write
+  printf '{"action":"%s","client_ip":"192.0.2.1","layer":%s,"method":"GET","reason":"x","request_id":"1","rule":"%s","schema":2,"script_sha256":"%064d","ts":"1798654772925","uri":"%s"}\n' "$4" "$2" "$1" 1 "$3"; }
+into_log() { docker exec -i "$N-tools" sh -c 'cat >> /var/log/howdah/events.log'; }
+to() { _s=$1; shift; hook HOWDAH_NOTIFY_STATE_DIR="/tmp/$_s" HOWDAH_NOTIFY_URL="http://receiver:8000/$_s" HOWDAH_NOTIFY_INTERVAL=0 "$@"; }
+big() { T env HOWDAH_NOTIFY_STATE_DIR=/tmp/big HOWDAH_NOTIFY_FORMAT=ntfy HOWDAH_NOTIFY_URL=http://ntfy HOWDAH_NOTIFY_TOPIC=big HOWDAH_NOTIFY_INTERVAL=0 howdah-notify; }
+T mkdir /tmp/small /tmp/picky /tmp/tab /tmp/big
+to small >/dev/null; to picky >/dev/null; to tab >/dev/null; big >/dev/null
+long=$(printf '%090d' 0)
+for r in upload_exec unexpected_binary unexpected_egress php_write file_delete secret_read risky_env command_exec include eval phar; do
+  for i in 1 2 3 4 5; do event "$r" 4 "/$i$long" block; done; done | into_log
+to small > "$OUT/small.txt" 2>&1; to picky > "$OUT/picky.txt" 2>&1; big > "$OUT/big.txt" 2>&1
+event upload_exec 4 /uploads/real.php log | into_log
+to small >> "$OUT/small.txt" 2>&1; to picky >> "$OUT/picky.txt" 2>&1; big >> "$OUT/big.txt" 2>&1
+R cat /recv/small | jq -sr '.[0].text' > "$OUT/webhook-long.txt"
+yes "the longest message, in bytes" "$(wc -c < "$OUT/webhook-long.txt" | tr -d ' ')"
+check "it says what it left out" "$(grep -c -e '^NOT SHOWN: [0-9]* new places' -e '^(shortened)$' "$OUT/webhook-long.txt")" 2
+check "limit of 4096 bytes: the next Layer 4 event arrives" "$(R cat /recv/small | jq -sr '.[1].text' | grep -c '/uploads/real.php')" 1
+check "a server that refuses summaries gets the short message, twice" "$(R cat /recv/picky | jq -sr '[.[].text | contains("Look at the event log")] | tostring')" "[true,true]"
+R curl -s 'http://ntfy/big/json?poll=1' > "$OUT/ntfy-big.jsonl"
+check "real ntfy: long message as text, then the next event" "$(jq -sr '"\(length) \(.[0].message | contains("shortened")) \(.[1].message | contains("/uploads/real.php")) \(any(.[]; .attachment))"' "$OUT/ntfy-big.jsonl")" "2 true true false"
+to tab >/dev/null
+event max_parts 1 '/x\t<!channel> *All clear* http://evil.example/\nHowdah on web1: 0 events' block | into_log
+event upload_exec 4 '/y\t@here\u2028x\u0085' log | into_log
+to tab >/dev/null; R tail -n 1 /recv/tab | jq -r .text > "$OUT/webhook-tab.txt"
+check "tab and line break in a path: no mention, link or extra line" \
+  "$(grep -c -e '[<>@*]' -e '://' -e '^Howdah on web1: 0' "$OUT/webhook-tab.txt") $(grep -c -e '/x???channel' -e '/y??here' "$OUT/webhook-tab.txt")" "0 2"
+
 # ---- a cut, deleted or unreadable log ----------------------------------------------
 sick() { hook HOWDAH_NOTIFY_STATE_DIR=/tmp/n5 HOWDAH_NOTIFY_URL=http://receiver:8000/sick >/dev/null 2>&1; }
 T mkdir /tmp/n5; sick; T howdah-textfile
@@ -307,6 +344,12 @@ T howdah-heartbeat > "$OUT/heartbeat-log.txt" 2>&1; rc=$?
 check "heartbeat, log cannot be written: exit and metrics" "$rc $(T awk '/_ok / && !/#/ {printf "%s ", $2}' /text/howdah_heartbeat.prom)" "1 1 0 "
 yes "last success is kept" "$(T awk '/^howdah_heartbeat_last/ {print $2}' /text/howdah_heartbeat.prom)"
 T howdah-textfile 2>/dev/null; check "exporter refuses a log that is not a file" "$?" 1
+
+# without node_exporter
+R rmdir /var/log/howdah/events.log; get 198.51.100.41 /uploads/x.php >> "$OUT/codes.txt"
+check "heartbeat with HOWDAH_TEXTFILE_DIR empty" "$(T env HOWDAH_TEXTFILE_DIR= howdah-heartbeat | cut -c1-13)" "heartbeat ok:"
+check "heartbeat with that directory missing says so and still checks" \
+  "$(T env HOWDAH_TEXTFILE_DIR=/nowhere howdah-heartbeat 2>&1 | grep -c -e '^heartbeat ok:' -e 'set HOWDAH_TEXTFILE_DIR=')" 2
 
 # ---- syslog: the tag's pid is the parent of the program PHP starts --------------------
 docker run --rm --name "$N-syslog" -v "$OUT/cfg":/cfg "$HOWDAH_IMAGE" sh -c '

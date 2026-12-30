@@ -35,14 +35,15 @@ END
   jq -nR -L "$LIB" --slurpfile old "$state" --arg pos "$pos" --argjson gap "$gap" --argjson short "$short" \
     --argjson unread "$unread" --arg decoys "${HOWDAH_DECOY_PATHS:-}" 'include "howdah-events";
     (now | floor) as $now | ($decoys | split(" ") | map(select(. != ""))) as $decoys
-    | { series: {}, bad: 0, gaps: 0, last_gap: 0,
+    | { series: {}, bad: 0, last_bad: 0, gaps: 0, last_gap: 0,
         layers: ([ ("1", "2", "3", "4", "decoy") as $l | ("log", "block", "proposed", "excepted") as $a
                    | { key: "\($l) \($a)", value: 0 } ] | from_entries) } * $old[0]
-    | .pos = $pos | .run = $now | .unread = $unread | .bad += $short
+    | .bad as $bad | .pos = $pos | .run = $now | .unread = $unread | .bad += $short
     | if $gap == 1 then .gaps += 1 | .last_gap = $now else . end
     | reduce inputs as $line (.;
         ($line | event($now; $decoys)) as $e
-        | if $e == null then .bad += 1
+        | if $e == null or $e.glued then .bad += 1 else . end
+        | if $e == null then .
           else
             "\($e.rule) \($e.action) \($e.layer)" as $k
             | .series[$k].n += 1
@@ -50,6 +51,7 @@ END
             | .series[$k].seen = $now
             | if $e.rule == "self_test" then . else .layers["\($e.layer) \($e.action)"] += 1 end
           end)
+    | if .bad > $bad then .last_bad = $now else . end
   ' "$new" > "$state.tmp"
   mv "$state.tmp" "$state"
   [ "$unread" -gt 0 ] && [ $(($(date +%s) - start)) -lt 25 ] || break
@@ -75,6 +77,9 @@ jq -r '
   "# HELP howdah_log_unreadable_lines_total Lines in the log that are not Howdah events.",
   "# TYPE howdah_log_unreadable_lines_total counter",
   "howdah_log_unreadable_lines_total \(.bad)",
+  "# HELP howdah_log_last_unreadable_timestamp_seconds When such a line was last read, 0 for never.",
+  "# TYPE howdah_log_last_unreadable_timestamp_seconds gauge",
+  "howdah_log_last_unreadable_timestamp_seconds \(.last_bad)",
   "# HELP howdah_log_gaps_total Times the log was cut, deleted or edited, so events may be missing.",
   "# TYPE howdah_log_gaps_total counter",
   "howdah_log_gaps_total \(.gaps)",

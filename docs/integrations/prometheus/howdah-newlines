@@ -10,7 +10,8 @@
 #   GAP       1: the text before POSITION is gone or was changed (the log was
 #             cut, deleted or edited), so lines may be missing. The log is
 #             then read again from its start.
-#   SHORT     lines left out because they are too short to be an event
+#   SHORT     lines left out because they cannot be an event: too short, or
+#             longer than a whole part
 #   UNREAD    bytes still waiting: call again if this is not 0
 #
 #   POSITION ""     start at the beginning of LOG
@@ -19,9 +20,11 @@
 # A position is "<offset>:<id>". The id is made of checksums of the file's first
 # line and of the last 1024 bytes before the offset. So it follows the text
 # through a rename (logrotate's default) and through copytruncate, and it
-# notices an edit. After a rename, the rest of the old file (LOG.1 or
-# LOG-20261230) is read first. It must still be uncompressed: use
-# "delaycompress".
+# notices an edit. After a rename, the rest of the old file is read first. It
+# must still be uncompressed: use "delaycompress". The old file is looked for
+# only under logrotate's own names, LOG.1 to LOG.7 and LOG-YYYYMMDD of the last
+# seven days. The PHP user can put any number of files into that directory, so
+# this script never lists it.
 set -eu
 LC_ALL=C; export LC_ALL
 [ $# -eq 3 ] || { echo "usage: howdah-newlines LOG POSITION OUTFILE" >&2; exit 2; }
@@ -31,7 +34,7 @@ part="$out.part"
 trap 'rm -f "$part" "$out.short"' EXIT
 : > "$out"; short=0
 
-size_of() { wc -c < "$1" | tr -d ' '; }
+size_of() { stat -L -c %s "$1"; }   # not "wc -c", which reads the file on busybox
 # bytes FILE START COUNT, without reading what comes before START
 bytes() { dd if="$1" bs=65536 skip=$(($2 / 65536)) count=$(($3 / 65536 + 2)) 2>/dev/null | tail -c +$(($2 % 65536 + 1)) | head -c "$3"; }
 sum() { cksum | tr ' ' '-' | tr -d '\n'; }
@@ -40,11 +43,22 @@ id_of() {
   _n=1024; [ "$2" -ge 1024 ] || _n=$2
   printf '%s,%s' "$(head -c 8192 "$1" | head -n 1 | sum)" "$(bytes "$1" $(($2 - _n)) "$_n" | sum)"
 }
-readable() { case $1 in *.gz|*.xz|*.bz2|*.zst) return 1 ;; esac; [ -f "$1" ] && [ -r "$1" ]; }
+readable() { [ -f "$1" ] && [ -r "$1" ]; }
+# rotated_names: sets rotated to the suffixes an old file can have
+rotated=
+rotated_names() {
+  [ -z "$rotated" ] || return 0
+  _t=$(date +%s)
+  for _d in 0 1 2 3 4 5 6; do
+    rotated="$rotated .$((_d + 1)) -$(date -d "@$((_t - _d * 86400))" +%Y%m%d)"
+  done
+}
 # newest_rotated: sets newest to the newest uncompressed rotated file, or ""
 newest_rotated() {
   newest=
-  for r in "$log".[0-9]* "$log"-[0-9]*; do
+  rotated_names
+  for s in $rotated; do
+    r=$log$s
     readable "$r" || continue
     if [ -z "$newest" ] || [ "$r" -nt "$newest" ]; then newest=$r; fi
   done
@@ -57,8 +71,12 @@ read_part() {
   got=$(size_of "$part") keep=$got
   if [ "$got" -gt 0 ] && [ "$(tail -c 1 "$part" | od -An -tx1 | tr -d ' ')" != 0a ]; then
     keep=$((got - $(tail -n 1 "$part" | wc -c)))
-    # one line longer than the limit is not an event: step over it
-    if [ "$keep" -eq 0 ] && [ "$got" -ge "$max" ]; then off=$((off + got)); keep=0; fi
+    # One line longer than the limit is not an event: step over it. Keep its
+    # last 64 KiB for the next part, because an event can be glued to its end.
+    if [ "$keep" -eq 0 ] && [ "$got" -ge "$max" ]; then
+      _over=65536; [ "$max" -ge 131072 ] || _over=$((max / 2))
+      off=$((off + got - _over)) short=$((short + 1))
+    fi
   fi
   if [ "$keep" -gt 0 ]; then
     # The names of the fields alone take 90 bytes. Without this, a log full of
@@ -86,7 +104,9 @@ src=$log
 if [ "$pos" != end ]; then
   if [ "$off" -gt 0 ]; then
     src=
-    for f in "$log" "$log".[0-9]* "$log"-[0-9]*; do
+    rotated_names
+    for s in "" $rotated; do
+      f=$log$s
       readable "$f" || continue
       if [ "$(size_of "$f")" -ge "$off" ] && [ "$(id_of "$f" "$off")" = "$id" ]; then src=$f; break; fi
     done

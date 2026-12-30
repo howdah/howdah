@@ -62,6 +62,15 @@ groups:
         annotations:
           summary: "The Howdah log on {{ $labels.instance }} was cut, deleted or edited"
 
+      # Lines that are not events, or an event with something stuck to it. Only
+      # Howdah should write this file, so somebody else does.
+      - alert: HowdahLogForeignLines
+        expr: time() - howdah_log_last_unreadable_timestamp_seconds < 3600
+        labels:
+          severity: critical
+        annotations:
+          summary: "Something other than Howdah writes into the Howdah log on {{ $labels.instance }}"
+
       # The exporter cannot keep up, so the numbers and alerts are late.
       - alert: HowdahLogBehind
         expr: howdah_log_unread_bytes > 0

@@ -137,10 +137,18 @@ tests:
         values: '_x120 7200x60'
       - series: 'howdah_log_last_gap_timestamp_seconds{instance="web1"}'
         values: '0x120 7200x60'
+      - series: 'howdah_log_last_unreadable_timestamp_seconds{instance="web1"}'
+        values: '0x120 7200x60'
       - series: 'howdah_log_unread_bytes{instance="web1"}'
         values: '0x120 900x60'
     alert_rule_test:
       - {eval_time: 119m, alertname: HowdahLogGap, exp_alerts: []}
+      - {eval_time: 119m, alertname: HowdahLogForeignLines, exp_alerts: []}
+      - eval_time: 121m
+        alertname: HowdahLogForeignLines
+        exp_alerts:
+          - exp_labels: {instance: web1, severity: critical}
+            exp_annotations: {summary: "Something other than Howdah writes into the Howdah log on web1"}
       - eval_time: 121m
         alertname: HowdahUnknownRule
         exp_alerts:

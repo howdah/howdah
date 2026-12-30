@@ -1,0 +1,20 @@
+---
+// Horizontal bars for one measured series. Every bar carries its value as text;
+// `note` is a short remark under the label.
+interface Bar { label: string; value: number; show: string; note?: string }
+interface Props { bars: Bar[]; max?: number; caption: string }
+const { bars, caption } = Astro.props;
+const max = Astro.props.max ?? Math.max(...bars.map((b) => b.value));
+---
+<figure class="bars">
+  <figcaption>{caption}</figcaption>
+  <ul>
+    {bars.map((b) => (
+      <li>
+        <span class="bar-l">{b.label}{b.note && <small>{b.note}</small>}</span>
+        <span class="bar-t" aria-hidden="true"><i style={`width:${Math.max(0.6, (b.value / max) * 100).toFixed(1)}%`}></i></span>
+        <span class="bar-v">{b.show}</span>
+      </li>
+    ))}
+  </ul>
+</figure>

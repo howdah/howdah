@@ -1,0 +1,317 @@
+---
+import Layout from '../layouts/Layout.astro';
+import PageHead from '../components/PageHead.astro';
+import Drawing from '../components/Drawing.astro';
+import FitTable from '../components/FitTable.astro';
+import Flow from '../components/Flow.astro';
+import Fold from '../components/Fold.astro';
+import Does from '../components/Does.astro';
+import { REPO } from '../lib/site';
+
+// The road through PHP in four stops (Layers 1 to 4). Each stop: a drawing,
+// what it catches, one example, what it does on a fresh install; then the exact
+// tables, notes and limits in folds. The reference is /docs/configuration/.
+// Section ids are link targets from the old home page and other pages: keep them.
+
+// The tables render through FitTable, which never scrolls sideways (rows stack
+// under a narrow container). Cells are HTML.
+const multipartLimits = [
+  { head: 'max_parts', cells: ['2000', 'Floods of form-field parts'] },
+  { head: 'max_files', cells: ['200', 'File-part floods (the PHP2Shell shape)'] },
+  { head: 'max_filename_bytes', cells: ['512', 'Oversized filenames'] },
+  { head: 'max_field_name_bytes', cells: ['1024', 'Oversized field names'] },
+  { head: 'max_parse_memory_bytes', cells: ['256&nbsp;MiB', 'Total body Howdah will process'] },
+];
+const inputLimits = [
+  { head: 'max_input_vars', cells: ['2000', 'Variable / hash-collision floods'] },
+  { head: 'max_input_nesting_depth', cells: ['64', 'Deeply nested arrays'] },
+  { head: 'max_input_key_bytes', cells: ['1024', 'Oversized variable names / keys'] },
+  { head: 'max_request_headers', cells: ['200', 'Request-header floods'] },
+  { head: 'max_request_header_bytes', cells: ['16&nbsp;KiB', 'Oversized header lines'] },
+];
+const inspectClasses = [
+  { head: 'SQL injection', cells: ['<code>sql_injection</code>', '<code>&#39; OR 1=1 --</code>'] },
+  { head: 'Path traversal', cells: ['<code>path_traversal</code>', '<code>../../etc/passwd</code>'] },
+  { head: 'Command / code injection', cells: ['<code>command_injection</code>', '<code>; cat /etc/passwd</code>'] },
+];
+const coreSinks = [
+  { head: 'Command execution', cells: ['<code>system</code>, <code>exec</code>, <code>shell_exec</code>, <code>passthru</code>, <code>popen</code>, <code>proc_open</code>', 'Logs when not allowlisted'] },
+  { head: 'Unserialize', cells: ['<code>unserialize</code>', '<strong>Off</strong>; opt in to log'] },
+  { head: 'Include', cells: ['<code>include</code>, <code>require</code>', 'Inert until <code>allow_paths</code> is set'] },
+  { head: 'Eval', cells: ['<code>eval</code>', 'Logs when reached'] },
+  { head: 'Phar', cells: ['<code>phar://</code> via stream functions and <code>include</code>', '<strong>Off</strong>; opt in per sink'] },
+  { head: 'SSRF', cells: ['<code>file_get_contents</code>, <code>fopen</code>, <code>get_headers</code>, <code>fsockopen</code>, <code>stream_socket_client</code>, curl', '<strong>Off</strong>; opt in per sink'] },
+];
+const behaviorFacets = [
+  { head: 'Execution origin', cells: ['<code>deny_exec_dirs</code>', 'PHP run from a denied directory, as the requested script or <code>require</code>d by another'] },
+  { head: 'Expected binaries', cells: ['<code>allow_exec_binaries</code>', '<code>exec</code>, <code>system</code>, <code>popen</code>, <code>proc_open</code>, <code>shell_exec</code>, <code>passthru</code> to a program not on the list'] },
+  { head: 'Expected egress', cells: ['<code>allow_egress_hosts</code>', 'An outbound connection to a host not on the list'] },
+  { head: '<code>.php</code> writes', cells: ['<code>deny_php_writes</code>', 'A PHP file written into a denied directory, or from a script that lives in one'] },
+];
+// Layer 3 by PHP version: every core sink detects and blocks on every
+// generation; the footnotes carry the differences the old table spelled out.
+const sinkVersions = [
+  { sink: 'Command execution', marks: ['', '', ''] },
+  { sink: '<code>unserialize</code> (off by default)', marks: ['', '', ''] },
+  { sink: '<code>include</code> / <code>require</code>', marks: ['1', '', ''] },
+  { sink: '<code>eval</code>', marks: ['', '', ''] },
+  { sink: '<code>phar://</code> (off by default)', marks: ['2', '2', '3'] },
+  { sink: 'SSRF (off by default)', marks: ['', '', ''] },
+];
+---
+<Layout
+  title="How Howdah works: four stops on the road through PHP"
+  description="Howdah is loaded into PHP and checks each request at four points: as it arrives, before your code runs, when your code does something risky, and after a break-in. What each stop catches, what it blocks on a fresh install, and what it cannot see."
+  path="/how-it-works/"
+>
+  <PageHead title="How Howdah works" drawing="road">
+    <p>PHP reads a request, then runs your code. Howdah is loaded into PHP itself, so it can look at four points on that road.</p>
+  </PageHead>
+
+  <section id="how">
+    <div class="wrap">
+      <h2 id="why">Why it sits inside PHP</h2>
+      <p id="what">A firewall in front of your site sees bytes, not what PHP will make of them. A check written in PHP starts after PHP has read the whole request, which is too late for some attacks. Howdah is there while PHP reads.</p>
+      <Flow label="Where Howdah stands" steps={[
+        { mark: 'visitor', title: 'A request', text: 'From a visitor, or from someone else.' },
+        { mark: 'parse', title: '<a href="#enforces">PHP reads it</a>', text: 'Stop 1: Howdah counts the pieces as they arrive.' },
+        { mark: 'inspect', title: '<a href="#inspection">Before your code</a>', text: 'Stop 2: it looks at what the visitor sent.' },
+        { mark: 'sink', title: '<a href="#sinks">Your code runs</a>', text: 'Stop 3: it checks risky calls.' },
+        { mark: 'watch', title: '<a href="#behavior">After a break-in</a>', text: 'Stop 4: it watches what PHP does next.' },
+      ]} />
+      <p>Most checks <strong>only log</strong> on a fresh install: the request goes through, and a line in the log says what Howdah saw. The clearest cases are <strong>blocked</strong> at once. Each stop below lists its main checks and says which is which.</p>
+      <p>Howdah does not replace updates. Upgrade PHP when you can; use Howdah when you cannot, or until you can.</p>
+    </div>
+  </section>
+
+  <section id="enforces">
+    <div class="wrap stop">
+      <div class="pic"><Drawing name="gate" framed /></div>
+      <div>
+        <h2>1. As it arrives</h2>
+        <p>PHP unpacks a request before your code starts. A request can be small to send and huge to unpack: thousands of tiny upload parts, or lists inside lists inside lists. Howdah counts while PHP reads, and stops at a limit.</p>
+        <div class="slip"><p class="slip-say">A form arrives with <b>2,001</b> parts. The limit is <b>2,000</b>. Howdah answers <b>403</b>, and your script never starts.</p></div>
+        <ul class="checks">
+          <li><div><strong>Too many parts, files, fields or levels</strong><p>Also blocked while the rest of Howdah only logs.</p></div><Does what="block" /></li>
+          <li><div><strong>PHP runs out of memory anyway</strong><p>On a PHP without the official fix, Howdah ends that worker (one PHP process) before it can go on in a damaged state. The web server starts a new one.</p></div><Does what="block" /></li>
+          <li><div><strong>On Apache mod_php: a worker left in a damaged state</strong><p>Howdah ends it, also while the rest only logs. This can cut off pages that use <code>virtual()</code> on a PHP without the December fixes. <a href="/docs/configuration/#worker-guards">What to check</a>.</p></div><Does what="block" /></li>
+          <li><div><strong>Very many or very long headers</strong><p>With blocking on, the refusal can come after your script has run. Treat the log line as the signal.</p></div><Does what="log" /></li>
+          <li><div><strong>Uploads to pages that take none</strong><p>You list the pages that may receive files. New in 1.10.</p></div><Does what="off" /></li>
+        </ul>
+      </div>
+    </div>
+    <div class="wrap">
+      <Fold title="All default limits" hint="Every number, and what it stops">
+        <p>A request that crosses a limit is logged. In block mode, or for a Critical rule in any mode, it is also refused with HTTP 403 or 413 and a request ID that matches the log line. You can change every limit in a TOML file; the <a href="/config/">config editor</a> builds one in the browser.</p>
+        <div class="duo">
+          <div>
+            <h3>Uploads</h3>
+            <FitTable caption="Multipart upload default limits" cols={['Limit', 'Default', 'Stops']} rows={multipartLimits} />
+            <p class="legend">Checked while PHP reads the body, before it sets memory aside for each part. Since 1.6 a scan of the raw body also enforces <code>max_part_headers</code> and <code>max_part_header_bytes</code> on every part header.</p>
+          </div>
+          <div>
+            <h3>Fields and headers</h3>
+            <FitTable caption="Input-shape and request-header default limits" cols={['Limit', 'Default', 'Stops']} rows={inputLimits} />
+            <p class="legend">The field limits drop the variable that is over the limit, log it, and refuse the request before your script runs. The header limits drop nothing.</p>
+          </div>
+        </div>
+      </Fold>
+      <Fold title="Critical and Standard rules, and when a refusal happens">
+        <p><strong>Critical</strong> rules cover shapes that only make sense as an attempt to use up memory. They block even in <code>detect</code> mode. <strong>Standard</strong> rules log in <code>detect</code> mode and block only in <code>block</code> mode.</p>
+        <p>When the script builds <code>$_SERVER</code> itself and stop 2 is not set to block, the 403 for a header limit is set at the end of the request, after the script. See <a href="/docs/configuration/#enforcement-timing">enforcement timing</a>. All rules: <a href="/docs/configuration/">configuration</a>.</p>
+      </Fold>
+    </div>
+  </section>
+
+  <section id="inspection">
+    <div class="wrap stop">
+      <div class="pic"><Drawing name="letter" framed /></div>
+      <div>
+        <h2>2. Before your code runs</h2>
+        <p>Howdah reads the address, form fields and cookies, and the text in a JSON body. It looks for three kinds of text that often mean trouble: SQL injection (text that tries to change a database query), path tricks such as <code>../../</code>, and shell commands.</p>
+        <div class="slip"><p class="slip-say">Someone searches your site for <b>' OR 1=1 --</b>. Howdah writes down the page, the visitor's address and the variable <b>q</b>, never the text itself.</p></div>
+        <ul class="checks">
+          <li><div><strong>SQL injection, path tricks, commands</strong><p>You can turn on blocking for all three, or one at a time.</p></div><Does what="log" /></li>
+          <li><div><strong>Options smuggled to php-cgi in the address</strong><p>An old trick that is still in use (CVE-2012-1823, CVE-2024-4577).</p></div><Does what="block" /></li>
+          <li><div><strong>Text that is broken in your site's character set</strong><p>New in 1.10.</p></div><Does what="log" /></li>
+        </ul>
+        <p class="note">This stop can be fooled, and normal text can look like an attack. That is why it logs first. Use the log to find what needs fixing in your application. Cross-site scripting (XSS) is <strong>not</strong> covered.</p>
+      </div>
+    </div>
+    <div class="wrap">
+      <Fold title="The three kinds of pattern, and how the scan works">
+        <FitTable caption="Layer 2 detection classes with illustrative shapes" cols={['Class', 'Rule name', 'Example shape']} rows={inspectClasses} />
+        <p class="legend">The examples show the shape; they are not a full list of what is matched.</p>
+        <p>The scan uses a small set of high-confidence signatures and runs in linear time. It has a budget per value and per request, so nobody can use the scan itself to slow your server down. Values past the budget are not scanned.</p>
+      </Fold>
+      <Fold title="What a log line looks like">
+        <pre class="fold hang" data-sample="event"><code>{`{"action":"log","client_ip":"203.0.113.7","layer":2,"method":"GET","reason":"sql_injection pattern in get variable 'q'","request_id":"1a2d239820e2f06bc","rule":"sql_injection","schema":2,"ts":"1792864974146","uri":"/index.php","version":"1.7.0"}`}</code></pre>
+        <p class="legend">From a lab run (PHP 7.4, php-fpm, request <code>/index.php?q=' OR 1=1 --</code>). The part of the address after <code>?</code> is removed. For a path detection, the path itself is the logged address. Every field: <a href="/docs/configuration/#log">event log</a>.</p>
+      </Fold>
+      <Fold title="How to turn on blocking here">
+        <p>This stop has its own switch, <code>inspect.mode</code>. Setting <code>howdah.mode = block</code> does <strong>not</strong> change it. Set <code>inspect.mode</code>, or one class, to <code>block</code>. See <a href="/docs/configuration/#layer-2-inspection">the inspect settings</a>.</p>
+      </Fold>
+    </div>
+  </section>
+
+  <section id="sinks">
+    <div class="wrap stop">
+      <div class="pic"><Drawing name="door" framed /></div>
+      <div>
+        <h2>3. When your code does something risky</h2>
+        <p>Attackers want PHP to run a program, load a file, treat text as code or change a query. Howdah checks those calls at the moment your code makes them. The docs call such a function a <em>sink</em>.</p>
+        <div class="slip"><p class="slip-say">A form field ends up inside <b>system()</b> as part of a command. Howdah logs that a visitor's own text <b>reached a command</b>.</p></div>
+        <ul class="checks">
+          <li><div><strong>A visitor's text acting as a command, as code or as part of a query</strong></div><Does what="log" /></li>
+          <li><div><strong>Commands that are not on your list</strong><p>Also <code>eval</code>, and <code>include</code> once you name the allowed folders.</p></div><Does what="log" /></li>
+          <li><div><strong>Loading code from a web address or a PHP stream</strong><p>Such as <code>include</code> of <code>http://</code>, <code>data:</code> or <code>php://filter</code>.</p></div><Does what="block" /></li>
+          <li><div><strong>XML that pulls in outside files</strong><p>Only when the code also asks for it with a risky option. Howdah removes the option.</p></div><Does what="block" /></li>
+          <li><div><strong>SOAP requests and signed phar files that abuse known PHP flaws</strong><p>Details per flaw on the <a href="/coverage/#cves-2026-11-19">coverage page</a>.</p></div><Does what="block" /></li>
+          <li><div><strong>Stored objects, <code>phar://</code> files and requests to internal addresses</strong></div><Does what="off" /></li>
+        </ul>
+        <p class="note"><strong>Before you turn on blocking for commands, make your list.</strong> With an empty list, every command counts as unexpected. A blocked call returns <code>false</code>, and your script goes on. These checks can be bypassed; fix the code as well.</p>
+      </div>
+    </div>
+    <div class="wrap">
+      <Fold title="The six core sinks" hint="Functions covered, and the default of each">
+        <FitTable caption="Layer 3 core sinks" cols={['Sink', 'Functions', 'Default']} rows={coreSinks} />
+        <p class="legend">Since 1.9, <code>proc_open</code> with an array command (PHP 7.4+) is judged by the program it runs, and a non-string argument (an object with <code>__toString</code>, a number) as the string PHP will use.</p>
+      </Fold>
+      <Fold title="More checks at this stop" hint="Seven older PHP features, SQL at the final query, a MySQL escaping fix">
+        <ul class="facts">
+          <li><strong>Seven legacy sinks (1.5).</strong> They log first, except <code>xxe</code>: <code>mail_injection</code>, <code>preg_eval</code> (PHP 5.x), <code>create_function</code> and <code>assert_string</code> (5.x and 7.x), <code>dangerous_callback</code>, <code>xxe</code> (on by default, but only when a dangerous libxml flag meets an external entity; with <code>[sinks.xml] external_entities</code>) and <code>tls_verify</code> (can only log).</li>
+          <li><strong>SQL injection at the final query (1.9).</strong> Judges the query your application really sends. Logs by default.</li>
+          <li><strong>MySQL escaping on <code>gb18030</code> connections (1.9.1).</strong> Corrects the escaping on a PHP that lacks the fix for CVE-2026-151070. On by default.</li>
+        </ul>
+        <p>Details and defaults: <a href="/docs/configuration/#layer-3-sinks">the sinks settings</a>.</p>
+      </Fold>
+      <Fold title="What works on which PHP version, and known gaps">
+        <div class="vmatrix">
+            <table>
+              <caption class="sr-only">Layer 3 sink coverage by PHP version: every cell is detect and block</caption>
+              <thead><tr><th scope="col">Sink</th><th scope="col">PHP <span class="nw">5.4–5.6</span></th><th scope="col">PHP <span class="nw">7.0–7.4</span></th><th scope="col">PHP <span class="nw">8.0–8.5</span></th></tr></thead>
+              <tbody>
+                {sinkVersions.map((s) => (
+                  <tr>
+                    <th scope="row" set:html={s.sink} />
+                    {s.marks.map((m) => <td><span class="mark" aria-hidden="true">✓</span><span class="sr-only">detect and block{m && `, note ${m}`}</span>{m && <sup aria-hidden="true">{m}</sup>}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        <p class="legend"><span aria-hidden="true">✓</span> = detect and block (when armed). <sup>1</sup>&nbsp;Checked at compile time: a file served from a warm opcache is not re-inspected (on PHP 7.0+ only with <code>hook = "compile"</code>). <sup>2</sup>&nbsp;Includes phar metadata deserialization through the stream wrapper. <sup>3</sup>&nbsp;Detection and denial of <code>phar://</code> use only; no deserialization claim.</p>
+          <p class="legend">Verified on PHP 5.4, 5.6, 7.4, 8.3 and 8.5; other minors build and are expected to work but are not independently verified. A debug-build leak review is pending. Blocking an include or eval stops it running and the script continues. <strong>PHP 5.x <code>include</code> is checked at compile time, so a file served from a warm opcache is not re-inspected</strong> (<code>eval</code> is unaffected; the 7.0+ opcode handler is not affected by opcache, but with <code>[sinks] hook = "compile"</code> PHP 7.0+ has the same warm-opcache limit). <strong>Phar:</strong> on PHP 5.x/7.x this covers metadata deserialization via the stream wrapper; on 8.x it is detection and denial of <code>phar://</code> use only. The direct Phar API (<code>new Phar</code>, <code>PharData</code>, <code>Phar::loadPhar</code>, <code>Phar::mapPhar</code>, <code>Phar::getMetadata</code>) is not covered. <strong>SSRF</strong> is best-effort, resolve-at-check-time detection, not a connection-time boundary: DNS rebinding, redirects, <code>curl_multi_*</code>, <code>CURLOPT_RESOLVE</code>/<code>CONNECT_TO</code> and a non-string or absent <code>CURLOPT_URL</code> bypass it, and <code>copy</code>, <code>file</code>, <code>readfile</code>, <code>SoapClient</code>, <code>DOMDocument::load*</code> and <code>simplexml_load_file</code> are not hooked. It adds a DNS lookup per distinct outbound host with no timeout. More detail on the <a href="/coverage/">coverage page</a>.</p>
+      </Fold>
+      <Fold title="How to turn on blocking here">
+        <p>This stop has its own switch, <code>sinks.mode</code>. Setting <code>howdah.mode = block</code> does <strong>not</strong> change it. Every active sink except <code>tls_verify</code> can block, once you have set its list and its mode. <code>phar</code> and <code>ssrf</code> need a mode of their own. To build a list, <code>[sinks] observe = true</code> proposes entries from real traffic.</p>
+        <p>An event names the sink and the function (and the class for <code>unserialize</code>). The command line and the serialized data are never logged.</p>
+      </Fold>
+    </div>
+  </section>
+
+  <section id="behavior">
+    <div class="wrap stop">
+      <div class="pic"><Drawing name="lantern" framed /></div>
+      <div>
+        <h2>4. If someone got in</h2>
+        <p>Suppose an attacker did get a file onto your server. Howdah then watches what PHP does, and names the script behind it.</p>
+        <div class="slip"><p class="slip-say">Someone opens <b>/uploads/x.php</b>. You told Howdah that no PHP belongs in <b>uploads</b>, so it writes a line that <b>names the file</b>.</p></div>
+        <ul class="checks">
+          <li><div><strong>PHP running from a folder that should hold none</strong><p>Needs your list of folders. The same list can cover PHP files being written there.</p></div><Does what="log" /></li>
+          <li><div><strong>Programs and outside hosts you do not expect</strong><p>Needs your list.</p></div><Does what="log" /></li>
+          <li><div><strong>Deleting <code>wp-config.php</code>, <code>.env</code> or key files</strong></div><Does what="block" /></li>
+          <li><div><strong>Saving an upload under a PHP name</strong></div><Does what="block" /></li>
+          <li><div><strong>PHP code setting variables such as <code>LD_PRELOAD</code></strong><p>New in 1.11.</p></div><Does what="log" /></li>
+        </ul>
+        <p class="note"><strong>Howdah only sees what PHP does.</strong> A program that PHP starts and lets go, or malware that never ran through PHP, is invisible to it. Migration tools that move <code>wp-config.php</code> and file managers that save PHP files need <a href="/docs/configuration/#exceptions">an exception</a>. The check on written PHP files can flag frameworks that compile templates into a folder on your list, so choose the folders before you turn on blocking.</p>
+      </div>
+    </div>
+    <div class="wrap">
+      <Fold title="The four checks that need a list">
+        <FitTable caption="Layer 4 facets in 1.4" cols={['Facet', 'Setting', 'Flags']} rows={behaviorFacets} />
+        <p>To learn what your application really does, set <code>observe = true</code>. Howdah logs each finding as a <code>proposed</code> line, such as the program that ran or the host it contacted. You review it and add it to a list. Observe never blocks and never edits your config. While it is on, the checks on deleting and saving files do not block either.</p>
+      </Fold>
+      <Fold title="What was tested, and known gaps">
+        <p>The four list checks: 27 lab checks on each of PHP 5.4, 5.6, 7.4, 8.3, 8.4 and 8.5. They cover each check in <code>detect</code> and <code>block</code>, that a framework-style view write and a plain read of a <code>.php</code> file are not flagged, and that the default configuration does nothing. Other versions are not independently verified. More on the <a href="/coverage/">coverage page</a>.</p>
+        <p>For <code>deny_exec_dirs</code>, the check on the requested script does not depend on opcache. The check on a <code>require</code>d file runs when PHP first compiles it, so a file served from a warm opcache may not be checked again. Lists can be bypassed. The check on <code>.php</code> writes can flag frameworks that compile templates into a folder on your list, so choose the folders before you use <code>block</code>.</p>
+      </Fold>
+      <Fold title="How to turn on blocking here">
+        <p>This stop has its own switch, <code>behavior.mode</code>, for the checks that need a list. Setting <code>howdah.mode = block</code> does <strong>not</strong> change it. Every list ships empty. The checks on deleting and saving files have a mode each. See <a href="/docs/configuration/#layer-4-behavior">the behavior settings</a>.</p>
+      </Fold>
+    </div>
+  </section>
+
+  <section id="story" class="alt">
+    <div class="wrap">
+      <h2>The attack behind stop 1</h2>
+      <p>In October 2026 the PHP project fixed two linked flaws that researchers named PHP2Shell. A small upload could make PHP run out of memory halfway through a request, and an attacker might turn that into running their own code. The official fix is for PHP 8.2 and newer. Older versions get none.</p>
+      <Flow label="PHP2Shell, and where Howdah stops it" steps={[
+        { mark: 'file', title: 'A small upload', text: 'Under PHP\'s 8 MB limit, but in thousands of parts.' },
+        { mark: 'parse', title: 'Howdah counts', text: 'Too many parts: refused before the memory is used.' },
+        { mark: 'worker', title: 'Memory runs out anyway', text: 'Howdah ends that worker before it can go on.' },
+        { mark: 'line', title: 'You get a log line', text: 'Your site keeps serving.' },
+      ]} />
+      <p><strong>What we checked:</strong> we ran the exploit against a vulnerable PHP with Howdah in its default configuration, and it <strong>did not land</strong>. That is one verified run, not a run on every version. <a href="/blog/php2shell-explained/">PHP2Shell, explained plainly</a>.</p>
+      <Fold title="Why only a PHP extension can stop it">
+        <ul class="facts">
+          <li>PHP reads the whole upload into <code>$_FILES</code> and <code>$_POST</code> before any PHP script runs, so a firewall written in PHP (for example with <code>auto_prepend_file</code>) is too late.</li>
+          <li><code>opcache.preload</code> runs once when the server starts, never per request.</li>
+          <li>A network firewall sees bytes on the wire, not how PHP will read them.</li>
+          <li>A compiled extension runs inside PHP's own upload parser, so it can count parts as PHP reads them and stop early.</li>
+        </ul>
+      </Fold>
+      <Fold title="The flaws, the measurements and the sources">
+        <p>The flaws are CVE-2026-109618 and CVE-2026-109619, patched on 21 October 2026. As the official advisories describe it, a crafted <code>multipart/form-data</code> request makes PHP's parser run out of memory while it reads the body. A body well under the default 8&nbsp;MB limit can hold thousands of tiny parts, deeply nested names, or a part with a flood of headers. PHP handles this with a <code>longjmp</code> that can leave the half-built request in a corrupt state, which the advisories say can be turned into remote code execution without logging in.</p>
+        <p>We also measured the shape. PHP's own <code>max_input_vars</code> and <code>max_file_uploads</code> keep the flood small on a default server. With those raised, the same shape used 127 to 173&nbsp;MB against a 128&nbsp;MB limit. Howdah's default limits refuse it long before that. See the <a href="/coverage/">coverage table</a> and <a href={`${REPO}/blob/main/docs/coverage-data.md`}>the measurements</a>.</p>
+        <p>The incident details come from public reports. We are checking them against the official advisories (GHSA-w8hw-w9fx-j79w, GHSA-6wmf-4rv5-p3rp, php.net) and will correct this page if they differ.</p>
+      </Fold>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Where to go next</h2>
+      <ul class="links">
+        <li id="install"><a href="/install/">Install Howdah</a><p>Exact commands for your system. Docker images too.</p></li>
+        <li id="versions"><a href="/coverage/">Check your PHP version</a><p id="coverage">What was tested on PHP 5.4 to 8.6, what was not, and the limits we know of.</p></li>
+        <li id="compare"><a href="/compare/">Compare it with other tools</a><p>Snuffleupagus, ModSecurity, OpenRASP, Aikido Zen and Datadog.</p></li>
+        <li><a href="/config/">Choose what to block</a><p>Build your config file in the browser.</p></li>
+      </ul>
+      <Fold title="How Howdah grew, version by version">
+        <ul class="facts">
+          <li><strong><a href="/blog/howdah-1-0/">1.0</a>:</strong> stop 1, limits on the shape of a request. <strong><a href="/blog/howdah-1-1/">1.1</a>:</strong> stop 2. <strong><a href="/blog/howdah-1-2/">1.2</a></strong> and <strong><a href="/blog/howdah-1-3/">1.3</a>:</strong> stop 3. <strong><a href="/blog/howdah-1-4/">1.4</a>:</strong> stop 4.</li>
+          <li><strong><a href="/blog/howdah-1-5/">1.5</a>:</strong> exceptions for a single rule and script, a structured log, and signed Docker builds with a record of how they were built.</li>
+          <li><strong><a href="/blog/howdah-1-6/">1.6</a>:</strong> closes PHP2Shell, with limits while PHP reads the request and a backstop for when memory runs out.</li>
+          <li><strong><a href="/blog/howdah-1-7/">1.7</a>:</strong> the php-cgi check, the include and open firewall, a more careful XML check, guards on deleting and saving files, and two opt-in additions: stricter checks on outgoing requests, and a new worker after certain fatal errors.</li>
+          <li><strong><a href="/blog/howdah-1-8/">1.8</a>:</strong> for the day after a break-in. It logs request input that reaches a command or code unchanged, adds the acting script's hash to stop 4 events, and brings <a href="/docs/scan/"><code>howdah-check scan</code></a> with a quarantine you can undo.</li>
+          <li><strong><a href="/blog/howdah-1-9/">1.9</a>:</strong> judges SQL injection at the query your application sends, follows input from JSON bodies, raw bodies and headers, closes a way past the sink checks with a non-string argument, and proposes list entries from real traffic.</li>
+          <li><strong><a href="/blog/howdah-1-10/">1.10</a>:</strong> guards around PHP itself. On Apache mod_php it ends a worker before PHP goes on in a damaged state, an opt-in setting names the only paths that may receive uploads, and broken text is logged.</li>
+          <li><strong><a href="/blog/howdah-1-11/">1.11</a>:</strong> can stop programs that PHP starts from gaining extra rights (<code>no_new_privs</code>, off by default), and logs PHP code that sets variables such as <code>LD_PRELOAD</code>.</li>
+        </ul>
+      </Fold>
+    </div>
+  </section>
+</Layout>
+
+<style>
+  .stop { display: grid; gap: 1.75rem 3.5rem; margin-bottom: 1.5rem; }
+  .stop > * { min-width: 0; }
+  .pic { width: 11rem; }
+  .stop .slip { margin: 1.5rem 0; } .stop .slip-say { margin: 0; }
+  .stop + .wrap h3 { margin-top: 0; }
+  @media (min-width: 56rem) {
+    .stop { grid-template-columns: 17rem 1fr; }
+    .pic { width: auto; position: relative; }
+    .pic::after { content: ""; position: absolute; left: 50%; top: 21rem; bottom: 0; border-left: 4px dotted #b98a3c; }
+  }
+  .vmatrix { border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); overflow-x: auto; }
+  .vmatrix table { min-width: 0; }
+  .vmatrix tbody th { white-space: normal; overflow-wrap: break-word; }
+  .vmatrix thead th:not(:first-child), .vmatrix td { text-align: center; }
+  .vmatrix th, .vmatrix td { padding: .55rem .6rem; }
+  .vmatrix .mark { color: var(--ok); font-weight: 700; }
+  .vmatrix sup { color: var(--muted); margin-left: .1rem; }
+  .vmatrix .nw { white-space: nowrap; }
+  @media (max-width: 22.4rem) { .vmatrix .nw { white-space: normal; } }
+</style>

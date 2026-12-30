@@ -1,0 +1,7 @@
+---
+// What a check does on a fresh install, in words and shape, never colour alone.
+interface Props { what: 'block' | 'log' | 'off' }
+const { what } = Astro.props;
+const label = { block: 'Blocks', log: 'Only logs', off: 'Off until you turn it on' }[what];
+---
+<span class={`does does-${what}`}>{label}</span>

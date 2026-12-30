@@ -1,10 +1,14 @@
 name: pages
 
 # Builds the Astro site in site/ and deploys it to GitHub Pages (howdah.org).
-# Triggers on push to main, so the site goes live when 0.1 merges.
+# Triggers on push to main, and once a month: the home page works out which PHP
+# versions still get fixes on the day it is built. PHP 8.2 and newer each stop on
+# 31 December of their last year.
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 3 1 * *" # 03:17 UTC on the 1st
   workflow_dispatch:
 
 permissions:

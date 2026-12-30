@@ -1,5 +1,8 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
 import { REPO, RELEASES } from '../../lib/site';
 
 // Source of truth: docs/compliance.md. Code blocks are kept here as raw
@@ -86,18 +89,14 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
   description="How Howdah maps to PCI DSS 4.0.1 requirement 6.4.2, what evidence to hand an assessor (audit log fields, retention, decision record, blocked-attack summary), and how to answer end-of-life questions honestly."
   path="/docs/compliance/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Compliance</span></p>
-      <h1>Compliance evidence</h1>
-      <p class="lede">What Howdah does against PCI DSS 4.0.1 requirement 6.4.2, the evidence a server running it can produce, and what it does not cover. Short notes on insurance questionnaires, NIS2, SOC 2 and HIPAA follow.</p>
-    </div>
-  </div>
+  <PageHead title="Compliance evidence" here="Compliance" crumbs={[['Docs', '/docs/']]} drawing="ledger">
+    <p>An auditor may ask how you protect your web application. This page shows what Howdah can prove, and what it cannot.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">
       <div class="note" role="note" aria-labelledby="not-heading">
-        <h3 id="not-heading">What this page is not</h3>
+        <h2 id="not-heading">What this page is not</h2>
         <ul>
           <li><strong>Not legal advice.</strong> Nothing here tells you what a law, standard or policy requires of you. Ask your assessor, auditor, counsel or broker.</li>
           <li><strong>Not a certification.</strong> Howdah is not certified, validated, listed or approved by the PCI Security Standards Council, the AICPA, HHS, ENISA or any insurer. It has no SOC 2 report and no PCI attestation of its own.</li>
@@ -107,7 +106,12 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       </div>
       <p>Facts about Howdah on this page come from the source, <a href={`${REPO}/blob/main/docs/config.md`}>docs/config.md</a> and <a href={COVERAGE_MD}>docs/coverage.md</a>. Every external claim has a link; the sources are listed again at the end. The same text, versioned with the code, is in <a href={`${REPO}/blob/main/docs/compliance.md`}>docs/compliance.md</a>.</p>
 
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
       <h2 id="pci-6-4-2">PCI DSS 4.0.1 requirement 6.4.2</h2>
+      <p>PCI DSS is the security standard for sites that handle payment cards. Requirement 6.4.2 asks for a tool that detects and prevents web attacks all the time.</p>
       <h3>The requirement</h3>
       <p>PCI DSS v4.0.1 (June 2024), requirement 6.4.2, page 152:</p>
       <blockquote>
@@ -119,9 +123,18 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
           <li>Configured to either block web-based attacks or generate an alert that is immediately investigated.</li>
         </ul>
       </blockquote>
+      <Fold title="Dates, testing procedure and where to read the standard">
       <p>The applicability note says it was &ldquo;a best practice until 31 March 2025, after which it will be required&rdquo;, and that it replaces requirement 6.4.1. The testing procedure is to &ldquo;examine the system configuration settings and audit logs, and interview responsible personnel&rdquo;. The standard is in the <a href={PCI_LIB}>PCI SSC document library</a>. The same bullet text is reproduced at <a href={CLOUDAWARE}>Cloudaware</a>.</p>
+      </Fold>
 
-      <h3>Bullet by bullet</h3>
+      <h3>Point by point</h3>
+      <ul class="facts">
+        <li><strong>In front of the application:</strong> Howdah runs inside PHP, not on the network. It never sees requests that do not reach PHP. Whether that counts is <a href="#in-front-of">your assessor's call</a>.</li>
+        <li><strong>Running and up to date:</strong> it checks every request while it is loaded, but it does not update itself, and does not warn you if it stops loading. A daily check shows that.</li>
+        <li><strong>Audit logs:</strong> it writes a line for each security event, not for each request.</li>
+        <li><strong>Block or alert:</strong> it blocks the clearest cases. Most other checks only log, and some are off until you set them up. For those that only log, you need alerts from your log system (or <a href="/docs/configuration/#log">a program Howdah starts</a>), and someone who investigates them at once. Its input checks can be bypassed.</li>
+      </ul>
+      <Fold title="The full table: what Howdah does, evidence to collect, and gaps" hint="And when each layer refuses a request">
       <div class="tablewrap map" tabindex="0" role="region" aria-label="PCI DSS 6.4.2 mapping (scrolls sideways on narrow screens)">
         <table>
           <caption class="sr-only">Each 6.4.2 bullet: what Howdah does, the evidence to collect, and what Howdah does not do</caption>
@@ -155,16 +168,19 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
         </table>
       </div>
       <p class="legend">Enforcement timing differs by layer. The multipart limits, the input-shape limits, an armed Layer 2 class and the Layer 4 <code>deny_exec_dirs</code> check refuse the request before the script runs: the 403/413 with the request id goes out at the end of request startup, the script is not compiled, and the PHP worker survives. The request-header limits drop nothing and log; their 403 is post-hoc (set at request shutdown) when the script builds <code>$_SERVER</code> lazily and Layer 2 is not armed. An armed Layer 3 sink refuses the call and the script continues. Details: <a href="/docs/configuration/">configuration, &ldquo;Enforcement timing&rdquo;</a>.</p>
+      </Fold>
 
       <h3 id="in-front-of">&ldquo;Installed in front of&rdquo;: the in-process question</h3>
-      <p>Howdah does not sit in front of the web server. It runs inside the PHP process. It inspects the request after PHP has parsed it and before the application code runs, and it checks dangerous calls as the application makes them. Whether that placement meets &ldquo;installed in front of public-facing web applications&rdquo; is your assessor's call. These are the points to put to them:</p>
+      <p>Howdah does not sit in front of the web server. It runs inside the PHP process. It inspects the request after PHP has parsed it and before the application code runs, and it checks dangerous calls as the application makes them. Whether that placement meets &ldquo;installed in front of public-facing web applications&rdquo; is your assessor's call. We found no official answer either way.</p>
+      <Fold title="Points to put to your assessor" hint="What the standard says about tools inside the application, and what others have accepted">
       <ul class="facts">
         <li><strong>The standard's own guidance names RASP.</strong> The guidance for requirement 6.4.1, which 6.4.2 replaces, says: &ldquo;Another example of an automated technical solution is Runtime Application Self-Protection (RASP) technologies. When implemented correctly, RASP solutions can detect and block anomalous behavior by the software during execution. While WAFs typically monitor the application perimeter, RASP solutions monitor and block behavior within the application.&rdquo; (PCI DSS v4.0.1, page 151.) The guidance for 6.4.2 itself (page 152) gives only a WAF as its example.</li>
         <li><strong>Some assessors have accepted in-process tools.</strong> Coalfire, a PCI QSA company, evaluated Contrast Security's Assess and Protect tools (Protect is a RASP) and said they &ldquo;may be used to replace some of the traditional approaches to assessing and protecting applications&rdquo; (vendor-published summary, 2019, <a href={COALFIRE}>Contrast Security</a>). GuidePoint Security writes that RASP is a route to meeting requirement 6.6 in PCI DSS 3.2.1 and 6.4.1 in 4.0 (<a href={GUIDEPOINT}>GuidePoint</a>).</li>
         <li><strong>Nothing settles it.</strong> We found no PCI SSC FAQ that rules on in-process enforcement for 6.4.2, either way.</li>
         <li><strong>Howdah is partly WAF, partly RASP.</strong> Layers 1 and 2 inspect the request the way a WAF does, but after PHP's own parser has decoded it. Layer 3 works like a RASP. It checks sinks at the moment they are called: <code>system</code>, <code>include</code>, <code>eval</code>, <code>unserialize</code>, <code>phar://</code>, outbound requests, the include/open stream-wrapper firewall (<code>php://filter</code>, <code>data:</code>, remote includes), and (new in 1.5) <code>mail</code>, <code>preg</code>/<code>assert</code>/<code>create_function</code> evaluation, dangerous callbacks and XXE. Layer 4 watches what the code does after a breach. Most are log-first; the ones that block by default are the php-cgi argument check, XXE (it strips a dangerous libxml flag when it meets an external entity), the include/open wrapper firewall, and Layer 4's delete and upload-write guards.</li>
       </ul>
-      <p>Howdah complements a network WAF; it does not replace one. Keep or add a WAF, CDN rule or web server rule for:</p>
+      </Fold>
+      <p><strong>Howdah complements a network WAF; it does not replace one.</strong> Keep or add a WAF, CDN rule or web server rule for:</p>
       <ul class="facts">
         <li><strong>Non-PHP assets on the same host:</strong> static files, other languages, admin panels that are not PHP.</li>
         <li><strong>Bugs that execute before PHP's request hooks.</strong> The php-fpm bug CVE-2019-11043 is consumed before any extension or RINIT hook runs, so Howdah cannot see it. Keep a web-server or front-proxy rule for it. php-cgi argument injection (CVE-2012-1823, and CVE-2024-4577, its 2024 bypass on Windows: <a href={CVE_2024_4577}>PHP advisory GHSA-3qgc-jrrr-25jv</a>) is now refused by Howdah's <code>cgi_arg_injection</code> check at the end of RINIT, before the script and any injected <code>auto_prepend_file</code> run, but that is best-effort request-shape matching that cannot undo php-cgi's own argv parse (<a href={COVERAGE_MD}>docs/coverage.md</a>, caveat 7), so a front-proxy rule or a patched php-cgi is still worth keeping. Howdah also builds for Linux only, so it does not run on Windows at all.</li>
@@ -172,7 +188,8 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       </ul>
 
       <h3 id="attack-classes">Which attack classes Howdah sees</h3>
-      <p>The 6.4.2 guidance points at the attacks listed in requirement 6.2.4. This is how they line up with Howdah.</p>
+      <p>It looks for SQL and command injection, floods and risky file access, each with limits. Its object injection checks are off until you turn them on. It does <strong>not</strong> cover XSS, CSRF, logins, access rights, cryptography, or LDAP and XPath injection.</p>
+      <Fold title="Every attack class of requirement 6.2.4" hint="The 6.4.2 guidance points at this list">
       <div class="tablewrap map" tabindex="0" role="region" aria-label="PCI DSS 6.2.4 attack classes (scrolls sideways on narrow screens)">
         <table>
           <caption class="sr-only">PCI DSS 6.2.4 attack classes and Howdah coverage</caption>
@@ -187,18 +204,27 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
           </tbody>
         </table>
       </div>
+      </Fold>
     </div>
   </section>
 
   <section>
     <div class="wrap">
       <h2 id="assessor">What to hand your assessor</h2>
-      <p>The evidence below comes from the server itself. Collect it per host, date it, and keep it with your other PCI evidence.</p>
+      <Flow label="The evidence to collect" steps={[
+        { mark: 'ok', title: 'It runs', text: 'A check of the live site, every day.' },
+        { mark: 'worker', title: 'It is current', text: 'The loaded version, next to the latest release.' },
+        { mark: 'line', title: '<a href="#audit-log">It logs</a>', text: 'Sample lines, and copies kept off the server for 12 months.' },
+        { mark: 'file', title: '<a href="#decision-record">You decided</a>', text: 'Every change from the defaults, with a reason.' },
+        { mark: 'chart', title: 'It did something', text: 'What was blocked, per rule and per day.' },
+      ]} caption="It all comes from the server itself. Collect it per host, date it, and keep it with your other PCI evidence." />
 
       <h3>1. Where Howdah is loaded, and proof it is running</h3>
       <pre tabindex="0"><code>{running}</code></pre>
       <p><code>php --ri howdah</code> only proves the CLI loads it. PHP-FPM and Apache <code>mod_php</code> have their own configuration, so the web check is the one that counts. <code>howdah-check web</code> sends two requests. The first carries a self-test marker: Howdah writes a <code>self_test</code> line to the log and adds an <code>X-Howdah-Selftest</code> header. The second sends 2001 empty form fields, one over the default <code>max_parts</code> limit, which Howdah refuses with a 403 even in <code>detect</code> mode. Neither request carries an attack payload.</p>
+      <Fold title="What howdah-check is">
       <p><code>howdah-check</code> is a POSIX shell script. It is read-only except for <code>quarantine --apply</code>, which moves the files you name out of the document root (restorably; it never deletes). It ships in every release tarball and as a <a href={`${RELEASES}/latest/download/howdah-check`}>standalone release asset</a>.</p>
+      </Fold>
       <p>With <code>[body_gate] mode = "block"</code> (new in 1.10), use the URL of a path in <code>multipart_paths</code>: elsewhere the gate refuses both requests first and no <code>self_test</code> line is written.</p>
       <p>Run <code>howdah-check web</code> once a day from cron and keep the output. Together with the <code>self_test</code> lines in the log, that shows the control was running continuously, not only on the day of the assessment.</p>
 
@@ -212,6 +238,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <p>or send the lines to the host's syslog (journald or rsyslog) in the TOML file, which avoids file permissions and uses the host's existing shipping:</p>
       <pre tabindex="0"><code>{logSyslog}</code></pre>
       <p>If neither is set, or the file cannot be opened, or there is no syslog socket, Howdah writes the line to the process's stderr with a <code>howdah-event</code> prefix. PHP-FPM sends worker stderr to <code>/dev/null</code> unless <code>catch_workers_output = yes</code> (<a href={FPM_CONF}>php.net</a>), so an unset log path on FPM can mean no log at all. <code>php --ri howdah</code> shows where lines go in its &ldquo;Log destination&rdquo; row.</p>
+      <Fold title="Every log field, and sample lines" hint="With the PCI DSS 10.2.2 element each field supplies">
       <p>Each line is one JSON object with exactly these fields (from <a href={`${REPO}/blob/main/crates/howdah-core/src/log.rs`}>crates/howdah-core/src/log.rs</a>; the full contract is <a href={`${REPO}/blob/main/docs/log-schema.md`}>docs/log-schema.md</a>):</p>
       <div class="tablewrap" tabindex="0" role="region" aria-label="Log fields (scrolls sideways on narrow screens)">
         <table>
@@ -236,14 +263,18 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <p>Sample lines from a lab run (PHP 7.4, php-fpm; keys are written in sorted order):</p>
       <pre tabindex="0"><code>{samples}</code></pre>
       <p>Layers 1 and 2 write at most one line per request: the most severe hit. An <code>input_encoding</code> line (new in 1.10) can come on top of it. Each Layer 3 sink event is its own line.</p>
+      </Fold>
 
       <h3>4. Retention, rotation and shipping off the host</h3>
+      <p>PCI DSS asks for 12 months of logs, with the last three months at hand, and a copy that is hard to change.</p>
+      <Fold title="A sample setup: folder, logrotate and rsyslog">
       <p>PCI DSS 10.5.1: &ldquo;Retain audit log history for at least 12 months, with at least the most recent three months immediately available for analysis.&rdquo; 10.3.3 asks for logs to be &ldquo;promptly backed up to a secure, central, internal log server(s) or other media that is difficult to modify.&rdquo; A sample setup that does both:</p>
       <pre tabindex="0"><code>{logDir}</code></pre>
       <pre tabindex="0"><code>{logrotate}</code></pre>
       <p>Howdah opens the file for each line it writes, so rename-based rotation is safe. No <code>copytruncate</code> and no PHP reload are needed.</p>
       <pre tabindex="0"><code>{rsyslog}</code></pre>
       <p><code>@@</code> is TCP. Add TLS to match your logging setup. Keep 12 months or more on the central server. Any shipper that tails a file works the same way (Vector, Fluent Bit, Filebeat).</p>
+      </Fold>
       <p>Two things to say plainly to the assessor:</p>
       <ul class="facts">
         <li>The log file is writable by the PHP worker user, because PHP writes it. A compromised application could alter the local copy. The central copy is the one to rely on (10.3.2, 10.3.3). Point file-integrity monitoring (10.3.4) at the rotated files. With <code>[log] destination = "syslog"</code> the PHP user cannot rewrite lines already written, but any local process can send lines tagged <code>howdah</code>, so the central copy is still the one to rely on.</li>
@@ -251,7 +282,9 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       </ul>
 
       <h3 id="decision-record">5. The decision record</h3>
-      <p>Reviewers look for &ldquo;documented rationales for rule removals&rdquo; and &ldquo;a clear understanding of what's being excluded and why&rdquo; (<a href={CRS_PCI}>OWASP CRS on PCI DSS</a>). Howdah's levers are a rule's mode (<code>block</code>, <code>detect</code>, <code>off</code>) and a sink's allowlist. Howdah 1.5 adds scoped <code>[[exceptions]]</code>, matched by executing script, request parameter, URI prefix or client CIDR; each exception's mandatory <code>reason</code> doubles as the decision record. Critical Layer 1 rules take no exception. Record every change from the defaults in one table:</p>
+      <p>Write down every change from the defaults: what, why, who and when.</p>
+      <p>Reviewers look for &ldquo;documented rationales for rule removals&rdquo; and &ldquo;a clear understanding of what's being excluded and why&rdquo; (<a href={CRS_PCI}>OWASP CRS on PCI DSS</a>). Howdah's levers are a rule's mode (<code>block</code>, <code>detect</code>, <code>off</code>) and a sink's allowlist. Howdah 1.5 adds scoped <code>[[exceptions]]</code>, matched by executing script, request parameter, URI prefix or client CIDR; each exception's mandatory <code>reason</code> doubles as the decision record. Critical Layer 1 rules take no exception.</p>
+      <Fold title="An example record" hint="Four sample rows">
       <div class="tablewrap" tabindex="0" role="region" aria-label="Decision record template (scrolls sideways on narrow screens)">
         <table>
           <caption class="sr-only">Decision record template with example rows</caption>
@@ -264,6 +297,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
           </tbody>
         </table>
       </div>
+      </Fold>
       <p>Then make the config file carry the same record, so the rationale lives next to the setting it explains:</p>
       <pre tabindex="0"><code>{toml}</code></pre>
       <p><code>grep -n DECISION /etc/howdah/howdah.toml</code> prints the record, and the version history of the file shows when each decision changed. Validate the file before deploying it: the <a href="/config/">config editor</a> checks it with the extension's own parser.</p>
@@ -271,10 +305,12 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <h3>6. Blocked-attack summary</h3>
       <p>A count of blocks by rule, across the current and rotated files:</p>
       <pre tabindex="0"><code>{byRule}</code></pre>
+      <Fold title="Per day, and without jq">
       <p>Blocks per day and rule, tab-separated for a spreadsheet:</p>
       <pre tabindex="0"><code>{byDay}</code></pre>
       <p>The same count by rule on a host without <code>jq</code>:</p>
       <pre tabindex="0"><code>{noJq}</code></pre>
+      </Fold>
       <p>Replace <code>block</code> with <code>log</code> to see what the log-only rules recorded. PCI DSS 10.4.1 asks for security events to be reviewed at least once daily; this output is a starting point for that review, not a substitute for it.</p>
     </div>
   </section>
@@ -293,10 +329,10 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
       <h2 id="frameworks">Other frameworks</h2>
       <p>None of these frameworks names a WAF or requires Howdah. Each asks for outcomes. Howdah can be one of the measures you describe, and its log can be part of your evidence.</p>
 
-      <h3>NIS2</h3>
+      <Fold title="NIS2" hint="EU directive">
       <p>NIS2 Article 21(1) asks essential and important entities to &ldquo;take appropriate and proportionate technical, operational and organisational measures to manage the risks posed to the security of network and information systems&rdquo;. Article 21(2) lists areas the measures must cover, including &ldquo;(b) incident handling&rdquo; and &ldquo;(e) security in network and information systems acquisition, development and maintenance, including vulnerability handling and disclosure&rdquo; (<a href={NIS2}>Directive (EU) 2022/2555, EUR-Lex</a>). It is a directive, so the binding text is your country's transposing law. If you run an end-of-life PHP application while a migration is under way, Howdah can be one documented measure for that risk, and its log can feed incident handling. It is not a substitute for the vulnerability handling itself.</p>
-
-      <h3>SOC 2</h3>
+      </Fold>
+      <Fold title="SOC 2" hint="Three criteria that can be mapped">
       <p>SOC 2 reports test your controls against the AICPA Trust Services Criteria. The criteria describe outcomes, and you choose the controls. Three criteria are specific enough to map:</p>
       <div class="tablewrap map" tabindex="0" role="region" aria-label="SOC 2 criteria mapping (scrolls sideways on narrow screens)">
         <table>
@@ -310,8 +346,8 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
         </table>
       </div>
       <p class="legend">Criterion text: AICPA, TSP Section 100, 2017 Trust Services Criteria (March 2020 edition), from the <a href={AICPA}>AICPA</a>.</p>
-
-      <h3>HIPAA</h3>
+      </Fold>
+      <Fold title="HIPAA" hint="One standard that can be mapped">
       <p>The HIPAA Security Rule is risk-based. One standard is specific enough to map:</p>
       <div class="tablewrap map" tabindex="0" role="region" aria-label="HIPAA audit controls mapping (scrolls sideways on narrow screens)">
         <table>
@@ -323,12 +359,14 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
         </table>
       </div>
       <p class="legend">Text: <a href={ECFR}>45 CFR 164.312, eCFR</a>.</p>
+      </Fold>
     </div>
   </section>
 
   <section>
     <div class="wrap">
       <h2 id="sources">Sources</h2>
+      <Fold title="All thirteen sources" hint="Standards, articles and official pages quoted here">
       <ul class="facts">
         <li>PCI SSC, <cite>PCI DSS v4.0.1 Requirements and Testing Procedures</cite>, June 2024: requirement 6.4.1 guidance (p. 151), 6.4.2 (p. 152), 6.2.4, 10.2.2, 10.3.1 to 10.3.4, 10.4.1, 10.5.1, 10.6.1. <a href={PCI_LIB}>Document library</a>.</li>
         <li>Cloudaware, PCI DSS v4.0.1 6.4.2 text: <a href={CLOUDAWARE}>{CLOUDAWARE}</a></li>
@@ -344,6 +382,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
         <li>AICPA, 2017 Trust Services Criteria: <a href={AICPA}>{AICPA}</a></li>
         <li>45 CFR 164.312: <a href={ECFR}>{ECFR}</a></li>
       </ul>
+      </Fold>
     </div>
   </section>
 </Layout>
@@ -351,6 +390,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
 <style>
   blockquote { margin: 1rem 0 1.5rem; padding: .25rem 0 .25rem 1.25rem; border-left: 4px solid var(--rule); max-width: 46rem; }
   blockquote ul { margin: 0 0 .5rem; }
+  .note h2 { font-size: 1.25rem; margin: 0 0 .5rem; }
   .note ul { margin: .25rem 0 0; padding-left: 1.2rem; }
   .note li { margin-bottom: .4rem; }
   .map tbody th { font-family: var(--sans); font-weight: 600; white-space: normal; min-width: 11rem; }

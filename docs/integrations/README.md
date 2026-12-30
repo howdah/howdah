@@ -1,8 +1,29 @@
 # Use Howdah's events in other tools
 
 Howdah writes one JSON line per event ([schema](../log-schema.md)). Any tool
-that can read a JSON-lines file or syslog can take it. This folder has small,
-tested starting points:
+that can read a JSON-lines file or syslog can take it.
+
+## Guides
+
+Four guides show what other tools can do with the lines, log-only ones
+included. Each has the files, how to check it, how to undo it, and what was not
+tested. The short versions are at [howdah.org/recipes](https://howdah.org/recipes/).
+
+| You want to | Guide |
+|---|---|
+| slow down or ban a visitor | [Smarter bans](smarter-bans.md): a slow lane in nginx, input that reached something, a decoy page, counting different findings, CrowdSec with a captcha |
+| catch problems before you deploy | [Testing with Howdah](testing-with-howdah.md): a CI gate, and a web scanner with Howdah inside |
+| know when something is wrong | [Monitoring](monitoring.md): Prometheus, a heartbeat, Grafana, chat messages, Vector |
+| act during an attack or after a break-in | [Incident response](incident-response.md): was this file ours, from one event to evidence, shields up |
+
+New to this? Start with the heartbeat and the chat messages in
+[monitoring.md](monitoring.md). They only read the log.
+
+## The basic setups
+
+The rest of this page has the basic setups. They ban only on lines for requests that
+Howdah refused, and need less care than the guides:
+
 
 | file | for |
 |---|---|

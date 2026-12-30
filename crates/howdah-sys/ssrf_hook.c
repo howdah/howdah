@@ -90,6 +90,7 @@
 
 #include "howdah_sink.h"
 #include "howdah_arg.h"
+#include "howdah_swap.h"
 
 /* SSRF event kinds / armed-mask bits / scheme contexts. MUST mirror
  * HOWDAH_SSRF_* in howdah-core/src/ffi.rs. */
@@ -1524,7 +1525,7 @@ void howdah_register_ssrf_guard_fn(void) {
     do {                                                                       \
         zend_function *_f = (zend_function *)zend_hash_str_find_ptr(           \
             CG(function_table), (phpname), sizeof(phpname) - 1);               \
-        if (_f && _f->type == ZEND_INTERNAL_FUNCTION) {                        \
+        if (howdah_can_swap(_f)) {                                             \
             howdah_orig_##cname = _f->internal_function.handler;               \
             _f->internal_function.handler = howdah_hook_##cname;               \
         }                                                                      \
@@ -1535,7 +1536,7 @@ void howdah_register_ssrf_guard_fn(void) {
         zend_function *_f = NULL;                                              \
         if (zend_hash_find(CG(function_table), (phpname), sizeof(phpname),     \
                            (void **)&_f) == SUCCESS                            \
-            && _f && _f->type == ZEND_INTERNAL_FUNCTION) {                     \
+            && howdah_can_swap(_f)) {                                          \
             howdah_orig_##cname = _f->internal_function.handler;               \
             _f->internal_function.handler = howdah_hook_##cname;               \
         }                                                                      \

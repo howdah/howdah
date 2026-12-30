@@ -44,6 +44,13 @@
 
 #if PHP_VERSION_ID >= 70000
 
+/* A float argument as the integer PHP will read for an int parameter. PHP 7+
+ * refuses a value that does not fit, so there is no such integer: 0. That case
+ * must not reach zend_dval_to_lval(), which warns about it on PHP 8.5+. */
+HOWDAH_ARG_UNUSED static zend_long howdah_dval_to_lval(double d) {
+    return zend_finite(d) && ZEND_DOUBLE_FITS_LONG(d) ? zend_dval_to_lval(d) : 0;
+}
+
 /* n is 1-based. Must be called from the internal function's own frame (the
  * trampoline), so strict_types is read from the right caller. */
 HOWDAH_ARG_UNUSED static int howdah_arg_coerce(zend_execute_data *execute_data, uint32_t n) {
@@ -87,6 +94,10 @@ HOWDAH_ARG_UNUSED static int howdah_arg_coerce(zend_execute_data *execute_data, 
 # define HOWDAH_COERCE(n) howdah_arg_coerce(execute_data, (uint32_t)(n))
 
 #else /* PHP 5.x */
+
+HOWDAH_ARG_UNUSED static long howdah_dval_to_lval(double d) {
+    return zend_dval_to_lval(d);
+}
 
 /* n is 1-based, at most 5 (the deepest string argument any guard reads). */
 HOWDAH_ARG_UNUSED static int howdah_arg_coerce(INTERNAL_FUNCTION_PARAMETERS, int n) {

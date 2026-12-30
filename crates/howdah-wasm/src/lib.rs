@@ -299,7 +299,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&rule_catalog_json()).unwrap();
         let rules = v.as_array().unwrap();
         let names: Vec<&str> = rules.iter().map(|r| r["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 58, "{names:?}");
+        assert_eq!(names.len(), 59, "{names:?}");
         assert!(names.contains(&"max_parts") && names.contains(&"unserialize") && names.contains(&"ssrf"));
         // The SOAP request guard (CVE-2026-129506, CVE-2026-15353).
         assert!(names.contains(&"soap_request"));
@@ -308,7 +308,7 @@ mod tests {
         // Layer 4 (1.4) rule ids must reach the wasm catalog the config editor reads.
         assert!(names.contains(&"upload_exec") && names.contains(&"php_write"));
         // The T5 delete and secret-read guards (Layer 4).
-        assert!(names.contains(&"file_delete") && names.contains(&"secret_read"));
+        assert!(names.contains(&"file_delete") && names.contains(&"secret_read") && names.contains(&"risky_env"));
         // The out-of-memory backstop's Layer-1 rules, plus the §4.7 recycle rule.
         assert!(names.contains(&"out_of_memory") && names.contains(&"startup_fatal"));
         assert!(names.contains(&"fatal_recycle"));

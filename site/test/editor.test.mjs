@@ -106,6 +106,42 @@ test('nested_request and aborted_include: default true omitted, false emitted as
   }
 });
 
+test('no_new_privs: default false omitted, true emitted as a top-level line, round-trips, not offered under [rules]', () => {
+  assert.equal(SCHEMA.top.filter((t) => t.key === 'no_new_privs').length, 1);
+  assert.equal(SCHEMA.top.find((t) => t.key === 'no_new_privs').default, false);
+  assert.equal(validate('').config.no_new_privs, false);
+  assert.ok(!E.emitToml(fresh(), {}).includes('no_new_privs'));
+  const s = fresh();
+  s.no_new_privs = true;
+  s['limits.max_parts'] = 10;
+  const toml = E.emitToml(s, {});
+  assert.ok(toml.includes('no_new_privs = true\n') && toml.indexOf('no_new_privs') < toml.indexOf('[limits]'), toml);
+  const v = validate(toml);
+  assert.equal(v.ok, true, v.error);
+  assert.equal(v.config.no_new_privs, true);
+  assert.equal(E.loadFromCanonical(v.config, catalog).state.no_new_privs, true);
+  assert.ok(E.emitToml(fresh(), { includeDefaults: true }).includes('# no_new_privs = false'));
+  const rules = SCHEMA.sections.find((x) => x.id === 'rules').keys;
+  assert.ok(rules.length && !rules.some((k) => k.key === 'no_new_privs'));
+  assert.equal(validate('[rules]\nno_new_privs = "block"').ok, false);
+});
+
+test('[behavior] risky_env loads, is kept and is emitted; its default is not written', () => {
+  const k = SCHEMA.sections.find((s) => s.id === 'behavior')?.keys.find((x) => x.key === 'risky_env');
+  assert.ok(k, 'behavior.risky_env is not in the schema');
+  assert.equal(k.default, validate('').config.behavior.risky_env);
+  assert.ok(!E.emitToml(fresh(), {}).includes('behavior'));
+  for (const val of k.values) {
+    const v = validate('[behavior]\nrisky_env = "' + val + '"\n');
+    assert.equal(v.ok, true, v.error);
+    const { state } = E.loadFromCanonical(v.config, catalog);
+    assert.equal(state?.['behavior.risky_env'], val);
+    const back = E.emitToml(state, {});
+    assert.equal(back.includes('[behavior]\nrisky_env = "' + val + '"\n'), val !== 'detect', back);
+    assert.deepEqual(validate(back).config, v.config);
+  }
+});
+
 test('[body_gate] loads, is kept and is emitted; its defaults are not written', () => {
   assert.ok(!E.emitToml(fresh(), {}).includes('body_gate'));
   for (const mode of ['observe', 'block']) {
@@ -237,7 +273,7 @@ test('load refuses every [log] key, not only path', () => {
   assert.ok(E.loadFromCanonical(validate('[log]\n').config, catalog).state);
 });
 
-test('load refuses any non-default [behavior] key: the form cannot write Layer 4', () => {
+test('load refuses the [behavior] keys that the form cannot write', () => {
   for (const toml of [
     '[behavior]\nmode = "block"',
     '[behavior]\nenabled = false',
@@ -249,6 +285,7 @@ test('load refuses any non-default [behavior] key: the form cannot write Layer 4
     '[behavior]\ndelete_guard = "off"',
     '[behavior]\nupload_write = "detect"',
     '[behavior]\nsecret_read = "detect"',
+    '[behavior]\nrisky_env = "block"\nsecret_read = "detect"',
     '[behavior]\nscript_identity = false',
   ]) {
     const v = validate(toml);
@@ -259,7 +296,7 @@ test('load refuses any non-default [behavior] key: the form cannot write Layer 4
   assert.ok(E.loadFromCanonical(validate('[behavior]\nmode = "detect"\n').config, catalog).state);
   // ... including the T5 guard defaults (delete/upload-write block, secret-read off).
   assert.ok(E.loadFromCanonical(
-    validate('[behavior]\ndelete_guard = "block"\nupload_write = "block"\nsecret_read = "off"\nscript_identity = true\n').config, catalog).state);
+    validate('[behavior]\ndelete_guard = "block"\nupload_write = "block"\nsecret_read = "off"\nrisky_env = "detect"\nscript_identity = true\n').config, catalog).state);
   assert.ok(E.loadFromCanonical(validate('').config, catalog).state);
   assert.deepEqual(E.loadFromCanonical(validate('[log]\npath = "/x"\n[behavior]\nobserve = true').config, catalog),
     { unsupported: ['log', 'behavior'] });

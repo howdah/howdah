@@ -47,7 +47,7 @@ are never required: test for the key before you read it.
 | `script` | string | after 1.8.0 | Path of the executing script, at most 1024 bytes. Layer 3 lines only, and only with `[sinks] observe = true`. |
 
 The three `script_*` fields are written on Layer 4 lines only (`upload_exec`, `unexpected_binary`,
-`unexpected_egress`, `php_write`, `file_delete`, `secret_read`), with
+`unexpected_egress`, `php_write`, `file_delete`, `secret_read`, `risky_env`), with
 `action` `"log"` or `"block"`, proposals included; an `"excepted"` line does
 not have them. The script is the one the finding is attributed to: for
 `upload_exec` the file that was about to run from a denied directory, for the
@@ -110,7 +110,7 @@ so treat it as untrusted text when you display it.
 | 1 | Request-shape limits: multipart, input shape, request headers, the self-test marker, the body gate, and the guards that end a worker | `max_parts`, `max_files`, `max_part_headers`, `max_part_header_bytes`, `max_field_name_len`, `max_filename_len`, `parse_memory_budget`, `malformed_multipart`, `upload_progress_abuse`, `self_test`, `max_input_vars`, `max_input_nesting_depth`, `max_input_key_bytes`, `max_request_headers`, `max_request_header_bytes`, `out_of_memory`, `startup_fatal`, `fatal_recycle`, `fastcgi_smuggle`, `post_too_large`, `nesting_budget`, `parse_memory_estimate`, `nested_request`, `aborted_include`, `multipart_not_allowed` |
 | 2 | Input inspection (the content classes are log-only by default; `cgi_arg_injection` blocks by default) | `sql_injection`, `path_traversal`, `command_injection`, `cgi_arg_injection`, `status_injection`, `input_encoding` (always logged as `log`) |
 | 3 | Sink hardening (log-only by default; `xxe` and the include/open wrapper firewall `include_wrapper`/`file_open` block by default) | `command_exec`, `include`, `eval`, `unserialize`, `phar`, `ssrf`, `include_wrapper`, `file_open`, `input_reaches_sink`, `sql_injection_at_query`, `tls_scheme_case`, `phar_signature`, `soap_request`, `mysql_escape` (corrects the escaping by default, always logged as `log`), and the legacy-era sinks `mail_injection`, `preg_eval`, `create_function`, `assert_string`, `dangerous_callback`, `xxe`, `tls_verify` |
-| 4 | After-breach behaviour (log-only by default; inert until its lists are set; the file guards `file_delete` and the upload tier of `php_write` block by default, `secret_read` is opt-in) | `upload_exec`, `unexpected_binary`, `unexpected_egress`, `php_write`, `file_delete`, `secret_read` |
+| 4 | After-breach behaviour (log-only by default; the list-driven facets are inert until their lists are set; the file guards `file_delete` and the upload tier of `php_write` block by default, `secret_read` is opt-in, `risky_env` logs without any list) | `upload_exec`, `unexpected_binary`, `unexpected_egress`, `php_write`, `file_delete`, `secret_read`, `risky_env` |
 
 The layer is computed from the rule by `rule_layer` in
 `crates/howdah-core/src/log.rs`, an exhaustive match: a new rule does not
@@ -186,6 +186,17 @@ The Layer 4 file guards (`file_delete`, `secret_read`, and the upload tier of
 for example `unlink deletes a wp-config file at
 /var/www/html/wp-content/plugins/x/x.php:42`. They never carry the target path,
 its file name or any content.
+
+`risky_env` (Layer 4, new in 1.11) is written when PHP code sets one of a few
+environment variables that change how other programs load code or text
+([the list](config.md#risky_env)). The `reason` names the function, the variable and
+the calling script, for example `putenv sets OUTPUT_CHARSET at /var/www/x.php:12`. It
+never has the value. There is at most one line per variable and request, and a command
+that sets two variables names only the first. `action` is `"log"` by default and
+`"block"` with `[behavior] risky_env = "block"`.
+
+The setting [`no_new_privs`](config.md#no_new_privs) has no rule and writes no event.
+When the kernel ignores a setuid bit, it does not tell Howdah.
 
 The `ssrf` rule (Layer 3, off by default) has four `reason` shapes, one per part
 of the guard, and none carries a URL, path, query or userinfo:
@@ -367,7 +378,8 @@ command_exec (layer 3)
   Lines that are not Howdah events are counted as skipped. It changes nothing
   and makes no network call.
 - `proposed` counts the `log` lines whose `reason` starts `proposed: `,
-  apart from `log`.
+  apart from `log`. `unexpected_binary` proposals that start with a variable
+  assignment (`MYSQL_PWD=`) are counted but not listed, because no allow entry fits them.
 - `quiet for N days` is the time since the rule's last event in these files.
   **A rule with no events is not listed.** The tool reads a log, not your
   config: absence means no events in these files, not that the rule is armed

@@ -49,6 +49,7 @@
 
 #include "howdah_sink.h"
 #include "howdah_arg.h"
+#include "howdah_swap.h"
 
 typedef int (*howdah_sink_decide_t)(int sink, const char *name, size_t name_len,
                                     const char *arg, size_t arg_len);
@@ -197,7 +198,7 @@ static int howdah_xml_flags_of(zval *z, int64_t *out) {
 #else
         case IS_BOOL: *out = Z_BVAL_P(z) ? 1 : 0; return 1;
 #endif
-        case IS_DOUBLE: *out = (int64_t)zend_dval_to_lval(Z_DVAL_P(z)); return 1;
+        case IS_DOUBLE: *out = (int64_t)howdah_dval_to_lval(Z_DVAL_P(z)); return 1;
         case IS_STRING: *out = (int64_t)strtol(Z_STRVAL_P(z), NULL, 10); return 1;
         default: return 0;
     }
@@ -537,7 +538,7 @@ static void howdah_hook_curl_setopt_array(INTERNAL_FUNCTION_PARAMETERS) {
 #if PHP_VERSION_ID >= 70000
 static int howdah_swap(const char *name, size_t len, howdah_zif hook, howdah_zif *orig) {
     zend_function *f = (zend_function *)zend_hash_str_find_ptr(CG(function_table), name, len);
-    if (!f || f->type != ZEND_INTERNAL_FUNCTION || *orig) return *orig != NULL;
+    if (!howdah_can_swap(f) || *orig) return *orig != NULL;
     *orig = f->internal_function.handler;
     f->internal_function.handler = hook;
     return 1;
@@ -557,7 +558,7 @@ static int howdah_swap_method(const char *cls, size_t clen, const char *m, size_
 static int howdah_swap(const char *name, size_t len, howdah_zif hook, howdah_zif *orig) {
     zend_function *f = NULL;
     if (zend_hash_find(CG(function_table), name, (uint)len + 1, (void **)&f) != SUCCESS
-        || !f || f->type != ZEND_INTERNAL_FUNCTION || *orig) return *orig != NULL;
+        || !howdah_can_swap(f) || *orig) return *orig != NULL;
     *orig = f->internal_function.handler;
     f->internal_function.handler = hook;
     return 1;

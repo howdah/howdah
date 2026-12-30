@@ -310,6 +310,24 @@ xe SHIPPED simplexml_load_string 4 SVG
 [ "$(nlog)" = 1 ] && grep -q 'external DTD' "$LOG" || fail "C10: SVG with DTDLOAD should log one detect-only line"
 echo "  ok   - xml: a bare DOCTYPE and an SVG doctype are never blocked on any entry point, any flags (SVG + DTDLOAD logs one detect-only line)"
 
+# --- flags PHP cannot read as an int: the guard must not add a warning (PHP 8.5+ has
+# one for such a cast), so PHP's own answer is the same with and without Howdah.
+cat > "$WORK/xe_flags.php" <<'PHP'
+<?php
+function note($no, $msg) { echo '[', $msg, ']'; return true; }
+set_error_handler('note');
+foreach (array(NAN, INF, 1e30, -1e30, 2.0) as $v) {
+    try { echo var_export(simplexml_load_string('<a/>', 'SimpleXMLElement', $v) !== false, true); }
+    catch (Throwable $e) { echo get_class($e), ' ', $e->getMessage(); }
+    echo "\n";
+}
+PHP
+php "$WORK/xe_flags.php" > "$WORK/flags.plain" 2>&1 || true
+php -d extension="$WORK/howdah.so" -d howdah.log="$LOG" "$WORK/xe_flags.php" > "$WORK/flags.howdah" 2>&1 || true
+[ "$(tail -1 "$WORK/flags.plain")" = true ] || fail "C12: control: $(cat "$WORK/flags.plain")"
+diff "$WORK/flags.plain" "$WORK/flags.howdah" || fail "C12: float flags out of range: not the same as without Howdah"
+echo "  ok   - xml: NAN, INF and out-of-range float flags give PHP's own result and warnings"
+
 # --- file-based loaders are not covered (documented): no event ---------------------
 printf '%s' "$XXE_DOC" > "$WORK/xxe.xml"
 if php -r 'exit(function_exists("simplexml_load_file") ? 0 : 1);'; then

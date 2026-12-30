@@ -5,6 +5,72 @@ All notable changes to Howdah are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-30
+
+### Added
+
+- **`no_new_privs`** (off by default): programs that PHP starts for a web request can no
+  longer gain rights through a setuid or setgid bit. The Linux kernel enforces it. This
+  closes one way from a hacked PHP site to root, such as CVE-2026-136270 in glibc.
+  Update glibc first: Howdah does not fix that bug. `NoNewPrivileges=yes` in the php-fpm
+  systemd unit and Docker's `--security-opt no-new-privileges` give the same protection.
+  Lab with a setuid and a setgid copy of `id`, not the exploit: php-fpm and php-cgi 5.4,
+  5.6, 7.4, 8.3 and 8.6, mod_php 5.6, 7.4 and 8.3, LiteSpeed with lsphp 8.3.36.
+  Before you turn it on:
+  - `sudo`, `su` and most local mail programs (Postfix, Exim, Sendmail and others) stop
+    working from PHP. Switch mail to SMTP first.
+  - `mail()`, `mb_send_mail()` and `error_log()` with message type 1 then return `false`
+    at once, with a PHP warning that names the mail program. Libraries that start
+    `sendmail` themselves are not covered and can hang with Postfix.
+  - On Apache mod_php it covers the whole server, CGI programs included. To turn it off,
+    stop Apache and start it again; a restart is not enough.
+  - If you wrote an AppArmor profile for php-fpm with `Cx` or `Px` rules, the programs in
+    those rules do not start. See `docs/config.md`, also for SELinux.
+  - The command line is not covered, nor is a script in `opcache.preload`, except on
+    mod_php. Nothing is logged when the kernel ignores a setuid bit.
+- **`[behavior] risky_env`** (on by default, log only): log PHP code that sets
+  `LD_PRELOAD`, `LD_AUDIT`, `GCONV_PATH`, `OUTPUT_CHARSET`, `GLIBC_TUNABLES`, `LOCPATH` or
+  `BASH_ENV` with `putenv()`, `proc_open()` or in a command. The line has the name and the
+  calling script, never the value. `"block"` refuses the call, but it can be bypassed.
+  `LD_LIBRARY_PATH` is not reported. New rule `risky_env`, so new log lines are possible
+  after the upgrade, and a `[log] exec` program also runs for them. Howdah now hooks
+  `putenv()` for this, on the command line too, with unchanged results. Lab: php-fpm 5.4 to
+  8.6, mod_php 5.6, 7.4 and 8.3.
+- `phpinfo()` has the row `No new privileges (no_new_privs)`. It shows what the kernel
+  says, also when systemd or Docker set it.
+- The config editor has both settings. It loads and keeps a `[behavior]` table that
+  changes only `risky_env`.
+
+Both settings need 1.11. Older versions reject a file that has one of them and run on
+their defaults instead (block mode, unless `on_invalid_config` says `"off"`). Upgrade
+every server first, and remove the keys before you go back to an older version.
+
+### Changed
+
+- The upload parser finds line ends faster. Measured on release-built files with PHP 8.3
+  php-fpm: a 50 KB upload takes about 9 microseconds less than with the previous code.
+
+### Fixed
+
+- **`unexpected_binary` no longer logs the value of a variable.** This concerns you if
+  `[behavior] allow_exec_binaries` or `observe` is set, or if a script in a
+  `deny_exec_dirs` directory started the command. For a command that starts with a
+  variable, such as `MYSQL_PWD=secret mysqldump`, the log line had `MYSQL_PWD=secret`.
+  If the value had a slash, the line had only the part after the last one. Now it has
+  `MYSQL_PWD=`. What is allowed or refused did not change. All versions since 1.4.0
+  do it, so your existing logs, and every place you send them to, can hold such
+  values. Search them for `unexpected_binary` lines and change any password you find.
+  `howdah-check rules` no longer lists lines that show a variable assignment as
+  proposals. Do not build an allow list
+  from `unexpected_binary` proposals logged before 1.11: part of a value with a slash can
+  look like a program name.
+- Before PHP 8, with the default config, `function_exists()` returned true for some
+  functions listed in `disable_functions`, for example `mail`, `readfile` and `fopen`, and
+  some of them could return `false` without PHP's warning. They stayed disabled. Howdah
+  now leaves disabled functions alone.
+- The XML guard no longer causes an extra cast warning on PHP 8.5 and 8.6 when the options
+  value is out of range.
+
 ## [1.10.0] - 2026-12-24
 
 ### Added

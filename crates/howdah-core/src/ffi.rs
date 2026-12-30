@@ -181,6 +181,16 @@ pub const HOWDAH_BEHAVIOR_UPLOAD_WRITE: i32 = 4;
 pub const HOWDAH_BEHAVIOR_DELETE: i32 = 5;
 /// The opt-in secret-read guard (read-open sinks).
 pub const HOWDAH_BEHAVIOR_SECRET_READ: i32 = 6;
+/// The risky-environment guard (`putenv`, `proc_open`, command text).
+pub const HOWDAH_BEHAVIOR_RISKY_ENV: i32 = 7;
+
+// What `data` of howdah_behavior_check_env_at holds.
+/// `putenv`'s argument (`NAME=value`).
+pub const HOWDAH_ENV_PUTENV: i32 = 0;
+/// One variable name from `proc_open`'s `env` array.
+pub const HOWDAH_ENV_PROC: i32 = 1;
+/// The command text of a command-running call.
+pub const HOWDAH_ENV_COMMAND: i32 = 2;
 
 fn code(a: Action) -> i32 {
     match a {
@@ -332,6 +342,9 @@ pub struct howdah_ctx {
     /// `None` for every other line, and when `[behavior] script_identity` is
     /// off. Cleared with `sink_log`.
     sink_script_rec: Option<EventRecord>,
+    /// The `risky_env` variables already logged this request: one bit per
+    /// entry of `behavior::env::RISKY_ENV`.
+    env_logged: u8,
     /// Compiled `[[exceptions]]` (empty when none configured).
     exceptions: Exceptions,
     /// Write matched exceptions as `excepted` events.
@@ -394,6 +407,7 @@ fn describe(r: RuleId) -> &'static str {
         RuleId::PhpWrite => "executable or handler-config file written to disk",
         RuleId::FileDelete => "sensitive file deleted or moved away",
         RuleId::SecretRead => "secret file read",
+        RuleId::RiskyEnv => "risky environment variable set",
         RuleId::MailInjection => "mail() called with an unsafe sendmail option or header injection",
         RuleId::PregEval => "preg pattern with the /e modifier",
         RuleId::CreateFunction => "create_function invoked",
@@ -520,6 +534,7 @@ impl howdah_ctx {
             json: None,
             json_dirty: false,
             sink_script_rec: None,
+            env_logged: 0,
             exceptions,
             exceptions_log,
             session_save_path: String::new(),
@@ -1917,6 +1932,46 @@ impl howdah_ctx {
         action
     }
 
+    /// The `risky_env` guard: does `data` (read as `kind` says) set a listed
+    /// variable? Every such call gets the guard's verdict and consults the
+    /// exceptions; only the first per variable and request leaves a line.
+    fn env_check(
+        &mut self,
+        kind: i32,
+        func: &[u8],
+        data: &[u8],
+        file: &str,
+        line: u32,
+        sha: Option<&[u8; 32]>,
+    ) -> Action {
+        use crate::behavior::env::{env_hit, risky_assignment, risky_in_command, risky_name, RISKY_ENV};
+        if self.config.behavior.risky_env == Mode::Off {
+            return Action::Allow;
+        }
+        let var = match kind {
+            HOWDAH_ENV_PUTENV => risky_assignment(data),
+            HOWDAH_ENV_PROC => risky_name(data),
+            HOWDAH_ENV_COMMAND => risky_in_command(data),
+            _ => None,
+        };
+        let Some(var) = var else {
+            return Action::Allow;
+        };
+        let func = std::str::from_utf8(&func[..func.len().min(32)]).unwrap_or("?");
+        let origin = crate::behavior::Origin { file, line };
+        let script = (!file.is_empty()).then_some(file);
+        let action = self.behavior_check(|cfg| Some(env_hit(origin, func, var, cfg)), script, sha);
+        if action != Action::Allow {
+            let bit = RISKY_ENV.iter().position(|v| *v == var).map_or(0, |i| 1u8 << i);
+            if self.env_logged & bit != 0 {
+                self.sink_log = None;
+                self.sink_script_rec = None;
+            }
+            self.env_logged |= bit;
+        }
+        action
+    }
+
     /// Original check-time SSRF verdict (kind RANGE).
     fn sink_check_ssrf(
         &mut self,
@@ -2472,6 +2527,7 @@ pub unsafe extern "C" fn howdah_request_begin(
         c.sink_log_extra = None;
         c.forget_inputs();
         c.sink_script_rec = None;
+        c.env_logged = 0;
         c.meta = match meta.as_ref() {
             Some(m) => Meta {
                 client_ip: copy_str(m.client_ip, m.client_ip_len),
@@ -2979,6 +3035,7 @@ pub unsafe extern "C" fn howdah_behavior_armed(ctx: *mut howdah_ctx, facet: i32)
             HOWDAH_BEHAVIOR_UPLOAD_WRITE => b.upload_write != Mode::Off,
             HOWDAH_BEHAVIOR_DELETE => b.delete_guard != Mode::Off,
             HOWDAH_BEHAVIOR_SECRET_READ => b.secret_read != Mode::Off,
+            HOWDAH_BEHAVIOR_RISKY_ENV => b.risky_env != Mode::Off,
             _ => false,
         })
     }))
@@ -3714,6 +3771,37 @@ pub unsafe extern "C" fn howdah_aborted_include_armed(ctx: *mut howdah_ctx) -> i
     .unwrap_or(0)
 }
 
+/// 1 iff the `no_new_privs` key is on, whatever the mode: for the phpinfo row. 0
+/// for NULL and on panic. Use `howdah_no_new_privs_armed` to decide.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_no_new_privs(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| i32::from((*ctx).config.no_new_privs))).unwrap_or(0)
+}
+
+/// 1 iff the config ARMS `no_new_privs`: the key is on AND the global mode is not
+/// `off` (`detect` keeps it armed: the kernel has no log-only form). 0 for NULL
+/// and on panic. The glue applies the SAPI gate on top.
+///
+/// # Safety
+/// `ctx` NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn howdah_no_new_privs_armed(ctx: *mut howdah_ctx) -> i32 {
+    if ctx.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let c = &*ctx;
+        i32::from(c.config.no_new_privs && c.config.mode != Mode::Off)
+    }))
+    .unwrap_or(0)
+}
+
 /// The body gate's effective mode: 0 off (also under a global `off`), 1
 /// observe, 2 block. 0 for NULL and on panic.
 ///
@@ -4423,6 +4511,61 @@ pub unsafe extern "C" fn howdah_behavior_check_php_write_at(
         code((*ctx).behavior_check(
             |cfg| crate::behavior::php_write_hit(org, &t, op, cfg),
             s,
+            h.as_ref(),
+        ))
+    }))
+    .unwrap_or_else(|_| {
+        report_panic(ctx);
+        HOWDAH_ALLOW
+    })
+}
+
+/// Layer-4 `risky_env`: a PHP call that sets `LD_PRELOAD`, `GCONV_PATH` or
+/// another listed variable. `kind` (`HOWDAH_ENV_*`) says what `data` holds:
+/// `putenv`'s argument, one variable name from `proc_open`'s `env`, or a
+/// command text. `func` is the called function, `script`/`line` the calling
+/// PHP script and line (empty/0 when unknown), `sha256` as the other `_at`
+/// entry points. Returns 0 Allow / 1 Log / 2 Block; NULL ctx or panic is 0
+/// (fail-open). Every matching call gets the verdict, but only the first per
+/// variable and request leaves a line for `howdah_take_sink_log_line`. The
+/// value is never logged.
+///
+/// # Safety
+/// `ctx` NULL or live; every pointer NULL or valid for its length.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn howdah_behavior_check_env_at(
+    ctx: *mut howdah_ctx,
+    kind: i32,
+    func: *const c_char,
+    func_len: usize,
+    data: *const c_char,
+    data_len: usize,
+    script: *const c_char,
+    script_len: usize,
+    sha256: *const u8,
+    sha256_len: usize,
+    line: u32,
+) -> i32 {
+    if ctx.is_null() {
+        return HOWDAH_ALLOW;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let slice = |p: *const c_char, n: usize| -> &[u8] {
+            if p.is_null() || n == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(p as *const u8, n)
+            }
+        };
+        let file = copy_str(script, script_len);
+        let h = copy_sha(sha256, sha256_len);
+        code((*ctx).env_check(
+            kind,
+            slice(func, func_len),
+            slice(data, data_len),
+            &file,
+            line,
             h.as_ref(),
         ))
     }))
@@ -5944,6 +6087,138 @@ mod tests {
         // The firewall wins (and logs file_open) when both would fire.
         assert_eq!(open(c, "fopen", b"/proc/self/environ", HOWDAH_FILE_OP_READ), HOWDAH_BLOCK);
         assert!(take_sink(c).unwrap().contains("file_open"));
+        unsafe { howdah_free(c) };
+    }
+
+    fn env_check(c: *mut howdah_ctx, kind: i32, func: &str, data: &[u8], script: &str, line: u32) -> i32 {
+        unsafe {
+            howdah_behavior_check_env_at(
+                c,
+                kind,
+                func.as_ptr() as _,
+                func.len(),
+                data.as_ptr() as _,
+                data.len(),
+                script.as_ptr() as _,
+                script.len(),
+                std::ptr::null(),
+                0,
+                line,
+            )
+        }
+    }
+    fn putenv(c: *mut howdah_ctx, data: &[u8]) -> i32 {
+        env_check(c, HOWDAH_ENV_PUTENV, "putenv", data, "/var/www/x.php", 12)
+    }
+
+    #[test]
+    fn risky_env_armed_by_default_and_silenced_by_the_master_switches() {
+        let armed = |toml: &str| {
+            let c = init(toml);
+            let r = unsafe { howdah_behavior_armed(c, HOWDAH_BEHAVIOR_RISKY_ENV) };
+            unsafe { howdah_free(c) };
+            r
+        };
+        assert_eq!(HOWDAH_BEHAVIOR_RISKY_ENV, 7);
+        assert_eq!(armed(""), 1);
+        assert_eq!(armed("[behavior]\nrisky_env = \"block\""), 1);
+        assert_eq!(armed("[behavior]\nrisky_env = \"off\""), 0);
+        assert_eq!(armed("[behavior]\nenabled = false"), 0);
+        assert_eq!(armed("[behavior]\nmode = \"off\""), 0);
+        assert_eq!(armed("mode = \"off\""), 0);
+    }
+
+    #[test]
+    fn risky_env_detect_logs_once_per_name_per_request_without_the_value() {
+        let c = init("");
+        begin(c);
+        assert_eq!(putenv(c, b"OUTPUT_CHARSET=UTF-7"), HOWDAH_LOG);
+        let l = take_sink(c).unwrap();
+        assert!(l.contains("\"rule\":\"risky_env\"") && l.contains("\"layer\":4") && l.contains("\"action\":\"log\""), "{l}");
+        assert!(l.contains("\"reason\":\"putenv sets OUTPUT_CHARSET at /var/www/x.php:12\""), "{l}");
+        assert!(!l.contains("UTF-7"), "{l}");
+        assert_eq!(putenv(c, b"OUTPUT_CHARSET=UTF-7"), HOWDAH_LOG);
+        assert!(take_sink(c).is_none());
+        assert_eq!(putenv(c, b"LD_PRELOAD=/x.so"), HOWDAH_LOG);
+        assert!(take_sink(c).unwrap().contains("putenv sets LD_PRELOAD at "));
+        begin(c);
+        assert_eq!(putenv(c, b"OUTPUT_CHARSET=UTF-7"), HOWDAH_LOG);
+        assert!(take_sink(c).is_some());
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn risky_env_block_refuses_every_call_and_logs_once() {
+        let c = init("[behavior]\nrisky_env = \"block\"");
+        begin(c);
+        assert_eq!(putenv(c, b"GCONV_PATH=/tmp"), HOWDAH_BLOCK);
+        assert!(take_sink(c).unwrap().contains("\"action\":\"block\""));
+        for _ in 0..3 {
+            assert_eq!(putenv(c, b"GCONV_PATH=/tmp"), HOWDAH_BLOCK);
+            assert!(take_sink(c).is_none());
+        }
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn risky_env_observe_only_proposes() {
+        let c = init("[behavior]\nrisky_env = \"block\"\nobserve = true");
+        begin(c);
+        assert_eq!(putenv(c, b"LD_AUDIT=/x.so"), HOWDAH_LOG);
+        let l = take_sink(c).unwrap();
+        assert!(l.contains("\"reason\":\"proposed: putenv sets LD_AUDIT"), "{l}");
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn risky_env_exceptions_are_honoured_on_every_call() {
+        let c = init("[[exceptions]]\nrule = \"behavior.risky_env\"\nscript = \"/var/www/ok/**\"\nreason = \"known tool\"\n[behavior]\nrisky_env = \"block\"");
+        begin(c);
+        let from = |s: &str| env_check(c, HOWDAH_ENV_PUTENV, "putenv", b"LOCPATH=/x", s, 1);
+        // An excepted call does not use up the request's one line.
+        assert_eq!(from("/var/www/ok/a.php"), HOWDAH_ALLOW);
+        assert_eq!(from("/var/www/other.php"), HOWDAH_BLOCK);
+        assert!(take_sink(c).unwrap().contains("\"action\":\"block\""));
+        // ... and a call after the logged one is still excepted.
+        assert_eq!(from("/var/www/ok/a.php"), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn risky_env_kinds_read_their_data_differently() {
+        let c = init("[behavior]\nrisky_env = \"block\"");
+        begin(c);
+        let run = |kind: i32, data: &[u8]| env_check(c, kind, "proc_open", data, "", 0);
+        // PROC: the data is a name only.
+        assert_eq!(run(HOWDAH_ENV_PROC, b"BASH_ENV=x"), HOWDAH_ALLOW);
+        assert_eq!(run(HOWDAH_ENV_PROC, b"BASH_ENV"), HOWDAH_BLOCK);
+        assert!(take_sink(c).unwrap().contains("\"reason\":\"proc_open sets BASH_ENV\""));
+        // COMMAND: a word inside the command text.
+        assert_eq!(run(HOWDAH_ENV_COMMAND, b"env GLIBC_TUNABLES=x id"), HOWDAH_BLOCK);
+        assert!(take_sink(c).unwrap().contains("proc_open sets GLIBC_TUNABLES"));
+        // PUTENV: an assignment, not a removal; a non-UTF-8 value still matches.
+        assert_eq!(run(HOWDAH_ENV_PUTENV, b"LD_PRELOAD"), HOWDAH_ALLOW);
+        assert_eq!(run(HOWDAH_ENV_PUTENV, b"LD_PRELOAD=\xff\xfe"), HOWDAH_BLOCK);
+        // An unknown kind allows.
+        assert_eq!(run(99, b"LD_AUDIT=x"), HOWDAH_ALLOW);
+        unsafe { howdah_free(c) };
+    }
+
+    #[test]
+    fn risky_env_entrypoint_null_and_panic_safe() {
+        assert_eq!(putenv(std::ptr::null_mut(), b"LD_PRELOAD=x"), HOWDAH_ALLOW);
+        let c = init("[behavior]\nrisky_env = \"block\"");
+        begin(c);
+        assert_eq!(
+            unsafe {
+                howdah_behavior_check_env_at(c, HOWDAH_ENV_PUTENV, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0, 0)
+            },
+            HOWDAH_ALLOW
+        );
+        FORCE_PANIC.with(|f| f.set(true));
+        assert_eq!(putenv(c, b"LD_PRELOAD=x"), HOWDAH_ALLOW);
+        FORCE_PANIC.with(|f| f.set(false));
+        assert_eq!(putenv(c, b"LD_PRELOAD=x"), HOWDAH_BLOCK);
         unsafe { howdah_free(c) };
     }
 
@@ -8205,6 +8480,26 @@ mod tests {
             unsafe { howdah_free(c) };
         }
         assert_eq!(unsafe { howdah_mode_off(std::ptr::null_mut()) }, 0);
+    }
+
+    #[test]
+    fn no_new_privs_armed_honors_key_and_mode() {
+        for (toml, want) in [
+            ("", 0),
+            ("no_new_privs = true\n", 1),
+            ("no_new_privs = true\nmode = \"block\"\n", 1),
+            // The kernel has no log-only form, so detect keeps it on.
+            ("no_new_privs = true\nmode = \"detect\"\n", 1),
+            ("no_new_privs = true\nmode = \"off\"\n", 0),
+        ] {
+            let c = init(toml);
+            assert_eq!(unsafe { howdah_no_new_privs_armed(c) }, want, "{toml:?}");
+            // The key alone, whatever the mode.
+            assert_eq!(unsafe { howdah_no_new_privs(c) }, i32::from(!toml.is_empty()), "{toml:?}");
+            unsafe { howdah_free(c) };
+        }
+        assert_eq!(unsafe { howdah_no_new_privs_armed(std::ptr::null_mut()) }, 0);
+        assert_eq!(unsafe { howdah_no_new_privs(std::ptr::null_mut()) }, 0);
     }
 
     #[test]

@@ -17,6 +17,10 @@
 #    the self-test marker is flagged (HTTP 200) with a self_test action=log
 #    event; the over-limit request is refused 403/413 with a max_parts block
 #    event; a normal form gets 200 and no self_test event.
+# 4. no_new_privs, with a howdah.so built from this checkout in the
+#    howdah-dev-php<minor> image instead of the released one: a setuid copy of
+#    `id` started by PHP is root with the key off and not with it on. The same
+#    with opcache.preload, which runs a request in lsphp's parent: that stays clean.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -91,5 +95,41 @@ code=$(docker exec "$TAG" curl -s -o /dev/null -w '%{http_code}' -F username=ali
 [ "$code" = 200 ] || fail "a normal form got HTTP $code"
 after=$(docker exec "$TAG" grep -c self_test /tmp/howdah-events.log || true)
 [ "$before" = "$after" ] || fail "a normal form produced a self_test event"
+if [ "$LOAD_EXT" = 1 ]; then
+  echo "== no_new_privs, howdah.so built from this checkout =="
+  docker run --rm -v "$ROOT":/src:ro -w /src -e CARGO_TARGET_DIR=/tmp/t "howdah-dev-php$MINOR" \
+    sh -c "cargo build -q -p howdah-ext --features php${MINOR%%.*} --release >&2 && cat /tmp/t/release/libhowdah_ext.so" \
+    > "$W/local.so" || fail "building howdah.so in howdah-dev-php$MINOR"
+  docker cp "$W/local.so" "$TAG:$EXT/howdah.so"
+  docker exec -i "$TAG" sh -c 'cat > /usr/local/lsws/Example/html/nnp.php' <<'PHP'
+<?php
+ob_start(); phpinfo(INFO_MODULES); $h = strip_tags(str_replace('</td><td', '</td> => <td', ob_get_clean()));
+preg_match('/No new privileges \(no_new_privs\)\s*=>\s*(.*)/', $h, $m);
+echo function_exists('nnp_preloaded') ? 'preloaded ' : '', php_sapi_name(), ' row=', trim($m[1]), ' ', exec('/usr/local/bin/suid-id');
+PHP
+  docker exec "$TAG" sh -c "cp /usr/bin/id /usr/local/bin/suid-id && chmod 4755 /usr/local/bin/suid-id && echo 'howdah.config = /tmp/nnp.toml' >> '$SCAN/zz-howdah-lab.ini'"
+  # nnp <true|false>: restart with the key set so, then ask the page.
+  nnp() {
+    docker exec "$TAG" sh -c "echo 'no_new_privs = $1' > /tmp/nnp.toml; /usr/local/lsws/bin/lswsctrl stop >/dev/null; sleep 1; pkill lsphp; /usr/local/lsws/bin/lswsctrl start >/dev/null"
+    i=0
+    until docker exec "$TAG" curl -fsS "${URL%/*}/nnp.php" > "$W/nnp.out" 2>/dev/null; do
+      i=$((i + 1)); [ "$i" -gt 30 ] && fail "no answer from nnp.php"; sleep 1
+    done
+    echo "no_new_privs = $1: $(cat "$W/nnp.out")"
+  }
+  nnp false
+  grep -q '^litespeed row=off uid=.*euid=0(root)' "$W/nnp.out" || fail "key off: the setuid program should be root"
+  nnp true
+  grep -q '^litespeed row=on uid=' "$W/nnp.out" || fail "key on: no 'on' row, or the program did not run"
+  if grep -q 'euid=0' "$W/nnp.out"; then fail "key on: the setuid program gained root"; fi
+  docker exec "$TAG" sh -c "echo '<?php function nnp_preloaded() {}' > /tmp/pre.php && printf 'opcache.enable=1\nopcache.preload=/tmp/pre.php\nopcache.preload_user=nobody\n' >> '$SCAN/zz-howdah-lab.ini'"
+  nnp true
+  grep -q '^preloaded litespeed row=on uid=' "$W/nnp.out" || fail "preload: not preloaded, no 'on' row, or the program did not run"
+  if grep -q 'euid=0' "$W/nnp.out"; then fail "preload: the setuid program gained root"; fi
+  flags=$(docker exec "$TAG" sh -c 'for p in $(pgrep lsphp); do echo "$p $(sed -n "s/^PPid:[[:space:]]*//p" /proc/$p/status) $(sed -n "s/^NoNewPrivs:[[:space:]]*//p" /proc/$p/status)"; done')
+  echo "$flags"
+  # Every lsphp process with an lsphp child is a parent.
+  echo "$flags" | awk '{f[$1]=$3; par[$2]=1} END {for (p in f) if (p in par) {n++; bad+=f[p]} exit !(n && !bad)}' || fail "preload: an lsphp parent has the flag"
+fi
 php_v=$(docker exec "$TAG" "$LSPHP/bin/php" -r 'echo PHP_VERSION;')
-echo "PASS lsapi: OpenLiteSpeed $(docker exec "$TAG" cat /usr/local/lsws/VERSION 2>/dev/null) + lsphp $php_v; marker flagged 200, over-limit refused $body, normal form clean"
+echo "PASS lsapi: OpenLiteSpeed $(docker exec "$TAG" cat /usr/local/lsws/VERSION 2>/dev/null) + lsphp $php_v; marker flagged 200, over-limit refused $body, normal form clean$([ "$LOAD_EXT" = 1 ] && echo ', no_new_privs stops a setuid program')"

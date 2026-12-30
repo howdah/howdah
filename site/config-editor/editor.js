@@ -166,7 +166,8 @@
   // names) anything the form cannot represent, so a load-then-download round
   // trip never silently drops a setting. Today that is [log] (any key: path,
   // destination, syslog_*, exec, exec_rate_limit) and [behavior] (Layer 4)
-  // when any key differs from its default; the core always returns the full
+  // when a key the form does not offer differs from its default; the core
+  // always returns the full
   // [behavior] table, and a file that only restates the defaults (as the
   // shipped profiles do) loses nothing. `[[exceptions]]` and `exceptions_log`
   // are carried through verbatim.
@@ -180,7 +181,9 @@
     script_identity: true
   };
   function behaviorIsDefault(b) {
+    var offered = SCHEMA_API.SCHEMA.sections.filter(function (s) { return s.id === 'behavior'; })[0].keys;
     return Object.keys(b || {}).every(function (k) {
+      if (offered.some(function (o) { return o.key === k; })) return true;
       return JSON.stringify(b[k]) === JSON.stringify(BEHAVIOR_DEFAULTS[k]);
     });
   }

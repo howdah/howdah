@@ -78,6 +78,8 @@
     upload_exec: 'behavior', unexpected_binary: 'behavior', unexpected_egress: 'behavior', php_write: 'behavior',
     // T5 file guards (governed by [behavior] delete_guard / secret_read / upload_write).
     file_delete: 'behavior', secret_read: 'behavior',
+    // Governed by [behavior] risky_env.
+    risky_env: 'behavior',
     // 1.5 legacy-era sinks: modes come from [sinks.<sink>] mode, as for the others.
     mail_injection: 'sinks', preg_eval: 'sinks', create_function: 'sinks', assert_string: 'sinks',
     dangerous_callback: 'sinks', xxe: 'sinks', tls_verify: 'sinks',
@@ -124,6 +126,7 @@
   }
   var CGI_ARG_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Set [inspect] cgi_arg (block by default, detect to log only, off to disable) instead.';
   var ENCODING_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. The check only logs; [inspect] encoding (detect or off) turns it on and off.';
+  var RISKY_ENV_NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Set [behavior] risky_env (detect by default, block or off) instead.';
   var NOOP_NOTE = 'Accepted by the core but has no effect: the extension does not read [rules] for this name. Use the Layer 2 per-class override ([inspect.rule_modes]), the sink’s own mode ([sinks.<sink>] mode), or the Layer 4 [behavior] mode instead.';
 
   // Catalog rules the core rejects under [rules]: the body gate is set with
@@ -142,7 +145,7 @@
         // fills it in), so the editor's default is detect, not inherit.
         key: r.name, type: 'mode-or-inherit', values: MODE_OR_INHERIT, default: r.name === 'fastcgi_smuggle' ? 'detect' : 'inherit',
         severity: r.severity, layer: layer, noop: noop,
-        note: r.name === 'fatal_recycle' ? RECYCLE_NOOP_NOTE : r.name === 'nested_request' || r.name === 'aborted_include' ? guardNoopNote(r.name) : topKey ? OOM_NOOP_NOTE : (r.name === 'cgi_arg_injection' ? CGI_ARG_NOOP_NOTE : r.name === 'input_encoding' ? ENCODING_NOOP_NOTE : (noop ? NOOP_NOTE : (RULE_NOTES[r.severity] || '')))
+        note: r.name === 'fatal_recycle' ? RECYCLE_NOOP_NOTE : r.name === 'nested_request' || r.name === 'aborted_include' ? guardNoopNote(r.name) : topKey ? OOM_NOOP_NOTE : (r.name === 'cgi_arg_injection' ? CGI_ARG_NOOP_NOTE : r.name === 'input_encoding' ? ENCODING_NOOP_NOTE : r.name === 'risky_env' ? RISKY_ENV_NOOP_NOTE : (noop ? NOOP_NOTE : (RULE_NOTES[r.severity] || '')))
       };
     });
   }
@@ -265,6 +268,13 @@
       note: 'curl_setopt / curl_setopt_array turning CURLOPT_SSL_VERIFYPEER off or setting CURLOPT_SSL_VERIFYHOST to 0. Detect-only: block is logged as log and the call always proceeds. Only the option name is logged, never the URL. Rule name: tls_verify.' }
   ];
 
+  // Layer 4: only the guard that needs no list or review of your site. The other
+  // [behavior] keys are written by hand; editor.js refuses a file that sets them.
+  var BEHAVIOR = [
+    { key: 'risky_env', type: 'enum', values: MODES, default: 'detect',
+      note: 'Log PHP code that sets an environment variable that changes how other programs load code or text: LD_PRELOAD, LD_AUDIT, GCONV_PATH, OUTPUT_CHARSET, GLIBC_TUNABLES, LOCPATH or BASH_ENV, with putenv(), the env argument of proc_open(), or NAME= in a command. detect (default) only logs. block makes putenv() return false and refuses the command, but it can be bypassed. off disables it. The value is never logged. LD_LIBRARY_PATH is not reported. Needs Howdah 1.11 or later; older versions reject the file.' }
+  ];
+
   // Top-level keys of the TOML file (before any [table]), besides `mode`.
   var TOP = [
     { key: 'on_invalid_config', type: 'enum', values: ['block', 'off'], default: 'block',
@@ -277,6 +287,8 @@
       note: 'Apache mod_php only. End the worker when a PHP request starts inside another one, before the second one runs (CVE-2026-151113). On by default. The client’s connection closes without a response, one event is logged and Apache starts a new worker. One setup needs false: with php_flag xbithack on, an executable .html page that calls virtual() on a PHP file starts such a request. Needs Howdah 1.10 or later; older versions reject the file.' },
     { key: 'aborted_include', type: 'bool', default: true,
       note: 'Apache mod_php with PHP 8.0 or later only. End the worker when a script included with virtual() was aborted (an unhandled E_USER_ERROR, out of memory, a timeout, the client went away), instead of going back to the outer script (CVE-2026-150630). On by default. The client’s connection closes without a complete response, and one event is logged. PHP that an SSI filter includes is not covered. Needs Howdah 1.10 or later; older versions reject the file.' },
+    { key: 'no_new_privs', type: 'bool', default: false,
+      note: 'Programs that PHP starts can no longer gain rights through a setuid or setgid bit. Off by default. Once it is on, sudo and su stop working, and so do most local mail programs, so switch mail to SMTP first. Web SAPIs only, not the command line. On Apache mod_php it covers the whole server, and turning it off takes a full stop and start. Needs Howdah 1.11 or later; older versions reject the file.' },
     { key: 'drain_unread_body', type: 'bool', default: true,
       note: 'Drain the unread request body at teardown, removing the leftover-body desync precondition behind CVE-2026-129289 (FPM request smuggling). On by default. A no-op on PHP 5.4 (no SG(post_read)). The fastcgi_smuggle signature (a [rules] entry, detect by default) is separate.' },
     { key: 'recycle_on_fatal', type: 'bool', default: false,
@@ -332,7 +344,8 @@
         groups: { multipart: 'Multipart', input: 'Input shape', headers: 'Request headers', inspect: 'Layer 2 names (no effect here)', sinks: 'Layer 3 names (no effect here)', behavior: 'Layer 4 names (no effect here)', other: 'Worker-ending rules (set by the top-level keys above)' } },
       { id: 'body_gate', title: 'Body gate: paths that may send multipart bodies', keys: BODY_GATE },
       { id: 'inspect', title: 'Layer 2: input inspection', keys: INSPECT },
-      { id: 'sinks', title: 'Layer 3: sink hardening', keys: SINKS, php7Only: ['include'] }
+      { id: 'sinks', title: 'Layer 3: sink hardening', keys: SINKS, php7Only: ['include'] },
+      { id: 'behavior', title: 'Layer 4: after-breach behaviour', keys: BEHAVIOR }
     ],
     presets: {
       defaults: { 'howdah.mode': 'detect' },

@@ -497,6 +497,10 @@ pub enum RuleId {
     /// Layer 4; OFF by default (`[behavior] secret_read`, opt-in detect/block)
     /// because apps legitimately read their own config. See `crate::behavior`.
     SecretRead,
+    /// A PHP call that sets a variable such as `LD_PRELOAD` or `GCONV_PATH`
+    /// for a child process. Standard, Layer 4; `detect` by default
+    /// (`[behavior] risky_env`). See `crate::behavior::env`.
+    RiskyEnv,
     MailInjection,
     PregEval,
     CreateFunction,
@@ -611,6 +615,7 @@ impl RuleId {
             | RuleId::PhpWrite
             | RuleId::FileDelete
             | RuleId::SecretRead
+            | RuleId::RiskyEnv
             | RuleId::MailInjection
             | RuleId::PregEval
             | RuleId::CreateFunction
@@ -637,7 +642,7 @@ impl RuleId {
 /// or miss one it accepts. `rule_catalog_covers_every_variant` fails to
 /// compile when a variant is added here but not to the list.
 pub fn rule_catalog() -> &'static [RuleId] {
-    const ALL: [RuleId; 58] = [
+    const ALL: [RuleId; 59] = [
         RuleId::MaxParts,
         RuleId::MaxFiles,
         RuleId::MaxPartHeaders,
@@ -673,6 +678,7 @@ pub fn rule_catalog() -> &'static [RuleId] {
         RuleId::PhpWrite,
         RuleId::FileDelete,
         RuleId::SecretRead,
+        RuleId::RiskyEnv,
         RuleId::MailInjection,
         RuleId::PregEval,
         RuleId::CreateFunction,
@@ -952,6 +958,7 @@ mod tests {
                 | RuleId::PhpWrite
                 | RuleId::FileDelete
                 | RuleId::SecretRead
+                | RuleId::RiskyEnv
                 | RuleId::MailInjection
                 | RuleId::PregEval
                 | RuleId::CreateFunction
@@ -977,7 +984,7 @@ mod tests {
                 | RuleId::InputEncoding => {}
             }
         }
-        assert_eq!(rule_catalog().len(), 58);
+        assert_eq!(rule_catalog().len(), 59);
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
@@ -1011,6 +1018,8 @@ mod tests {
         assert_eq!(RuleId::SecretRead.severity(), Severity::Standard);
         assert_eq!(serde_json::to_string(&RuleId::FileDelete).unwrap(), "\"file_delete\"");
         assert_eq!(serde_json::to_string(&RuleId::SecretRead).unwrap(), "\"secret_read\"");
+        assert_eq!(RuleId::RiskyEnv.severity(), Severity::Standard);
+        assert_eq!(serde_json::to_string(&RuleId::RiskyEnv).unwrap(), "\"risky_env\"");
         for r in [
             RuleId::MailInjection,
             RuleId::PregEval,

@@ -35,6 +35,7 @@ fn main() {
     println!("cargo:rerun-if-changed=scheme_hook.c");
     println!("cargo:rerun-if-changed=ssrf_hook.c");
     println!("cargo:rerun-if-changed=file_hook.c");
+    println!("cargo:rerun-if-changed=env_hook.c");
     println!("cargo:rerun-if-changed=refuse_hook.c");
     println!("cargo:rerun-if-changed=legacy_hook.c");
     println!("cargo:rerun-if-changed=soap_hook.c");
@@ -45,8 +46,10 @@ fn main() {
     println!("cargo:rerun-if-changed=request_hook.c");
     println!("cargo:rerun-if-changed=virtual_hook.c");
     println!("cargo:rerun-if-changed=worker_exit.c");
+    println!("cargo:rerun-if-changed=privs_hook.c");
     println!("cargo:rerun-if-changed=howdah_sink.h");
     println!("cargo:rerun-if-changed=howdah_arg.h");
+    println!("cargo:rerun-if-changed=howdah_swap.h");
     let mut shim = cc::Build::new();
     shim.file("shim.c")
         .file("sink_hook.c")
@@ -54,6 +57,7 @@ fn main() {
         .file("scheme_hook.c")
         .file("ssrf_hook.c")
         .file("file_hook.c")
+        .file("env_hook.c")
         .file("refuse_hook.c")
         .file("legacy_hook.c")
         .file("soap_hook.c")
@@ -64,6 +68,7 @@ fn main() {
         .file("request_hook.c")
         .file("virtual_hook.c")
         .file("worker_exit.c")
+        .file("privs_hook.c")
         .warnings(false);
     for inc in includes.split_whitespace() {
         if let Some(dir) = inc.strip_prefix("-I") {

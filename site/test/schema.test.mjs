@@ -145,6 +145,13 @@ test('the notes of the 1.10 keys say that older versions reject the file', () =>
   for (const k of notes) assert.match(k.note, /Needs Howdah 1\.10 or later; older versions reject the file\./, k.key);
 });
 
+test('the notes of the 1.11 keys say that older versions reject the file', () => {
+  const notes = [...SCHEMA.top.filter((k) => k.key === 'no_new_privs'), ...sectionKeys('behavior')];
+  assert.deepEqual(notes.map((k) => k.key), ['no_new_privs', 'risky_env']);
+  for (const k of notes) assert.match(k.note, /Needs Howdah 1\.11 or later; older versions reject the file\./, k.key);
+  assert.match(sectionKeys('rules').find((k) => k.key === 'risky_env').note, /no effect.*\[behavior\] risky_env/);
+});
+
 test('ini path notes do not call suggestions defaults, and the missing-file note is right', () => {
   const cfg = SCHEMA.ini.find((i) => i.key === 'howdah.config');
   assert.match(cfg.note, /missing.*howdah\.mode|cannot be read.*howdah\.mode/i);

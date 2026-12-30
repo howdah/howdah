@@ -45,6 +45,7 @@
 
 #include "howdah_sink.h"
 #include "howdah_arg.h"
+#include "howdah_swap.h"
 
 /* 1 iff a remembered request value is somewhere in the query. */
 typedef int (*howdah_sql_probe_t)(const char *query, size_t query_len);
@@ -313,7 +314,7 @@ HOWDAH_DEFINE_SQL_HOOK(pg_prepare, "pg_prepare", ZEND_NUM_ARGS() >= 3 ? 3 : 2, H
 #if PHP_VERSION_ID >= 70000
 static int howdah_sql_swap(const char *name, size_t len, howdah_zif hook, howdah_zif *orig) {
     zend_function *f = (zend_function *)zend_hash_str_find_ptr(CG(function_table), name, len);
-    if (!f || f->type != ZEND_INTERNAL_FUNCTION || *orig) return *orig != NULL;
+    if (!howdah_can_swap(f) || *orig) return *orig != NULL;
     if (f->internal_function.handler == hook) return 0;
     *orig = f->internal_function.handler;
     f->internal_function.handler = hook;
@@ -348,7 +349,7 @@ static int howdah_sql_swap_method(const char *cls, size_t clen, const char *m, s
 static int howdah_sql_swap(const char *name, size_t len, howdah_zif hook, howdah_zif *orig) {
     zend_function *f = NULL;
     if (zend_hash_find(CG(function_table), name, (uint)len + 1, (void **)&f) != SUCCESS
-        || !f || f->type != ZEND_INTERNAL_FUNCTION || *orig) return *orig != NULL;
+        || !howdah_can_swap(f) || *orig) return *orig != NULL;
     if (f->internal_function.handler == hook) return 0;
     *orig = f->internal_function.handler;
     f->internal_function.handler = hook;

@@ -74,14 +74,14 @@ import GuideCode from '../../components/GuideCode.astro';
   <p>You can answer it if you made a list of fingerprints when you deployed. Howdah's events after a break-in carry the fingerprint of the script, so a small program can compare the two:</p>
   <GuideCode guide="incident-response" has="NOT OURS   upload_exec" />
   <p>One file was changed after the deploy, and you can even see that it was as you deployed it before that. Another was never yours. <a href="/recipes/was-it-ours/">Was this file ours?</a> A second script then <a href="/recipes/evidence/">collects the lines around the event</a>, finds the file and prints the command that would move it away. It does not run the command. That decision belongs to a person.</p>
-  <p>Attackers can also edit the log, because PHP writes it and they may now act as PHP. That is why one recipe <a href="/recipes/vector/">sends every line to another host</a> at once.</p>
+  <p>Attackers can also edit the log, because PHP writes it and they may now act as PHP. That is why one recipe <a href="/recipes/vector/">sends the lines to another host</a> as they are written.</p>
 
   <h3>Shields up</h3>
   <figure class="pic"><Drawing name="shield" framed /></figure>
-  <p>Some days you would gladly live without uploads for an hour. So prepare a stricter Howdah config on a quiet day. When you need it, <code>howdah-shields up 30m</code> switches it on and checks that it works. Half an hour later, the normal config comes back by itself, even if you have forgotten about it. <a href="/recipes/shields-up/">Shields up</a>.</p>
+  <p>Some days you would gladly live without uploads for an hour. So prepare a stricter Howdah config on a quiet day. When you need it, <code>howdah-shields up 30m</code> switches it on and checks that it works. Half an hour later it puts the normal config back, even if you have forgotten about it. If somebody edited the config meanwhile, it asks you first. <a href="/recipes/shields-up/">Shields up</a>.</p>
 
   <h2 id="mistakes">What we got wrong</h2>
-  <p>Before we released any of this, we had the recipes reviewed as an attacker would read them. The review found real mistakes. We fixed them, and here are three, because you could make the same ones with any log and any tool.</p>
+  <p>Before we released any of this, we had the recipes reviewed as an attacker would read them. The review found real mistakes. We fixed them. Here are three, because you could make the same ones with any log and any tool.</p>
   <ol class="steps">
     <li><h3>One bad address could stop nginx from restarting</h3>
       <p>The slow lane writes addresses from the log into a file that nginx reads. Our first script checked each number of an IPv4 address. For IPv6 it was happy with almost anything that had a colon in it. Code that runs as the PHP user can write into the log, so it could write a line from the "address" <code>1:2</code>. nginx refuses a file with that in it. The running site would have carried on, until the next restart. Then it would have stayed down.</p>
@@ -94,7 +94,8 @@ import GuideCode from '../../components/GuideCode.astro';
       <p>Now the shields pause that ban while they are up, and resume it afterwards. Howdah still refuses the requests.</p></li>
   </ol>
   <div class="note"><p><strong>The lesson:</strong> anything that acts on a log can be steered through the log. Ask of every automatic reaction: who can write the line that starts it, and what is the worst they can make me do to myself?</p></div>
-  <p>It is also why our decoy page is answered by nginx and never by PHP. A PHP decoy would write the same line as a real planted file. Then anybody could set off the most serious alert with one visit, or hide a real one in the crowd.</p>
+  <p>Then we had the fixes reviewed too, and that second review found more. One example: a chat message is built from the log, so a stranger could make it longer than the chat service accepts. The service refused it, and the script tried the same message again, for ever. A real alert after it would never have arrived. Now messages are kept short, and a refused one cannot block the next. So review the fix as well.</p>
+  <p>The lesson is also why our decoy page is answered by nginx and never by PHP. A PHP decoy would write the same line as a real planted file. Then anybody could set off the most serious alert with one visit, or hide a real one in the crowd.</p>
 
   <h2>Where to start</h2>
   <p>You do not need fourteen recipes. This is the order we would take:</p>

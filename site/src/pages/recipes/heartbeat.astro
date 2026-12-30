@@ -31,7 +31,7 @@ import LogReader from '../../components/LogReader.astro';
       <p>The default address is <code>http://127.0.0.1/howdah-check.php</code>. If <code>127.0.0.1</code> leads to another site, change it in the unit file. If you use the <a href="/docs/configuration/#body-gate">body gate</a>, add <code>"/howdah-check.php"</code> to <code>multipart_paths</code>.</p></li>
     <li><h3>Install the script and its timer</h3>
       <GuideCode guide="monitoring" has="prometheus/howdah-heartbeat tools/howdah-check" />
-      <p>The unit also writes numbers for Prometheus into <code>/var/lib/prometheus/node-exporter</code>, the directory of Debian's package. Without Prometheus, change <code>HOWDAH_TEXTFILE_DIR</code> and <code>ReadWritePaths</code> in the unit to a directory that exists and that <code>howdah-monitor</code> may write to.</p></li>
+      <p>Without Prometheus, set <code>Environment=HOWDAH_TEXTFILE_DIR=</code> (empty) in the unit file. Then it writes no numbers, and the exit status tells the result.</p></li>
   </ol>
   <RepoFile path="prometheus/howdah-heartbeat.service" hint="The unit file, with the address to change" />
 
@@ -43,12 +43,13 @@ import LogReader from '../../components/LogReader.astro';
   <h2 id="hurt">Who it can hurt</h2>
   <div class="note"><p><strong>Do not put a plain <code>howdah-check web</code> in a timer.</strong> It also sends a request that goes over a limit on purpose, and Howdah logs that as a refusal. Three of those within ten minutes, and the <a href="/docs/integrations/#fail2ban">basic fail2ban jail</a> bans the sender. The heartbeat sends an ordinary request instead.</p></div>
   <ul class="facts">
-    <li><strong>It speaks for one PHP pool.</strong> If you have several pools or PHP versions, each needs its own heartbeat. A check page in a pool of its own, as in <a href="/recipes/shields-up/">shields up</a>, says nothing about the pool of your site.</li>
+    <li><strong>It speaks for one PHP pool,</strong> a group of PHP workers. So let it ask through your site. The <a href="/recipes/shields-up/">shields up</a> recipe has a check server of its own on port 8099, with its own pool. A heartbeat sent there would say nothing about your site. If you have several pools or PHP versions, each needs its own heartbeat.</li>
     <li><strong>It proves that the chain works.</strong> It does not prove that nobody touched the log. Code that runs as the PHP user can delete other lines and leave these in. A <a href="/recipes/vector/">copy on another host</a> helps against that.</li>
   </ul>
 
   <h2 id="undo">How to undo it</h2>
-  <p>Run <code>systemctl disable --now howdah-heartbeat.timer</code>, then remove the unit files, the script and the page. Keep the page if you use shields up.</p>
+  <p>Run <code>systemctl disable --now howdah-heartbeat.timer</code>. Then delete <code>howdah_heartbeat.prom</code> and <code>/var/lib/howdah-monitor/heartbeat.last</code>. If you do not use <a href="/recipes/shields-up/">shields up</a>, also delete <code>howdah-check.php</code> and take <code>/howdah-check.php</code> out of <code>multipart_paths</code>.</p>
+  <p>If you keep the alerts for Prometheus, <code>HowdahMetricsStale</code> can fire for up to a day after this.</p>
 
   <h2 id="tested">What was not tested</h2>
   <ul class="facts">

@@ -29,6 +29,7 @@ import LogReader from '../../components/LogReader.astro';
     <li>OWASP ZAP, a free web scanner. It comes as a Docker image.</li>
   </ul>
   <GetFiles />
+  <p>Copy three of them to <code>ci/howdah/</code> in your own repository:</p>
   <FileList files={[
     { path: 'ci/howdah-ci.toml', note: 'Howdah settings for tests' },
     { path: 'ci/zap-plan.yaml', note: 'what ZAP does: look at every page, then send SQL probes' },
@@ -36,7 +37,7 @@ import LogReader from '../../components/LogReader.astro';
   ]} />
 
   <h2 id="steps">Run it</h2>
-  <p>Put the application and ZAP in a Docker network that has no way out. If an address in the plan is wrong, the scanner then reaches nobody else. Run these commands in <code>docs/integrations/ci</code>, and replace the second one with your own application.</p>
+  <p>Put the application and ZAP in a Docker network that has no way out. If an address in the plan is wrong, the scanner then reaches nobody else. Run this from the top of your repository. The line with <code>your-test-image</code> is yours to fill in: your application listens on port 8000, uses <code>howdah-ci.toml</code>, and has <code>howdah.log</code> set to <code>/events/events.log</code>. The log then appears in the folder <code>events</code>.</p>
   <GuideCode guide="testing-with-howdah" has="docker network create --internal scan-net" />
   <RepoFile path="ci/zap-plan.yaml" hint="The plan. Choose the rules for your database" />
 

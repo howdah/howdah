@@ -15,7 +15,7 @@ import LogReader from '../../components/LogReader.astro';
     { mark: 'file', title: 'Counters', text: 'It writes numbers to a file for node_exporter. No new service, no open port.' },
     { mark: 'chart', title: 'Prometheus', text: 'Collects the numbers.' },
     { title: '', split: [
-      { mark: 'bell', title: 'Alerts', text: 'Eight ready rules.' },
+      { mark: 'bell', title: 'Alerts', text: 'Nine ready rules.' },
       { mark: 'site', title: 'Grafana', text: 'A dashboard to look at.' },
     ] },
   ]} />
@@ -53,9 +53,10 @@ import LogReader from '../../components/LogReader.astro';
     <li><strong><code>HowdahSilent</code>:</strong> the <a href="/recipes/heartbeat/">heartbeat</a> has not worked for 20 minutes.</li>
     <li><strong><code>HowdahLogGap</code>:</strong> the log was cut, deleted or edited.</li>
   </ul>
-  <Fold title="The other four alerts">
+  <Fold title="The other five alerts">
     <ul class="facts">
       <li><strong><code>HowdahUnknownRule</code>:</strong> a rule name the script does not know. You updated Howdah, or somebody writes invented lines.</li>
+      <li><strong><code>HowdahLogForeignLines</code>:</strong> the log has lines that are not events, or an event with something stuck to its front. Only Howdah should write there.</li>
       <li><strong><code>HowdahLogBehind</code>:</strong> the script has not caught up with the log for 5 minutes.</li>
       <li><strong><code>HowdahBurst</code>:</strong> more than 100 events in 5 minutes. Set the number to fit your traffic.</li>
       <li><strong><code>HowdahMetricsStale</code>:</strong> the numbers are more than 10 minutes old, or missing.</li>
@@ -66,16 +67,22 @@ import LogReader from '../../components/LogReader.astro';
   <p>No visitor. It only reads the log. Its limits:</p>
   <div class="note">
     <ul class="facts">
-      <li><strong>Code that runs as the PHP user can still hide things.</strong> It can stop Howdah from writing, or change old text to other text of the same length. The script notices missing or moved text, not every edit.</li>
-      <li><strong>If you have a decoy page made in PHP</strong>, list its path in <code>HOWDAH_DECOY_PATHS</code>. Otherwise any visitor can set off the most serious alert.</li>
+      <li><strong>Code that runs as the PHP user can still hide things.</strong> It can stop Howdah from writing, or change old text to other text of the same length. The script notices missing or moved text, not every edit. A line that is added and cut off again between two runs leaves no trace.</li>
+      <li><strong>A decoy page made in PHP lets any visitor set off the most serious alert.</strong> Use the <a href="/recipes/decoy-page/">nginx decoy</a>. Until then, list the old one in <code>HOWDAH_DECOY_PATHS</code>, and never a page that your site uses: its real alerts would be hidden.</li>
       <li><strong>Without <code>delaycompress</code> in logrotate</strong>, <code>HowdahLogGap</code> can fire although nobody touched the log.</li>
+      <li><strong>Rotated files need logrotate's own names</strong>, <code>events.log.1</code> to <code>.7</code>, or <code>events.log-YYYYMMDD</code> of the last seven days. With other names, every rotation looks like a gap.</li>
       <li><strong>After a gap the log is read again from its start</strong>, so some events count twice.</li>
     </ul>
   </div>
   <p>After a Howdah update that adds rules, update <code>howdah-events.jq</code> too. It holds the list of known rule names.</p>
 
   <h2 id="undo">How to undo it</h2>
-  <p>Run <code>systemctl disable --now howdah-textfile.timer</code>, then delete <code>howdah.prom</code> and <code>/var/lib/howdah-monitor</code>. Remove the alerts from <code>rule_files</code> and the dashboard from Grafana.</p>
+  <ol class="steps">
+    <li>Take <code>howdah-alerts.yml</code> out of <code>rule_files</code> and reload Prometheus. Otherwise <code>HowdahMetricsStale</code> fires for up to a day.</li>
+    <li>Run <code>systemctl disable --now howdah-textfile.timer</code>.</li>
+    <li>Delete <code>howdah.prom</code> and <code>/var/lib/howdah-monitor/textfile.json</code>. The heartbeat uses the same directory, so delete the directory only if you remove both.</li>
+    <li>For Grafana, delete the two <code>howdah.yaml</code> files under <code>/etc/grafana/provisioning/</code> and the folder <code>/var/lib/grafana/dashboards/howdah/</code>, then restart Grafana. If you imported the dashboard by hand, delete it in Grafana.</li>
+  </ol>
 
   <h2 id="tested">What was not tested</h2>
   <ul class="facts">

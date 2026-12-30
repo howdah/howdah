@@ -14,7 +14,7 @@ import LogReader from '../../components/LogReader.astro';
     { mark: 'line', title: 'Howdah\'s log', text: 'One file on the web server.' },
     { mark: 'worker', title: 'Vector', text: 'A program that reads logs and sends them on. It keeps its place in the file.' },
     { title: '', split: [
-      { mark: 'file', title: 'Archive', text: 'Every line, unchanged.' },
+      { mark: 'file', title: 'Archive', text: 'Each line up to 65,536 bytes, unchanged.' },
       { mark: 'bell', title: 'Alerts', text: 'Risky calls and signs of a break-in, at most 10 a minute per rule.' },
       { mark: 'chart', title: 'Statistics', text: 'Numbers, without addresses and paths.' },
     ] },
@@ -59,12 +59,18 @@ import LogReader from '../../components/LogReader.astro';
       <li><strong>The archive and the alerts contain addresses and paths.</strong> Treat them like your access log.</li>
       <li><strong>The statistics are not anonymous.</strong> Whoever has the key can hash every IPv4 address and look yours up. Change the key from time to time, or remove <code>"client": client</code> from the file.</li>
       <li><strong>If the archive is down for so long that 512 MB are full, Vector stops reading</strong>, for all three destinations, until it is back.</li>
+      <li><strong>Vector drops a line over 65,536 bytes.</strong> Code that runs as the PHP user can hide one event that way, by writing that much text without a line break just before it. The <a href="/recipes/prometheus-grafana/">counters</a> and the <a href="/recipes/chat-messages/">messages</a> still find the event and report the foreign text.</li>
       <li><strong>An archive can hold a line twice</strong>, because Vector may repeat a batch after a failure.</li>
     </ul>
   </div>
 
   <h2 id="undo">How to undo it</h2>
-  <p>Stop Vector and remove the file, and the line you added to <code>/etc/default/vector</code>. Nothing changes on Howdah's side.</p>
+  <ol class="steps">
+    <li>Remove the <code>VECTOR_CONFIG</code> line from <code>/etc/default/vector</code>. Do this first, or Vector will not start again.</li>
+    <li>Delete <code>/etc/vector/howdah.yaml</code> and <code>/etc/vector/secrets/howdah_ip_key</code>.</li>
+    <li>Restart Vector, or stop it if you use it for nothing else.</li>
+  </ol>
+  <p>Nothing changes on Howdah's side.</p>
 
   <h2 id="tested">What was not tested</h2>
   <ul class="facts">

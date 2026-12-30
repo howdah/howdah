@@ -65,7 +65,13 @@ import GetFiles from '../../components/GetFiles.astro';
   <p>Text that matches no input pattern, such as <code>1 OR 1=1</code>, is not seen by the second scenario. <a href="/recipes/input-that-arrived/">Counting input that arrived</a> does see it.</p>
 
   <h2 id="undo">How to undo it</h2>
-  <p><code>cscli decisions delete --ip 203.0.113.5</code> lets one address go. To remove the recipe, delete the scenarios and reload CrowdSec, and only then delete the profiles.</p>
+  <p><code>cscli decisions delete --ip 203.0.113.5</code> lets one address go. To remove the recipe, keep this order, so that no mild alert meets the default profile:</p>
+  <ol class="steps">
+    <li>Remove the three scenarios, <code>parsers/s01-parse/howdah-decoy.yaml</code> and <code>acquis.d/howdah-decoy.yaml</code>, then reload CrowdSec.</li>
+    <li>Remove <code>/etc/crowdsec/profiles.yaml.local</code>, or only the two <code>howdah_</code> parts if you had that file before. Reload CrowdSec again.</li>
+    <li>Run <code>cscli allowlists delete howdah-safe</code>, unless something else uses it.</li>
+  </ol>
+  <p>Decisions run until they end. The parser and the acquisition file of the basic setup stay.</p>
 
   <h2 id="tested">What was not tested</h2>
   <ul class="facts">

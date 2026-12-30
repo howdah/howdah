@@ -60,7 +60,8 @@ import GetFiles from '../../components/GetFiles.astro';
   </div>
 
   <h2 id="undo">How to undo it</h2>
-  <p>Remove <code>/etc/fail2ban/jail.d/howdah-mix.conf</code> and run <code>fail2ban-client reload</code>. The slow lane itself stays. <a href="/recipes/slow-lane/#undo">How to remove that too</a>.</p>
+  <p>Remove <code>/etc/fail2ban/jail.d/howdah-mix.conf</code> and run <code>fail2ban-client reload</code>. That ends the four jails and empties their list in nginx. Then remove <code>filter.d/howdah-mix.conf</code> and <code>/etc/nginx/howdah/howdah-mix.list</code>.</p>
+  <p>If you left out <code>howdah-suspect</code>, you may want it back now. The slow lane itself stays. <a href="/recipes/slow-lane/#undo">How to remove that too</a>.</p>
 
   <h2 id="tested">What was not tested</h2>
   <ul class="facts">

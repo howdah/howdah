@@ -51,7 +51,7 @@ import GetFiles from '../../components/GetFiles.astro';
   <GuideCode guide="smarter-bans" has={'{"decoy":1'} wrap />
 
   <h2 id="php">Do not use a PHP file as the decoy</h2>
-  <div class="note"><p>You could let a PHP file run from a folder that should hold none, and Howdah would log <code>upload_exec</code>. That rule normally means that a planted file ran on your server. Anybody who opens the decoy could then set off your break-in alert, or hide a real one among many. If you already have such a decoy, name its path in <code>HOWDAH_DECOY_PATHS</code> for the <a href="/recipes/chat-messages/">message</a> and <a href="/recipes/prometheus-grafana/">counter</a> recipes, and let nothing react to <code>upload_exec</code> by itself.</p></div>
+  <div class="note"><p>You could let a PHP file run from a folder that should hold none, and Howdah would log <code>upload_exec</code>. That rule normally means that a planted file ran on your server. Anybody who opens the decoy could then set off your break-in alert, or hide a real one among many. If you already have such a decoy, replace it with this one.</p><p>Until then, name its path in <code>HOWDAH_DECOY_PATHS</code> for the <a href="/recipes/chat-messages/">message</a> and <a href="/recipes/prometheus-grafana/">counter</a> recipes, and let nothing react to <code>upload_exec</code> by itself. <strong>Never list a page that your site uses.</strong> With <code>/index.php</code> on that list, you would hide real alerts. The list matches the exact path only: a visit to <code>/old-admin/login.php/x.php</code> still sets off the alert.</p></div>
 
   <h2 id="hurt">Who it can hurt</h2>
   <div class="note">

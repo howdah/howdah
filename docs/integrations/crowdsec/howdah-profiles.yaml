@@ -3,8 +3,12 @@
 # your default profile still handles everything else. If you already have that
 # file, add these documents to it.
 #
-# A captcha decision does something only if your remediation component (bouncer)
-# can show a captcha and has a captcha provider's keys. A firewall bouncer cannot.
+# A captcha needs a remediation component (bouncer) that can show one and has a captcha
+# provider's keys. Without keys, CrowdSec's nginx bouncer uses its FALLBACK_REMEDIATION,
+# which is "ban" in the sample configuration.
+#
+# Install this file BEFORE the scenarios. Without it the default profile handles their
+# alerts, and that one bans for 4 hours, the soft scenario included.
 # Checked with CrowdSec v1.7.0 by lab/integration/ban_recipes.sh.
 name: howdah_soft_captcha
 filters:

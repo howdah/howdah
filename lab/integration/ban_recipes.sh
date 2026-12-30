@@ -20,7 +20,7 @@ HOWDAH_IMAGE="${HOWDAH_IMAGE:-ghcr.io/howdah/howdah:1.11.0-php8.3}"
 CS_IMAGE="${CS_IMAGE:-crowdsecurity/crowdsec:v1.7.0}"
 OUT_BASE="${OUT_BASE:-$HOME/.cache/howdah-recipes/bans}"
 mkdir -p "$OUT_BASE"; OUT=$(mktemp -d "$OUT_BASE/run.XXXXXX"); chmod 755 "$OUT"
-mkdir "$OUT/log"; chmod 777 "$OUT/log"; : > "$OUT/results.tsv"
+mkdir "$OUT/log" "$OUT/nginx"; chmod 777 "$OUT/log" "$OUT/nginx"; : > "$OUT/results.tsv"
 WEB="howdah-recipe-bans-web-$$"; CS="howdah-recipe-bans-crowdsec-$$"
 INT="$ROOT/docs/integrations"
 N=198.51.100
@@ -47,7 +47,7 @@ docker build -q -t howdah-recipe-bans-image - >/dev/null <<EOF
 FROM $HOWDAH_IMAGE
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nginx-light fail2ban >/dev/null
 EOF
-docker run -d --rm --name "$WEB" -v "$ROOT":/src:ro -v "$OUT/log":/var/log/howdah howdah-recipe-bans-image sleep infinity >/dev/null
+docker run -d --rm --name "$WEB" -v "$ROOT":/src:ro -v "$OUT/log":/var/log/howdah -v "$OUT/nginx":/var/log/nginx howdah-recipe-bans-image sleep infinity >/dev/null
 lab setup > "$OUT/setup.txt" 2>&1 || { cat "$OUT/setup.txt"; exit 1; }
 docker run -d --rm --name "$CS" -e DISABLE_ONLINE_API=true -e CROWDSEC_BYPASS_DB_VOLUME_CHECK=true \
   -v "$INT/crowdsec/parsers/s01-parse/howdah-logs.yaml":/etc/crowdsec/parsers/s01-parse/howdah-logs.yaml:ro \
@@ -56,6 +56,9 @@ docker run -d --rm --name "$CS" -e DISABLE_ONLINE_API=true -e CROWDSEC_BYPASS_DB
   -v "$INT/crowdsec/scenarios/howdah-trap-plus.yaml":/etc/crowdsec/scenarios/howdah-trap-plus.yaml:ro \
   -v "$INT/crowdsec/howdah-profiles.yaml":/etc/crowdsec/profiles.yaml.local:ro \
   -v "$INT/crowdsec/acquis.d/howdah.yaml":/etc/crowdsec/acquis.d/howdah.yaml:ro \
+  -v "$INT/crowdsec/parsers/s01-parse/howdah-decoy.yaml":/etc/crowdsec/parsers/s01-parse/howdah-decoy.yaml:ro \
+  -v "$INT/crowdsec/acquis.d/howdah-decoy.yaml":/etc/crowdsec/acquis.d/howdah-decoy.yaml:ro \
+  -v "$OUT/nginx":/var/log/nginx:ro \
   -v "$OUT/log":/var/log/howdah:ro "$CS_IMAGE" >/dev/null
 lab geo > "$OUT/geo.tsv" 2>&1 &
 cs_up() { docker logs "$CS" 2>&1 | grep -q 'Starting processing data'; }
@@ -69,10 +72,11 @@ while IFS="$(printf '\t')" read -r a b c d; do row "$a" "$b" "$c" "$d"; done < "
 
 echo "== traffic =="
 lab traffic > "$OUT/codes.txt"
-same howdah nothing_refused "$(sort "$OUT/codes.txt" | uniq -c | awk '{printf "%s=%s ",$2,$1}')" "200=99 404=6 " "log mode: every request answered (404 is the decoy page)"
+same howdah nothing_refused "$(sort "$OUT/codes.txt" | uniq -c | awk '{printf "%s=%s ",$2,$1}')" "200=104 404=6 " "log mode: every request answered (404 is the decoy page)"
 EV="$OUT/log/events.log"
 same howdah no_block_lines "$(grep -c '"action":"block"' "$EV" || true)" 0 "no block line in $(wc -l < "$EV" | tr -d ' ') events"
-same howdah browser_visit_to_decoy "$(grep -c "\"client_ip\":\"$N.31\"" "$EV" || true)" 0 "decoy loaded by a browser from another site, or prefetched: no event"
+same howdah decoy_no_howdah_event "$(grep -cE '"layer":4|old-admin' "$EV" || true)" 0 "decoy visits write no Howdah event, so no Layer 4 alert"
+same nginx decoy_log "$(sed "s/.*client_ip\":\"//; s/\".*//" "$OUT/nginx/howdah-decoy.log" | tr "\n" " ")" "$N.25 $N.29 2001:db8:0:7::5 $N.30 " "visits from another site or prefetched (.31) are not logged, error_page does not hide the others"
 
 echo "== fail2ban =="
 wait_for 20 f2blog "[howdah-trap] Ban $N.30" || true
@@ -83,16 +87,17 @@ sleep 2
 jail() { web sed -n "s/.*\[howdah-$1\] Ban //p" /var/log/fail2ban.log | sort -u | tr '\n' ' '; }
 same fail2ban suspect "$(jail suspect)" "$N.21 $N.28 " "slow lane after 10 findings; 5 repeats of one form (.20) are not enough"
 same fail2ban strong "$(jail strong)" "$N.23 $N.34 " "three values that reached a query or a command; one (.24) is not enough"
-same fail2ban trap "$(jail trap)" "$N.29 $N.30 " "opened the decoy page"
+same fail2ban trap "$(jail trap)" "$N.29 $N.30 2001:db8:0:7::5 " "opened the decoy page"
 same fail2ban mix "$(jail mix)" "$N.22 " "three different findings; 12 times the same one (.21, .28) is one"
-free=PASS; for i in $N.20 $N.24 $N.25 $N.26 $N.27 $N.31 $N.32 $N.33 192.0.2.66; do
+free=PASS; for i in $N.20 $N.24 $N.25 $N.26 $N.27 $N.31 $N.32 $N.33 192.0.2.66 66.249.66.1; do
   web grep -E '\[howdah-(suspect|strong|trap|mix)\]' /var/log/fail2ban.log | grep -q "Ban $i\$" && free=FAIL
   listed "$i" && free=FAIL; done
-row fail2ban never_listed $free "repeated form, single hit, ignored office, excepted, proposed, cross-site decoy visit, self-test, page that runs a program, planted client_ip"
+row fail2ban never_listed $free "repeated form, single hit, ignored office, excepted, proposed, cross-site decoy visit, self-test, page that runs a program, planted client_ip, real Googlebot (needs DNS)"
 
 echo "== nginx slow lane =="
 wait_for 10 answers $N.21 /login.php 403 || true
 same nginx login_refused "$(code $N.21 /login.php) $(code $N.20 /login.php)" "403 200" "login: listed address 403, other address 200"
+same nginx ipv6_slash_64 "$(code 2001:db8:0:7:aaaa::9 /login.php) $(code 2001:db8:0:8::9 /login.php)" "403 200" "another address of the listed /64, and a different /64"
 burst() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do code "$1" /contact.php; echo; done | sort | uniq -c | awk '{printf "%s=%s ",$2,$1}'; }
 same nginx rate_limit "$(burst $N.21)/ $(burst $N.20)" "200=11 429=3 / 200=14 " "14 quick requests: listed / other address"
 web fail2ban-client set howdah-suspect unbanip $N.21 >/dev/null
@@ -122,12 +127,27 @@ web sh -c ': > /etc/nginx/conf.d/broken.conf'
 web fail2ban-client set howdah-trap banip $N.41 >/dev/null
 wait_for 6 answers $N.41 /login.php 403 || true
 same nginx config_repaired "$(code $N.40 /login.php) $(code $N.41 /login.php)" "403 403" "the next change loads the missed one too"
+lab forge
+wait_for 10 listed 203.0.113.99 || true; sleep 2
+web nginx -t >/dev/null 2>&1 && r=PASS || r=FAIL
+web nginx -s stop; sleep 1; web nginx >/dev/null 2>&1 || r=FAIL
+[ "$(code $N.20 /login.php) $(code 203.0.113.99 /login.php)" = "200 403" ] || r=FAIL
+web grep -qE "^(1:2|dead|::|0)" /etc/nginx/howdah/all.geo && r=FAIL
+row nginx forged_addresses $r "1:2, dead:beef, :::::, 0.0.0.0 and :: written to the log: nginx still stops and starts"
 web fail2ban-client stop >/dev/null 2>&1; sleep 1
 wait_for 6 answers $N.29 /login.php 200 || true
 same fail2ban stop_empties_lists "$(code $N.29 /login.php)" 200 "fail2ban stopped: nobody stays listed"
 web fail2ban-client -x start >/dev/null 2>&1
 wait_for 10 answers $N.29 /login.php 403 || true
 same fail2ban restart_restores "$(code $N.29 /login.php) $(code $N.20 /login.php)" "403 200" "after a restart the running bans are back"
+echo "== undo =="
+r=PASS; web sh -c "cd /etc/fail2ban/jail.d && mkdir /tmp/undo && mv howdah-*.conf zz-lab.local /tmp/undo/" ; web sh -c "printf '[sshd]\nenabled = false\n' > /etc/fail2ban/jail.d/zz-lab.local"
+web fail2ban-client reload >/dev/null 2>&1 || r=FAIL
+web sed -i "/howdah-suspect-/d" /etc/nginx/nginx.conf; web nginx -t >/dev/null 2>&1 || r=FAIL
+web sed -i "/howdah-suspect.conf/d" /etc/nginx/nginx.conf; web mv /etc/nginx/conf.d/howdah-suspect.conf /tmp/undo/; web nginx -t >/dev/null 2>&1 || r=FAIL
+web mv /etc/nginx/howdah /usr/local/sbin/howdah-geo /tmp/undo/; web nginx -t >/dev/null 2>&1 || r=FAIL
+web nginx -s stop; sleep 1; web nginx >/dev/null 2>&1 || r=FAIL; answers $N.29 /login.php 200 || r=FAIL
+row nginx undo $r "jails, then snippets, then conf.d file, then lists: nginx starts after every step"
 web cat /var/log/fail2ban.log > "$OUT/fail2ban.log"
 
 echo "== CrowdSec =="
@@ -140,7 +160,7 @@ docker exec "$CS" cscli decisions list > "$OUT/decisions.txt" 2>&1 || true
 docker logs "$CS" > "$OUT/crowdsec.log" 2>&1 || true
 same crowdsec captcha "$(dec captcha)" "howdah/howdah-probe-mix=$N.22 " "three different findings: captcha"
 same crowdsec ban "$(dec ban)" "$WANT" "probe then sink in another request; decoy page plus a finding"
-free=PASS; for i in $N.20 $N.21 $N.24 $N.25 $N.26 $N.27 $N.28 $N.29 $N.31 $N.32 $N.33 $N.36 192.0.2.66; do
+free=PASS; for i in $N.20 $N.21 $N.24 $N.25 $N.26 $N.27 $N.28 $N.29 $N.31 $N.32 $N.33 $N.36 192.0.2.66 66.249.66.1; do
   grep -qF "Ip:$i," "$OUT/decisions.csv" && free=FAIL; done
 row crowdsec never_decided $free "one finding repeated 12 times, single hit, one request with both lines (.36), allowlisted office, excepted, proposed, decoy page alone, planted client_ip"
 hours() { grep -F "Ip:$1," "$OUT/decisions.csv" | grep crowdsec | grep -oE '[0-9]+h[0-9]+m' | head -1; }

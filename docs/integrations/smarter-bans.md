@@ -20,7 +20,7 @@ not run is under [Not tested](#not-tested).
 ## Read this first: who can you hurt?
 
 A log-only line means "this looked like an attack", not "this person attacks
-you". Three kinds of innocent people can cause one:
+you". Innocent people, and robots, can cause one:
 
 - **Somebody behind a shared address.** An office, a school or a mobile carrier
   puts many people behind one address. A ban hits all of them.
@@ -31,6 +31,17 @@ you". Three kinds of innocent people can cause one:
   Howdah's `block` lines included.
 - **Somebody doing their work.** A person who writes about SQL in a contact form, or
   an administrator in a database tool.
+- **A robot that follows a link.** Somebody can publish a link such as
+  `https://your-site.example/report?id=1 OR 1=1`. Search engines and link previews open
+  it, and their address writes a "strong" line. Recipe 2 lets the real Googlebot
+  through with fail2ban's own check (a DNS lookup). CrowdSec's
+  `crowdsecurity/seo-bots-whitelist` does it for more search engines
+  (`cscli postoverflows install crowdsecurity/seo-bots-whitelist`). Neither knows every
+  robot. If search traffic or link previews matter more to you than a firewall ban, use the
+  slow lane in recipe 2 too: `action = howdah-nginx-geo[list=%(__name__)s]`. After you
+  change the action of a jail that runs, use `fail2ban-client reload --restart`: a plain
+  `reload` left the jail without any action when we tried it. The other jails here have no
+  check for robots, but only use the slow lane.
 
 So prefer a reaction that is cheap to be wrong about: slow down, ask for a
 captcha, close the login page. Keep firewall bans short at first.
@@ -109,6 +120,14 @@ got `403` and `200`.
 
 **Good to know**
 
+- The addresses come from a log that the PHP user can write. So `howdah-geo` accepts only
+  one plain IPv4 or IPv6 address, and nginx tests each new list in a separate
+  configuration before it replaces the old one. A refused address makes fail2ban log
+  an error, and the old list stays.
+- An IPv6 address is listed as its whole `/64`, because one visitor usually has one.
+  fail2ban still counts each address alone, so somebody who changes the address for every
+  request stays under the limit of ten. Somebody with many `/64` networks can also fill a
+  list.
 - Each jail has its own list. An address on two lists stays slow until both let go.
 - Changes within a second share one nginx reload. A list holds at most 2000
   addresses (`HOWDAH_GEO_MAX`); more are refused, and fail2ban logs an error.
@@ -119,8 +138,14 @@ got `403` and `200`.
 - Every reload starts new nginx workers. Long connections (WebSocket) keep the old
   ones alive for a while.
 
-**Undo it.** Remove the jail, run `fail2ban-client reload`, take the `include` lines
-out of nginx and reload nginx.
+**Undo it.** Keep this order, so that nginx can start at every moment:
+
+1. Remove the jails that use the list (`howdah-suspect`, `howdah-trap`, `howdah-mix`) and
+   run `fail2ban-client reload`.
+2. Take the two `include` lines out of your server block.
+3. Remove `/etc/nginx/conf.d/howdah-suspect.conf`.
+4. Run `nginx -t`, then reload nginx.
+5. Only now remove `/etc/nginx/howdah/`, the snippets and `/usr/local/sbin/howdah-geo`.
 
 ## 2. Input that reached something: fail2ban
 
@@ -164,30 +189,28 @@ one address go in every jail.
 
 ## 3. A decoy page
 
-Scanners ask for pages like `/old-admin/login.php`. Your visitors do not. Put a page
-there that answers "Not found" and makes Howdah write an event.
+Scanners ask for pages like `/old-admin/login.php`. Your visitors do not. nginx answers
+"Not found" there and writes the visit to its own log.
 
 | File | Install as |
 |---|---|
-| [`nginx/howdah-trap/login.php`](nginx/howdah-trap/login.php) | a path in your document root that you do not use, here `/old-admin/login.php` |
-| [`nginx/howdah-trap/touched.php`](nginx/howdah-trap/touched.php) | `/var/www/howdah-trap/touched.php` (outside the document root) |
-| [`fail2ban/filter.d/howdah-trap.conf`](fail2ban/filter.d/howdah-trap.conf), [`fail2ban/jail.d/howdah-trap.conf`](fail2ban/jail.d/howdah-trap.conf) | the same folders under `/etc/fail2ban/` |
-
-Tell Howdah that PHP must not run from the decoy's directory. If you already have a
-list, add to it:
-
-```toml
-[behavior]
-deny_exec_dirs = ["/var/www/howdah-trap"]
-```
-
-The decoy includes a file from there, and Howdah logs it:
+| [`nginx/howdah-decoy.conf`](nginx/howdah-decoy.conf) | `/etc/nginx/conf.d/` |
+| [`nginx/howdah-decoy-location.conf`](nginx/howdah-decoy-location.conf) | `/etc/nginx/snippets/`, and `include` it in your server block |
+| [`fail2ban/filter.d/howdah-trap.conf`](fail2ban/filter.d/howdah-trap.conf), [`fail2ban/jail.d/howdah-trap.conf`](fail2ban/jail.d/howdah-trap.conf) | the same folders under `/etc/fail2ban/`, after nginx has created the log |
 
 ```json
-{"action":"log","client_ip":"198.51.100.25","layer":4,"method":"GET","reason":"/var/www/howdah-trap","request_id":"67feea5682f95b65d","rule":"upload_exec","schema":2,"script_mtime":1798654769,"script_sha256":"b0edd5dd9005dc027b6723c9f743099de49299896b2b5ed3824ffcbe3b77c51c","script_uid":0,"ts":"1798654772925","uri":"/old-admin/login.php","version":"1.11.0"}
+{"decoy":1,"ts":"1798656064.957","client_ip":"198.51.100.29","uri":"/old-admin/login.php"}
 ```
 
 The jail puts the address in the slow lane for an hour. It needs recipe 1.
+
+**Why not a Howdah event?** You could let a decoy file run from a `deny_exec_dirs`
+directory, and Howdah would log `upload_exec`. Do not: that rule normally means that a
+planted file ran on your server. Anybody who opens the decoy could then set off your
+break-in alerts, hide a real one among them, or trigger an automatic reaction. If you
+have such a decoy already, name its path in `HOWDAH_DECOY_PATHS` (space-separated, exact
+`uri` values) for the [monitoring scripts](monitoring.md), and let nothing react to
+`upload_exec` by itself.
 
 **Who could open it by accident?**
 
@@ -200,18 +223,19 @@ The jail puts the address in the slow lane for an hour. It needs recipe 1.
   ```
 
 - *Browsers that prefetch, and images on other sites.* Over HTTPS, current browsers
-  send `Sec-Fetch-Site`, and `Sec-Purpose` for a prefetch. The decoy stays silent when
-  it sees one of them. Over plain HTTP browsers do not send `Sec-Fetch-Site`, so use
+  send `Sec-Fetch-Site`, and `Sec-Purpose` for a prefetch. nginx does not log a visit
+  that has one of them. Over plain HTTP browsers do not send `Sec-Fetch-Site`, so use
   the decoy on HTTPS sites only. An attacker can send the header too and stay unseen;
   you lose a signal, and no visitor gets hurt.
+- *Link previews.* A chat program that previews a link to the decoy is not a browser and
+  is logged. That costs its address an hour in the slow lane.
 - *Your own scanners and link checkers.* Put them in `ignoreip`.
 
-Never link to the page. Pick a path that your site never had. If you alert on
-`upload_exec` elsewhere, leave out the decoy's `uri` there: a visit to it is not a
-break-in.
+Never link to the page. Pick a path that your site never had.
 
-**Undo it.** Remove the jail, the two PHP files and the directory from
-`deny_exec_dirs`, then reload php-fpm.
+**Undo it.** Remove the jail and run `fail2ban-client reload`. Then take the `include`
+line out of your server block, remove `conf.d/howdah-decoy.conf`, run `nginx -t` and
+reload nginx.
 
 ## 4. Count different findings: fail2ban
 
@@ -252,8 +276,13 @@ These use the parser and acquisition from [README.md](README.md#crowdsec).
 | [`crowdsec/scenarios/howdah-trap-plus.yaml`](crowdsec/scenarios/howdah-trap-plus.yaml) | the decoy page and any input finding, in either order |
 | [`crowdsec/howdah-profiles.yaml`](crowdsec/howdah-profiles.yaml) | captcha for the first, a ban for the other two: 1 hour, then 2, 3, at most 24 |
 
-Copy the scenarios to `/etc/crowdsec/scenarios/` and the profiles to
-`/etc/crowdsec/profiles.yaml.local`, then:
+Install the profiles **first**, as `/etc/crowdsec/profiles.yaml.local`. Without them the
+default profile handles these alerts, and it bans for 4 hours, the mild scenario included.
+Then copy the scenarios to `/etc/crowdsec/scenarios/`. For `howdah-trap-plus` you also need
+[`parsers/s01-parse/howdah-decoy.yaml`](crowdsec/parsers/s01-parse/howdah-decoy.yaml) and
+[`acquis.d/howdah-decoy.yaml`](crowdsec/acquis.d/howdah-decoy.yaml), which read the decoy
+log of recipe 3.
+
 
 ```sh
 sudo cscli allowlists create howdah-safe -d 'addresses never to act on'
@@ -274,14 +303,17 @@ What the lab's agent decided:
 (Three empty columns left out. `.30` had an earlier ban, so it got two hours.)
 
 - **A captcha needs a bouncer that can show one**, with keys from a captcha provider.
-  A firewall bouncer cannot. Without one, the captcha decision does nothing.
+  Without keys, CrowdSec's nginx bouncer uses its `FALLBACK_REMEDIATION`, which is `ban`
+  in the sample configuration: your mild reaction is then a ban. A firewall bouncer has no
+  page to show a captcha on. If you have no captcha, remove the scenario
+  `howdah-probe-mix`, or set `remediation: false` in it to get only an alert.
 - `howdah-probe-then-sink` asks for two requests on purpose. One request often writes
   both lines, and one image on another site can cause one request. Two such images can
   still do it.
 - An attacker whose value matches no input pattern (`1 OR 1=1`) is not seen by
   `howdah-probe-then-sink`. Recipe 2 sees that one.
 
-**Undo it.** Remove the files and reload. `cscli decisions delete --ip 203.0.113.5`
+**Undo it.** Remove the scenarios and reload CrowdSec, then remove the profiles. `cscli decisions delete --ip 203.0.113.5`
 lets one address go.
 
 ## Who was not touched in the lab
@@ -301,14 +333,17 @@ CrowdSec decision named these addresses:
 | the decoy page, with the headers of a browser on another site | free | free |
 | 12 visits to a page that runs a program (`command_exec`) | free | free |
 | 12 self-tests | free | free |
+| a real Googlebot address that follows a bad link 4 times | free | free |
 | `192.0.2.66`, planted as `"client_ip":"192.0.2.66"` in a variable name | free | free |
 
 ## Not tested
 
 - The firewall ban itself (the lab uses fail2ban's `dummy` action) and any CrowdSec
   bouncer, captcha page included.
-- IPv6 clients. `howdah-geo` writes an IPv6 address correctly, but no IPv6 request
-  went through nginx.
+- Red Hat systems: other paths, and SELinux may stop fail2ban from running `howdah-geo` or
+  from writing under `/etc/nginx`.
+- IPv6 beyond the decoy page, the `/64` list and nginx.
+- Crawlers other than Googlebot.
 - The browser headers were sent by `curl`, not by a real browser.
 - Apache. Recipes 2 and 5 do not depend on the web server; the slow lane is for nginx.
 - The syslog form of the event log with these filters and scenarios.

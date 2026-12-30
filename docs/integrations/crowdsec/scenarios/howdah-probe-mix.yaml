@@ -4,7 +4,7 @@
 #
 # Counts log-only lines. The same finding again adds nothing (distinct), so one
 # form that trips one rule never gets here. Meant for a captcha, not a ban:
-# see howdah-profiles.yaml.
+# install howdah-profiles.yaml first, or the default profile bans.
 # input_encoding is left out: a site with a wrong charset setting writes it for
 # ordinary visitors.
 # Checked with CrowdSec v1.7.0 by lab/integration/ban_recipes.sh.

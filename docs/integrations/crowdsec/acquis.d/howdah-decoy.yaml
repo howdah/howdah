@@ -1,0 +1,6 @@
+# CrowdSec acquisition for the decoy page's log. Install as
+# /etc/crowdsec/acquis.d/howdah-decoy.yaml.
+filenames:
+  - /var/log/nginx/howdah-decoy.log
+labels:
+  type: howdah-decoy

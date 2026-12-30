@@ -155,9 +155,12 @@ Load the new parts, php-fpm first, and check the page:
 ```sh
 sudo php-fpm8.3 -t && sudo systemctl reload php8.3-fpm
 sudo nginx -t && sudo systemctl reload nginx
-HOWDAH_CHECK_PARTS=1 howdah-check web http://127.0.0.1:8099/howdah-check.php   # flagged
+HOWDAH_CHECK_PARTS=1 howdah-check web http://127.0.0.1:8099/howdah-check.php   # first line: flagged
 sudo howdah-shields status                                                    # down
 ```
+
+Only the first line of the check matters here. It also prints `Layer-1 limits not enforced here`
+and exits with 1, because the test stays below your limit.
 
 **Why a pool of its own?** You will need this script when the site is overloaded. If the
 check page shares the workers of the site, it gives no answer then. In the lab, with all
@@ -256,6 +259,9 @@ that your installed Howdah is too old to know. So:
   normal config still answers then, the switch did not work and is undone.
 - **No answer is not a wrong answer.** An overloaded site may not answer the check at all.
   Before the switch, `up` then refuses after about 10 seconds. `--no-check` switches anyway.
+  Use it only if a plain `up` has worked before with the same normal file. If your normal file
+  has `max_parts` below 600 too, the check cannot tell the two apart. After the end time, cron
+  then reloads php-fpm every minute until you run `howdah-shields accept`.
   After the switch, the strict file **stays** (php-fpm accepted it and reloaded), the
   script says `not confirmed`, and the exit code is 3. Cron still ends it on time.
 - **Switching back does not depend on the script still running.** The end time is in
@@ -266,10 +272,14 @@ that your installed Howdah is too old to know. So:
 - **Your normal file is kept twice**, in `/var/lib/howdah-shields/normal.toml` and as
   `/etc/howdah/howdah.toml.before-shields`, with its digest. The script restores only a copy
   that is complete. If neither is, it stays strict and says so every minute. Then put your
-  file back by hand and run `howdah-shields accept`.
+  file back by hand and run `howdah-shields accept`. If the directory
+  `/var/lib/howdah-shields` or its file `paused` was deleted, also check that
+  `fail2ban-client get howdah ignoreip` lists neither `0.0.0.0` nor `::`. Without that file
+  the script does not end the pause, and the jail would ignore everybody.
 - **If somebody edits `howdah.toml` meanwhile**, for example a deploy or a config management
   tool, the script does not overwrite it. The edited file stays, and the ban tool stays paused,
-  until you decide. Cron reports it every minute, so read cron's mail. Put your normal file
+  until you decide. `status` says `unclear`, and cron reports it every minute. Many servers do
+  not deliver cron's mail, so also set an alert on the syslog tag `howdah-shields`. Put your normal file
   back, or keep the edit, then run `howdah-shields accept`.
 
 **A reload has a cost.** By default php-fpm drops requests that are running when it

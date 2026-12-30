@@ -42,7 +42,7 @@ import LogReader from '../../components/LogReader.astro';
         { path: 'prometheus/howdah-check.php', note: 'to your document root. A page that does nothing' },
       ]} /></li>
     <li><h3>Load the new parts and check the page</h3>
-      <p>php-fpm first. The third command must say <code>flagged</code>, and the last one <code>down</code>:</p>
+      <p>php-fpm first. The third command must say <code>flagged</code> in its first line (ignore the line about Layer-1 limits and the exit code), and the last one <code>down</code>:</p>
       <GuideCode guide="incident-response" has="sudo php-fpm8.3 -t" /></li>
     <li><h3>Write your strict config</h3>
       <p>Start from a copy of your normal file. <strong>The strict file replaces the normal one</strong>, so keep <code>[log]</code>, <code>[behavior]</code> and all <code>[[exceptions]]</code>, then tighten. Leave two things from the example as they are: <code>max_parts</code> below 600, and <code>/howdah-check.php</code> in <code>multipart_paths</code>. The script needs both, and the <a href="/recipes/heartbeat/">heartbeat</a> needs the second.</p></li>
@@ -63,7 +63,7 @@ import LogReader from '../../components/LogReader.astro';
     <ul class="facts">
       <li><strong>Before the switch</strong> it asks the installed php-fpm whether it accepts both files. If not, it changes nothing. This matters: when Howdah cannot read a file, it ignores the whole file and uses its built-in defaults.</li>
       <li><strong>After the reload</strong> it asks the web server which config answers. If the normal one still answers, the switch is undone.</li>
-      <li><strong>No answer is something else than a wrong answer.</strong> If the site is too busy to answer before the switch, <code>up</code> refuses after about 10 seconds, and <code>--no-check</code> switches anyway. If there is no answer after the switch, the strict file stays, and cron still ends it on time.</li>
+      <li><strong>No answer is something else than a wrong answer.</strong> If the site is too busy to answer before the switch, <code>up</code> refuses after about 10 seconds, and <code>--no-check</code> switches anyway. Use that only if a plain <code>up</code> has worked before with the same normal file. If there is no answer after the switch, the strict file stays, and cron still ends it on time.</li>
       <li><strong>The end does not depend on the script.</strong> The end time is in a file, and a damaged one counts as over. Your normal file is kept twice, and the script restores only a complete copy. The second copy is <code>/etc/howdah/howdah.toml.before-shields</code>. If cron has not run in the last 3 minutes, <code>up</code> refuses.</li>
     </ul>
   </Fold>
@@ -73,6 +73,7 @@ import LogReader from '../../components/LogReader.astro';
   <ul class="facts">
     <li><strong>Somebody edited <code>howdah.toml</code> meanwhile</strong>, for example a deploy. <code>status</code> says "unclear". The edited file stays, and fail2ban stays paused. Put your normal file back or keep the edit, then run <code>howdah-shields accept</code>.</li>
     <li><strong>No copy of your normal file is complete.</strong> The strict config stays. Put your file back by hand, then run <code>howdah-shields accept</code>.</li>
+    <li><strong>Somebody deleted files in <code>/var/lib/howdah-shields</code>.</strong> Run <code>fail2ban-client get howdah ignoreip</code>. If it lists <code>0.0.0.0</code> or <code>::</code>, the jail still ignores everybody: remove both with <code>delignoreip</code>.</li>
   </ul>
 
   <h2 id="hurt">Who it can hurt</h2>

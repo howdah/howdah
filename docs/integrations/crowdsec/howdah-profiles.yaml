@@ -1,0 +1,25 @@
+# CrowdSec profiles for the Howdah recipes. Install as
+# /etc/crowdsec/profiles.yaml.local: CrowdSec reads it before profiles.yaml, so
+# your default profile still handles everything else. If you already have that
+# file, add these documents to it.
+#
+# A captcha decision does something only if your remediation component (bouncer)
+# can show a captcha and has a captcha provider's keys. A firewall bouncer cannot.
+# Checked with CrowdSec v1.7.0 by lab/integration/ban_recipes.sh.
+name: howdah_soft_captcha
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Ip" && Alert.GetScenario() == "howdah/howdah-probe-mix"
+decisions:
+  - type: captcha
+    duration: 1h
+on_success: break
+---
+name: howdah_strong_ban
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Ip" && Alert.GetScenario() in ["howdah/howdah-probe-then-sink", "howdah/howdah-trap-plus"]
+# 1 hour the first time, 2 hours the second, up to 24.
+duration_expr: "Sprintf('%dh', min(24, GetDecisionsCount(Alert.GetValue()) + 1))"
+decisions:
+  - type: ban
+    duration: 1h
+on_success: break

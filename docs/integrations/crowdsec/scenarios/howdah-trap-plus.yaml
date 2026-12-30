@@ -1,0 +1,31 @@
+# CrowdSec scenario: an address opened the decoy page and also caused a Layer 2
+# or Layer 3 finding in another request, in either order.
+# Install as /etc/crowdsec/scenarios/howdah-trap-plus.yaml, with the parser in
+# parsers/s01-parse/howdah-logs.yaml. Set the decoy's path (twice below).
+# The decoy is described in docs/integrations/smarter-bans.md.
+# Checked with CrowdSec v1.7.0 by lab/integration/ban_recipes.sh.
+type: conditional
+name: howdah/howdah-trap-plus
+description: "Opened the decoy page and probed"
+filter: >-
+  evt.Meta.log_type == 'howdah'
+  && evt.Meta.howdah_action in ['log', 'block']
+  && ((evt.Meta.howdah_rule == 'upload_exec' && evt.Meta.http_path == '/old-admin/login.php')
+      || evt.Meta.howdah_rule in ['sql_injection', 'path_traversal', 'command_injection', 'cgi_arg_injection', 'input_reaches_sink', 'sql_injection_at_query'])
+  && not (JsonExtract(evt.Parsed.message, 'reason') startsWith 'proposed: ')
+  && evt.Meta.source_ip != ''
+groupby: evt.Meta.source_ip
+condition: >-
+  any(queue.Queue, {.Meta.howdah_rule == 'upload_exec' && .Meta.http_path == '/old-admin/login.php'})
+  && any(queue.Queue, {.Meta.howdah_rule != 'upload_exec'})
+capacity: -1
+leakspeed: 30m
+cache_size: 50
+blackhole: 5m
+labels:
+  service: http
+  remediation: true
+  confidence: 3
+  spoofable: 1
+  behavior: "http:scan"
+  label: "Decoy page plus a Howdah finding"

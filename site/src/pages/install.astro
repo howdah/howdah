@@ -1,6 +1,8 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import PageHead from '../components/PageHead.astro';
+import Flow from '../components/Flow.astro';
+import Fold from '../components/Fold.astro';
 import { PKG, KEY_FPR, RELEASES, VERSION } from '../lib/site';
 
 const MINORS = ['5.4','5.5','5.6','7.0','7.1','7.2','7.3','7.4','8.0','8.1','8.2','8.3','8.4','8.5','8.6'];
@@ -11,11 +13,12 @@ const MINORS = ['5.4','5.5','5.6','7.0','7.1','7.2','7.3','7.4','8.0','8.1','8.2
   path="/install/"
 >
   <PageHead title="Install Howdah" here="Install" drawing="howdah">
-    <p>Choose your system and get the exact commands to install, verify and roll back — one build per PHP minor version. Start in <code>detect</code> mode; the critical limits still block.</p>
+    <p>Answer a few questions and copy the commands. Howdah starts in <code>detect</code> mode: it mostly takes notes, and blocks only the clearest attacks.</p>
   </PageHead>
 
   <section>
     <div class="wrap">
+      <h2>Your setup</h2>
       <form id="picker" class="picker" aria-label="Choose your setup">
         <fieldset>
           <legend>1. Operating system</legend>
@@ -63,8 +66,7 @@ const MINORS = ['5.4','5.5','5.6','7.0','7.1','7.2','7.3','7.4','8.0','8.1','8.2
       </form>
 
       <h2 id="result-heading">Your commands</h2>
-      <p class="js-note" data-nojs>Showing the default: Debian/Ubuntu + Surý + PHP 8.1 + PHP-FPM. With JavaScript, the commands below update as you change the choices above. Without it, follow the full per-platform guide in the <a href="/docs/">docs</a>.</p>
-      <p class="legend">The package ships with <code>howdah.mode = detect</code>. When you want to change limits or turn a layer on, the <a href="/config/">config editor</a> builds a validated <code>howdah.toml</code> and the matching ini lines, with a <code>curl</code> command to fetch it.</p>
+      <p class="js-note" data-nojs>Showing the default: Debian/Ubuntu + Surý + PHP 8.1 + PHP-FPM. With JavaScript, the commands change with your choices above. Without it, follow the full per-platform guide in the <a href="/docs/">docs</a>.</p>
       <div id="result" aria-live="polite" aria-labelledby="result-heading">
         <!-- Server-rendered default (works with no JavaScript). The script replaces this. -->
         <ol class="steps" id="result-steps">
@@ -108,7 +110,22 @@ sudo systemctl reload php8.1-fpm</code></pre>
         <p>Under CGI, Howdah hooks the same request-parsing path, so its other layers are expected to work the same way (the general lab matrix runs php-fpm, Apache and the CLI server, not php-cgi). The one php-cgi-specific defence, the <code>cgi_arg_injection</code> check, <em>is</em> lab-verified on the php-cgi SAPI across PHP 5.4&ndash;8.5: it refuses the <strong>CVE-2012-1823</strong> / <strong>CVE-2024-4577</strong> argument-injection shape at RINIT, before the script and any injected <code>auto_prepend_file</code> run (the code-execution form; it does not catch the <code>-s</code> source dump php-cgi emits before RINIT). That is best-effort request-shape matching and cannot undo php-cgi's own argv parse, so a web-server or front-proxy rule (or a patched php-cgi) is still worth keeping. See the <a href="/coverage/">coverage page</a>.</p>
       </div>
 
-      <p class="legend">The signing key is at <code>https://howdah.org/key.asc</code> — the same key that signs the release <code>SHA256SUMS</code>. Check its primary fingerprint, <code>{KEY_FPR}</code>, before trusting it. Package and metadata signatures are both enforced. Build provenance and rebuilding a release yourself: <a href="/docs/verify/">verify a release</a>.</p>
+      <Fold title="Check the signing key" hint="Before you trust it, compare its fingerprint">
+      <p>The signing key is at <code>https://howdah.org/key.asc</code> — the same key that signs the release <code>SHA256SUMS</code>. Check its primary fingerprint, <code>{KEY_FPR}</code>, before trusting it. Package and metadata signatures are both enforced. Build provenance and rebuilding a release yourself: <a href="/docs/verify/">verify a release</a>.</p>
+      </Fold>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>After you install</h2>
+      <Flow label="The first weeks with Howdah" steps={[
+        { mark: 'worker', title: 'Install', text: 'Check that it is loaded, then reload PHP.' },
+        { mark: 'line', title: 'Watch', text: 'Let it log while people use your site. <a href="/docs/configuration/#log">What the lines mean</a>.' },
+        { mark: 'inspect', title: 'Sort', text: 'Is something normal being logged? Add <a href="/docs/configuration/#exceptions">an exception</a>.' },
+        { mark: 'ban', title: 'Block', text: 'Turn on blocking, one part at a time, with the <a href="/config/">config editor</a>.' },
+      ]} />
+      <p>The package ships with <code>howdah.mode = detect</code>. The config editor writes <code>howdah.toml</code> and the matching ini lines, checks them, and gives you a <code>curl</code> command to fetch the file.</p>
     </div>
   </section>
 </Layout>
@@ -319,7 +336,7 @@ sudo systemctl reload php8.1-fpm</code></pre>
 <style>
   .picker { display: grid; gap: 1.25rem; grid-template-columns: 1fr; margin-bottom: 2.5rem; }
   @media (min-width: 48rem) { .picker { grid-template-columns: 1fr 1fr; } }
-  .picker fieldset { border: 1px solid var(--rule); background: var(--surface); border-radius: 10px; margin: 0; padding: .75rem 1.1rem 1rem; }
+  .picker fieldset { border: 2px solid var(--rule); background: var(--surface); border-radius: 4px 22px 4px 22px; margin: 0; padding: .75rem 1.1rem 1rem; }
   .picker legend { font-weight: 600; padding: 0 .4rem; font-family: var(--display); }
   .picker label { display: block; padding: .45rem 0; cursor: pointer; min-height: 44px; }
   .picker label small { display: block; color: var(--muted); margin-left: 1.9rem; font-size: .85rem; }

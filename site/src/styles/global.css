@@ -130,7 +130,7 @@ section.alt { background: var(--bg-2); }
 .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 1.25rem 1.4rem; }
 .card h3 { margin-top: 0; font-size: 1.15rem; }
 .card > :last-child { margin-bottom: 0; }
-.facts { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; }
+.facts { list-style: none; margin: 0 0 1.25rem; padding: 0; display: grid; gap: .75rem; }
 .facts li { padding-left: 1.4rem; position: relative; max-width: 42rem; }
 .facts li::before { content: ""; position: absolute; left: 0; top: .65em; width: .6rem; height: .6rem; background: var(--hot); border-radius: 2px; transform: rotate(45deg); }
 
@@ -189,7 +189,7 @@ footer p { font-size: .95rem; color: var(--muted); }
 
 /* ---------- interior pages (shared across install/coverage/docs/blog/community) ---------- */
 /* The night header (PageHead.astro): one small drawing in front of a sunrise. */
-.night { background: var(--night); color: var(--cream); overflow: hidden; }
+.night { --draw: 13rem; background: linear-gradient(#14112a, #14112a) 0 100% / 100% calc(var(--draw) * .05) no-repeat var(--night); color: var(--cream); overflow: hidden; }
 .night-in { display: grid; gap: 0 2.5rem; align-items: end; }
 .night-say { padding-block: clamp(1.5rem, 4vw, 2.5rem); min-width: 0; }
 .night h1 { font-size: clamp(2rem, 5vw, 3.2rem); max-width: 18ch; }
@@ -199,9 +199,9 @@ footer p { font-size: .95rem; color: var(--muted); }
 .night a:not(.btn) { color: var(--saffron); }
 .night code { background: rgb(255 244 220 / .14); }
 .night :focus-visible { outline-color: var(--saffron); }
-.night-draw { width: min(13rem, 56vw); margin-inline: auto; }
-@media (min-width: 48rem) { .night-in { grid-template-columns: minmax(0, 1fr) 17rem; } .night-draw { width: 100%; padding-top: 2rem; } }
-@media (min-width: 64rem) { .night-in { grid-template-columns: minmax(0, 1fr) 21rem; } }
+.night-draw { width: var(--draw); margin-inline: auto; }
+@media (min-width: 48rem) { .night { --draw: 17rem; } .night-in { grid-template-columns: minmax(0, 1fr) var(--draw); } .night-draw { padding-top: 2rem; } }
+@media (min-width: 64rem) { .night { --draw: 21rem; } }
 .crumbs { font-size: .92rem; margin: 0 0 1rem; }
 .night .crumbs a { display: inline-block; padding: .35rem 0; }
 

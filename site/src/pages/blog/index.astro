@@ -1,31 +1,56 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import PageHead from '../../components/PageHead.astro';
+import Drawing from '../../components/Drawing.astro';
 import { posts, fmtDate as fmt } from '../../data/posts';
+const [latest, ...older] = posts;
+const version = latest.title.match(/^Howdah ([\d.]+)/)?.[1];
 ---
 <Layout
   title="Howdah blog"
   description="News and explainers from the Howdah project: release notes and plain-language write-ups of the threats Howdah addresses."
   path="/blog/"
 >
-  <PageHead title="Blog" drawing="milestone">
-    <p>Release notes and plain-language explainers.</p>
+  <PageHead title="Blog" drawing="pigeon">
+    <p>What changed in each release, and plain explanations of the attacks behind it.</p>
   </PageHead>
 
   <section>
     <div class="wrap">
-      <h2 class="sr-only">Posts</h2>
-      <ul class="cardgrid">
-        {posts.map((p) => (
+      <div class="latest">
+        <Drawing name="milestone" text={version} framed />
+        <div>
+          <h2><a href={latest.href}>{latest.title}</a></h2>
+          <p class="date"><time datetime={latest.date}>{fmt(latest.date)}</time></p>
+          <p>{latest.summary}</p>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <h2>Earlier posts</h2>
+      <ol class="trail">
+        {older.map((p) => (
           <li>
-            <a class="card" href={p.href}>
-              <h3>{p.title}</h3>
-              <p><time datetime={p.date}>{fmt(p.date)}</time></p>
-              <p>{p.summary}</p>
-            </a>
+            <h3><a href={p.href}>{p.title}</a></h3>
+            <p class="date"><time datetime={p.date}>{fmt(p.date)}</time></p>
+            <p>{p.summary}</p>
           </li>
         ))}
-      </ul>
+      </ol>
     </div>
   </section>
 </Layout>
+
+<style>
+  .latest { display: grid; gap: 1.5rem 3rem; } .latest h2 { margin-top: 0; }
+  .latest > :global(:first-child) { width: 11rem; }
+  .date { color: var(--muted); font-size: .95rem; margin: 0 0 .5rem; }
+  .trail { list-style: none; margin: 1.5rem 0 0; padding: 0; max-width: 46rem; }
+  .trail li { position: relative; padding: 0 0 2rem 2.25rem; }
+  .trail li::before { content: ""; position: absolute; left: 0; top: .35rem; width: 1rem; height: 1rem; border-radius: 50%; background: var(--saffron); }
+  .trail li:not(:last-child)::after { content: ""; position: absolute; left: calc(.5rem - 2px); top: 1.75rem; bottom: 0; border-left: 4px dotted #b98a3c; }
+  .trail h3 { margin: 0; font-size: 1.2rem; } .trail p:last-child { margin: 0; }
+  @media (min-width: 48rem) { .latest { grid-template-columns: 17rem 1fr; align-items: center; } .latest > :global(:first-child) { width: auto; } }
+</style>

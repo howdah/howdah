@@ -1,0 +1,59 @@
+---
+import Layout from '../layouts/Layout.astro';
+import PageHead from '../components/PageHead.astro';
+import FitTable from '../components/FitTable.astro';
+import Flow from '../components/Flow.astro';
+import { REPO } from '../lib/site';
+
+// Comparison facts compiled Oct 2026 from each project's own documentation.
+// Sources are cited as plain text (no external requests; see the methodology note).
+const compareAsOf = 'October 2026';
+const compare = [
+  { name: 'Howdah', self: true, where: 'Inside PHP (Rust extension)', license: 'MIT OR Apache-2.0', job: 'Request-shape limits (Layer 1, blocks) + log-first input inspection, sink hardening & after-breach checks (Layers 2–4)', eol: 'Yes — 5.4 to 8.6, including EOL branches', ext: 'None' },
+  { name: 'Snuffleupagus', where: 'Inside PHP (C extension)', license: 'LGPL', job: 'Hardening: kills bug classes + virtual-patching', eol: 'PHP 7.0+ (not 5.x)', ext: 'None' },
+  { name: 'OpenRASP (Baidu)', where: 'Inside the app (RASP, hooks sinks)', license: 'Apache-2.0', job: 'Runtime detection of SQL/file/SSRF via sink hooks', eol: 'PHP extension; project quiet since 2022', ext: 'Self-hosted management' },
+  { name: 'Aikido Zen', where: 'In-app agent (separate process)', license: 'Open-source agent + commercial cloud', job: 'Hooks runtime sinks (SQLi, SSRF, path/command injection)', eol: 'PHP 7.2+ (not 5.x)', ext: 'Aikido cloud (SaaS)' },
+  { name: 'ModSecurity + OWASP CRS', where: 'Web-server module (Apache / Nginx)', license: 'Apache-2.0', job: 'Generic signature WAF at the server layer', eol: 'PHP-agnostic (sits in front of PHP)', ext: 'None' },
+  { name: 'Datadog App & API Protection', where: 'In-app (tracing library) + SaaS', license: 'Proprietary (commercial)', job: 'In-app WAF / threat protection with managed rules', eol: 'Per the Datadog PHP library', ext: 'Datadog cloud (paid)' },
+];
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const compareRows = compare.map((c) => ({ head: esc(c.name), self: c.self, cells: [c.where, c.license, c.job, c.eol, c.ext].map(esc) }));
+---
+<Layout
+  title="How Howdah compares with other PHP protection tools"
+  description="Howdah next to Snuffleupagus, OpenRASP, Aikido Zen, ModSecurity with the OWASP Core Rule Set, and Datadog: where each runs, what it is for, and whether it works on old PHP."
+  path="/compare/"
+>
+  <PageHead title="Howdah next to other tools" drawing="scales">
+    <p>Howdah does a few things well, from inside PHP, on versions most tools no longer cover. It is not a general-purpose web firewall. The other tools here do more in their own areas.</p>
+  </PageHead>
+  <section>
+    <div class="wrap">
+      <h2>In front of PHP, or inside it</h2>
+      <Flow label="Where each kind of tool stands" steps={[
+        { mark: 'visitor', title: 'A request' },
+        { mark: 'ban', title: 'In front of PHP', text: 'ModSecurity with the OWASP rules. Covers everything the web server serves, but does not see how PHP reads a request.' },
+        { mark: 'worker', title: 'Inside PHP', text: 'Howdah, Snuffleupagus, OpenRASP, Aikido Zen and Datadog. They see what the code does. They do not see requests that never reach PHP.' },
+        { mark: 'site', title: 'Your site' },
+      ]} caption="You can use one of each. Howdah complements a firewall in front; it does not replace one." />
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <h2>What is different about Howdah</h2>
+      <ul class="facts">
+        <li><strong>It counts while PHP reads.</strong> Upload parts and fields are counted as they come in, so a flood is refused early. That is too late for a check that runs after PHP has read the request.</li>
+        <li><strong>It still runs on old PHP.</strong> It is one of the very few maintained hardening extensions that load on PHP&nbsp;5.x and every 7.x; most need 7.0 or newer. In August 2026, <a href="https://w3techs.com/technologies/details/pl-php" rel="nofollow">W3Techs</a> counted PHP&nbsp;5 and 7 on over a third of the PHP sites it measured (8.0% and 29.4%).</li>
+        <li><strong>Nothing to host, nothing sent home.</strong> One <code>extension=</code> line in <code>php.ini</code>. No account, no key, no cloud service. MIT or Apache-2.0, your choice.</li>
+        <li><strong>It logs first.</strong> You turn on blocking when you are ready. Every &ldquo;blocked&rdquo; claim is backed by the public <a href="/coverage/">coverage table</a>, and releases are signed.</li>
+      </ul>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <h2 id="table">Side by side</h2>
+      <FitTable stack="wide" caption={`How Howdah compares with other PHP protection tools, as of ${compareAsOf}`} cols={['Tool', 'Where it runs', 'License', 'Main job', 'Runs on EOL PHP (5.4–8.1)?', 'External service']} rows={compareRows} />
+      <p class="legend">EOL means end of life: that PHP version no longer gets fixes. Compiled in {compareAsOf} from each project's own documentation: Snuffleupagus (snuffleupagus.readthedocs.io), OpenRASP (github.com/baidu/openrasp), Aikido Zen (github.com/AikidoSec/firewall-php), ModSecurity &amp; OWASP CRS (owasp.org / owasp-modsecurity), Datadog (docs.datadoghq.com). Something out of date? <a href={`${REPO}/issues`}>Tell us</a>.</p>
+    </div>
+  </section>
+</Layout>

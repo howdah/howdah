@@ -1034,6 +1034,10 @@ impl SinkConfig {
 ///   private keys or system account files. Higher false-positive rate (apps read
 ///   their own config), so it ships off; `detect` observes, `block` refuses.
 ///
+/// A fourth guard, `risky_env` (default `detect`), has its own mode in the same
+/// way: a PHP call that sets `LD_PRELOAD`, `GCONV_PATH` and the like (see
+/// `crate::behavior::env::RISKY_ENV`).
+///
 /// Each is silenced by a global `off`, `enabled = false` or the section
 /// `mode = "off"` (see [`BehaviorConfig::delete_guard_mode`]), and the
 /// `observe` flag downgrades a guard `block` to a proposal like every Layer-4 facet.
@@ -1055,6 +1059,8 @@ pub struct BehaviorConfig {
     pub upload_write: Mode,
     /// `secret_read`: `off` (default) | `detect` | `block`.
     pub secret_read: Mode,
+    /// `risky_env`: `detect` (default) | `block` | `off`.
+    pub risky_env: Mode,
     /// `script_identity` (default `true`): add the acting script file's
     /// SHA-256, mtime and owner uid to each Layer 4 event line. Only ever
     /// computed when a line is being written; `false` writes the lines as
@@ -1075,6 +1081,7 @@ impl Default for BehaviorConfig {
             delete_guard: Mode::Block,
             upload_write: Mode::Block,
             secret_read: Mode::Off,
+            risky_env: Mode::Detect,
             script_identity: true,
         }
     }
@@ -1106,6 +1113,11 @@ impl BehaviorConfig {
     /// Effective mode of the secret-read guard (`secret_read`).
     pub fn secret_read_mode(&self, global: Mode) -> Mode {
         self.guard_mode(self.secret_read, global)
+    }
+
+    /// Effective mode of the risky-environment guard (`risky_env`).
+    pub fn risky_env_mode(&self, global: Mode) -> Mode {
+        self.guard_mode(self.risky_env, global)
     }
 
     /// Off if the global mode is off or behavior is disabled; otherwise the
@@ -1193,6 +1205,11 @@ pub struct Config {
     /// End the mod_php worker when a script included with `virtual()` was
     /// aborted (CVE-2026-150630, PHP 8.0+). On by default, with the same gates.
     pub aborted_include: bool,
+    /// Set the kernel's no_new_privs flag, so that no program PHP starts can gain
+    /// rights from a setuid or setgid bit or a file capability. Off by default; a
+    /// global `mode = "off"` disables it, `detect` does not. The glue applies the
+    /// SAPI gate. It cannot be undone in a running process.
+    pub no_new_privs: bool,
     /// Refuse multipart bodies on paths the operator did not list.
     pub body_gate: BodyGateConfig,
 }
@@ -1216,6 +1233,7 @@ struct RawConfig {
     drain_unread_body: bool,
     nested_request: bool,
     aborted_include: bool,
+    no_new_privs: bool,
     body_gate: BodyGateConfig,
 }
 
@@ -1239,6 +1257,7 @@ impl Default for RawConfig {
             drain_unread_body: c.drain_unread_body,
             nested_request: c.nested_request,
             aborted_include: c.aborted_include,
+            no_new_privs: c.no_new_privs,
             body_gate: c.body_gate,
         }
     }
@@ -1351,6 +1370,7 @@ impl Config {
             drain_unread_body: raw.drain_unread_body,
             nested_request: raw.nested_request,
             aborted_include: raw.aborted_include,
+            no_new_privs: raw.no_new_privs,
             body_gate: raw.body_gate,
         })
     }
@@ -1426,6 +1446,7 @@ impl Config {
             drain_unread_body: true,
             nested_request: true,
             aborted_include: true,
+            no_new_privs: false,
             body_gate: BodyGateConfig::default(),
         }
     }
@@ -1525,6 +1546,24 @@ self_test = "off"
         let c = Config::from_toml("[behavior]\nmode=\"detect\"").unwrap();
         assert_eq!(c.behavior.delete_guard_mode(Mode::Detect), Mode::Block);
         assert!(Config::from_toml("[behavior]\ndelete_guard=\"banana\"").is_err());
+    }
+
+    #[test]
+    fn risky_env_defaults_to_detect_and_parses_every_mode() {
+        let c = Config::safe_defaults();
+        assert_eq!(c.behavior.risky_env, Mode::Detect);
+        assert_eq!(c.behavior.risky_env_mode(Mode::Block), Mode::Detect);
+        assert_eq!(c.behavior.risky_env_mode(Mode::Off), Mode::Off);
+        for (s, m) in [("off", Mode::Off), ("detect", Mode::Detect), ("block", Mode::Block)] {
+            let c = Config::from_toml(&format!("[behavior]\nrisky_env = \"{s}\"")).unwrap();
+            assert_eq!(c.behavior.risky_env, m, "{s}");
+            assert_eq!(c.behavior.risky_env_mode(Mode::Detect), m, "{s}");
+        }
+        for off in ["enabled = false", "mode = \"off\""] {
+            let c = Config::from_toml(&format!("[behavior]\n{off}\nrisky_env = \"block\"")).unwrap();
+            assert_eq!(c.behavior.risky_env_mode(Mode::Detect), Mode::Off, "{off}");
+        }
+        assert!(Config::from_toml("[behavior]\nrisky_env = \"banana\"").is_err());
     }
 
     #[test]
@@ -2507,6 +2546,16 @@ self_test = "off"
         assert!(a.nested_request && !a.aborted_include);
         assert!(Config::from_toml("nested_request = \"no\"").is_err());
         assert!(Config::from_toml("aborted_include = \"no\"").is_err());
+    }
+
+    #[test]
+    fn no_new_privs_is_off_by_default_and_parses() {
+        assert!(!Config::safe_defaults().no_new_privs);
+        assert!(!Config::from_toml("mode = \"block\"\n").unwrap().no_new_privs);
+        assert!(Config::from_toml("no_new_privs = true\n").unwrap().no_new_privs);
+        assert!(Config::from_toml("no_new_privs = \"yes\"").is_err());
+        // An invalid file leaves it off, whatever the file asked for.
+        assert!(!Config::load(b"no_new_privs = true\nno_such_key = 1\n").config.no_new_privs);
     }
 
     // ---- [body_gate] --------------------------------------------------------

@@ -928,6 +928,23 @@ if printf '%s\n' "$J" | LC_ALL=C grep -q "$ESC"; then bad "rules --json: an esca
 printf '%s\n' "$J" | grep -qF '{"value":"/raw\u001b[2Jpath'; check "rules --json: a raw control byte is written as \\u001b" $?
 printf '%s\n' "$J" | grep -qF '"rule":"forged_rule"'; [ $? -ne 0 ]; check "rules --json: no forged rule object" $?
 
+# a variable assignment is not a program: an allow entry for it would let any command pass
+{
+  ev $D2 4 unexpected_binary log 'proposed: convert' /up.php
+  ev $D2 4 unexpected_binary log 'proposed: MYSQL_PWD=' /up.php
+  ev $D2 4 unexpected_binary log 'proposed: true;_A1+=' /up.php
+  ev $D2 4 unexpected_binary log "proposed: 'B=" /up.php
+  ev $D2 4 unexpected_binary log 'proposed: OLD_PWD=hunter2' /up.php    # as written before 1.11
+  ev $D2 4 unexpected_binary log 'proposed: 9a=b' /up.php
+  ev $D2 3 command_exec log "proposed: $PROP" /cron.php
+} > "$R/assign.log"
+out=$(rules "$R/assign.log"); ub=$(sect "$out" unexpected_binary)
+eq "rules: an assignment is not listed as a proposal" "$(printf '%s\n' "$ub" | awk '/top proposals:/ { on = 1; next } on && $1 == "1" { print $2 }' | tr '\n' ' ')" "convert 9a=b "
+printf '%s\n' "$ub" | grep -q '^  log: 0  block: 0  proposed: 6  excepted: 0$'; check "rules: a line with an assignment is still counted" $?
+printf '%s\n' "$ub" | grep -q '^    4 not listed: they start with a variable assignment, not with a program$'; check "rules: says how many proposals it left out" $?
+printf '%s\n' "$out" | grep -qF "         1  $PROP"; check "rules: a Layer 3 proposal with '=' in it is still listed" $?
+rules --json "$R/assign.log" | grep -qE 'MYSQL_PWD|_A1|hunter2'; [ $? -ne 0 ]; check "rules --json: no assignment among the proposals" $?
+
 # bounded: distinct scripts per rule are capped
 awk -v t="$D2" 'BEGIN { for (i = 1; i <= 2010; i++) printf "{\"action\":\"log\",\"layer\":3,\"reason\":\"r\",\"rule\":\"eval\",\"schema\":2,\"script\":\"/s/%d.php\",\"ts\":\"%d000\",\"uri\":\"/\"}\n", i, t }' > "$R/many.log"
 out=$(rules "$R/many.log")

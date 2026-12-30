@@ -151,6 +151,11 @@ extern "C" {
     /// armed. Idempotent; a NULL callback leaves the firewall disarmed.
     pub fn howdah_install_file_hooks(decide: HowdahFileDecide, ops: ::std::ffi::c_int);
 
+    /// Layer-4 `risky_env` (see `env_hook.c`): set the decide callback, which
+    /// also turns on the checks in the command functions' trampolines, and swap
+    /// `putenv`. Call once at first RINIT when the guard is armed. Idempotent.
+    pub fn howdah_install_env_hook(cb: HowdahEnvDecide);
+
     /// Install the Layer-4 behavior glue: set the five behavior callbacks AND
     /// swap `file_put_contents`/`move_uploaded_file`/`rename` onto their
     /// php-write trampolines (fopen is already swapped by the SSRF install, so
@@ -264,6 +269,29 @@ extern "C" {
 
     /// Call `cb` before every body read. Uninstalled with the read_post hook.
     pub fn howdah_set_before_read(cb: unsafe extern "C" fn());
+
+    /// The kernel's no_new_privs flag (see `privs_hook.c`): 0 or 1, or -1 when
+    /// the kernel does not know the call.
+    pub fn howdah_nnp_get() -> ::std::ffi::c_int;
+
+    /// Set it, for good: 0 on success, else `errno`.
+    pub fn howdah_nnp_set() -> ::std::ffi::c_int;
+
+    /// Remember, for the life of this Apache process, that Howdah set the flag:
+    /// a graceful restart reloads Howdah and loses every static.
+    pub fn howdah_nnp_apache_note();
+
+    /// 1 if that was noted, or if this Apache cannot say (older than 2.4); else 0.
+    pub fn howdah_nnp_apache_noted() -> ::std::ffi::c_int;
+
+    /// Swap `mail`, `mb_send_mail` and `error_log` where they exist (see
+    /// `privs_hook.c`; `error_log` only asks for type 1, which sends mail). When
+    /// `refuse` returns 1 the call returns false with a PHP warning, and the mail
+    /// program is not started. Call at first RINIT.
+    pub fn howdah_install_mail_guard(refuse: unsafe extern "C" fn() -> ::std::ffi::c_int);
+
+    /// The program that warning names. `refuse` sets it when it returns 1.
+    pub static mut howdah_g_mail_program: *const ::std::ffi::c_char;
 
     /// 1 iff the `memory_hard_limit_percent` ini directive is registered at
     /// runtime: upstream's out-of-memory fix (8.2.35/8.3.36/8.4.27/8.5.12) adds
@@ -502,6 +530,17 @@ pub type HowdahFileDecide = unsafe extern "C" fn(
     target: *const ::std::ffi::c_char,
     target_len: usize,
     op: ::std::ffi::c_int,
+) -> ::std::ffi::c_int;
+
+/// The Layer-4 `risky_env` decide callback (mirrors `howdah_env_decide_t` in
+/// `howdah_sink.h`). `kind` is a `HOWDAH_ENV_*` code and says what `data` holds,
+/// `func` the called function. Returns 0 ALLOW / 1 LOG / 2 BLOCK.
+pub type HowdahEnvDecide = unsafe extern "C" fn(
+    kind: ::std::ffi::c_int,
+    func: *const ::std::ffi::c_char,
+    func_len: usize,
+    data: *const ::std::ffi::c_char,
+    data_len: usize,
 ) -> ::std::ffi::c_int;
 
 /// The glue decision callback the C sink trampolines invoke. `sink` is a

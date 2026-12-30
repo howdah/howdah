@@ -25,7 +25,7 @@ use crate::{module, origin, response};
 /// # Safety
 /// Must be called from a PHP hook with the engine initialised; the slice is
 /// valid only for the duration of the call.
-unsafe fn call_site<'a>() -> (&'a [u8], u32) {
+pub(crate) unsafe fn call_site<'a>() -> (&'a [u8], u32) {
     let p = sys::howdah_sys_current_script();
     let file: &[u8] = if p.is_null() {
         &[]

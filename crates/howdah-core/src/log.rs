@@ -110,7 +110,8 @@ pub fn rule_layer(r: RuleId) -> u8 {
         RuleId::UploadExec | RuleId::UnexpectedBinary | RuleId::UnexpectedEgress
         | RuleId::PhpWrite
         | RuleId::FileDelete
-        | RuleId::SecretRead => 4,
+        | RuleId::SecretRead
+        | RuleId::RiskyEnv => 4,
     }
 }
 
@@ -168,6 +169,7 @@ fn rule_name(r: RuleId) -> &'static str {
         RuleId::PhpWrite => "php_write",
         RuleId::FileDelete => "file_delete",
         RuleId::SecretRead => "secret_read",
+        RuleId::RiskyEnv => "risky_env",
         RuleId::MailInjection => "mail_injection",
         RuleId::PregEval => "preg_eval",
         RuleId::CreateFunction => "create_function",
@@ -656,6 +658,7 @@ mod tests {
             (RuleId::PhpWrite, 4),
             (RuleId::FileDelete, 4),
             (RuleId::SecretRead, 4),
+            (RuleId::RiskyEnv, 4),
             (RuleId::MailInjection, 3),
             (RuleId::PregEval, 3),
             (RuleId::CreateFunction, 3),
@@ -680,7 +683,7 @@ mod tests {
             (RuleId::NestingBudget, 1),
             (RuleId::ParseMemoryEstimate, 1),
         ];
-        assert_eq!(rule_catalog().len(), 58);
+        assert_eq!(rule_catalog().len(), 59);
         assert_eq!(want.len(), rule_catalog().len(), "layer table and rule_catalog differ");
         for r in rule_catalog() {
             let w = want.iter().find(|(x, _)| x == r).unwrap_or_else(|| panic!("{r:?} has no layer in this table")).1;

@@ -265,7 +265,140 @@ Howdah runs inside the PHP process. If an attacker gets native code to run in th
 process, that code can go around every hook Howdah has. Limits against that have to
 come from outside PHP: seccomp or AppArmor/SELinux rules for the PHP service, a user
 with few rights, and a file system that user cannot write to. And install the PHP
-updates.
+updates. The next setting is one such limit: the kernel enforces it, not Howdah.
+
+### `no_new_privs`
+
+```toml
+no_new_privs = false   # false (default) | true
+```
+
+New in 1.11. Needs Howdah 1.11 or later; older versions reject the file (see
+[`on_invalid_config`](#on_invalid_config)). It is a top-level key, so it goes before the
+first `[table]`. Off by default. With `true`, no program that PHP starts for a web
+request can gain rights through a setuid or setgid bit, and neither can the programs it
+starts in turn. Such a program still runs, but with the rights of the PHP worker. The
+Linux kernel enforces this, and PHP code cannot switch it off again.
+
+**When to turn it on.** When your site does not need `sudo` and sends its mail by SMTP.
+It closes one way from a hacked PHP site to root: starting a setuid program that has a
+bug. CVE-2026-136270 in glibc, which can make any local user root, is one.
+**Update glibc first** (fixed packages exist since 8 December 2026). Howdah does not fix
+that bug, and a setuid program started outside PHP is not affected by this setting.
+
+**You can get the same protection without Howdah.** Put `NoNewPrivileges=yes` in the
+systemd unit of php-fpm, or start the container with
+`--security-opt no-new-privileges`. If you control the unit or the container, that is
+just as good. But without `no_new_privs = true`, Howdah does not stop `mail()`
+early, so with Postfix it can hang instead of failing. Switch mail to SMTP first either
+way. You can set both.
+
+**What stops working:**
+
+- **`sudo` and `su`** started from PHP. Newer versions of `sudo` say why, older ones do
+  not.
+- **Mail through a local mail program** that needs extra rights: Postfix, Exim,
+  Sendmail, dma, nullmailer and OpenSMTPD. SMTP senders such as msmtp keep working.
+- **On Apache mod_php, the CGI programs of the whole server** are covered too, so suEXEC
+  cannot work. (That follows from how suEXEC works; we did not test it.)
+- **The program in [`[log] exec`](#exec-a-program-per-event).** It cannot use `sudo` or
+  such a mail program either.
+
+**SELinux and AppArmor.** Tested on PHP 8.3 with php-fpm: AlmaLinux 9 with SELinux
+enforcing, and Ubuntu 24.04 with AppArmor. mod_php was not tested on either. Pages,
+database, uploads, sessions and ordinary programs worked the same with the setting on.
+
+- **SELinux:** a program that normally gets its own domain still starts, but stays in PHP's
+  domain, `httpd_t`. So it has PHP's permissions instead of its own. msmtp delivered mail;
+  `mail()` through Postfix fails at once with Howdah's warning. A [small local policy
+  module](../lab/vm/README.md) gave programs in `httpd_sys_script_t` and `system_mail_t`
+  their domain back; any other domain needs its own rule. It does not help Postfix:
+  `mail()` still fails, and a `sendmail` that a script starts directly then hangs.
+- **AppArmor:** if php-fpm has no profile, which is the default on Ubuntu, AppArmor adds
+  no further change.
+  **Warning: if you wrote a profile for php-fpm that starts programs under another profile
+  (`Cx` or `Px`), those programs do not start** (exit code 126). `aa-status` shows whether
+  php-fpm has a profile. What worked instead of `Px` is a stacked rule, such as
+  `/usr/local/bin/own-cat Pix -> &own-lab,` for a program `own-cat` with its own separate
+  profile `own-lab`. Both profiles must then allow what the program does, and if `own-lab`
+  is not loaded, the program runs under php-fpm's profile alone. For a child profile
+  (`Cx`) the stacked form did not work: give the program a separate profile.
+
+**Before you turn it on:**
+
+1. Switch the site's mail to SMTP. Look at `sendmail_path` in every php-fpm pool and
+   virtual host.
+2. Search your code for `sudo` and `su`.
+3. Set [`[sinks] observe = true`](#observe-mode-from-detect-to-block) for a while, then
+   run `howdah-check rules --top 50 --rule command_exec <logfile>`. It names the first
+   program of each command that is not already on your `allow` list or excepted. 50 is
+   the most it lists; if it says that there are more, this shows them all:
+   `zcat -f <logfile> | grep -ao "allow = \['[^']*'\]" | sort -u`. A program is setuid or setgid if
+   `ls -lL` shows an `s` in its permissions. Later programs in the same command line
+   (`cd /x && sudo y` shows `cd`) and what a shell script calls are not shown. A command is
+   named only if it starts with a plain program name followed by a space or the end.
+   Others, such as `VAR=x cmd`, one with a leading quote, space or `(`, `ls;id`, or a tab
+   or line break after the program, are logged but not named. That is why step 2 is
+   needed. While observe is on, most sinks that you had set to `block` only log.
+4. Turn observe off, set `no_new_privs = true`, and restart PHP or Apache. On mod_php,
+   turning it off later needs a full stop and start.
+
+**Mail.** With the setting on, `mail()`, `mb_send_mail()` and `error_log()` with message
+type 1 return `false` at once if the mail program needs rights that it can no longer
+get. PHP writes a warning that names the program, and nothing is sent. At startup, one
+line in PHP's error log says so too, but not with plain CGI, where every request is a
+new start. Without this check Postfix's `sendmail` can keep
+retrying and hold the worker.
+
+- Howdah looks at the `sendmail_path` of the pool or virtual host at each call, so you
+  need no reload after you replace the mail program itself.
+- A program counts as needing rights if it is setuid; if it is named `sendmail`,
+  `sendmail.*` or `dma` and is setgid; or if it is named `sendmail` or `sendmail.*` and
+  `postdrop`, `nullmailer-queue` or `qmail-queue` on this server has such a bit. So a
+  script of your own that is named `sendmail` or `sendmail.something` is refused on a
+  server with Postfix. Give it another name.
+- A worker that already has the rights is not refused: one that runs as root, or whose
+  user is in the group of the helper program.
+- A refused mail does not reach the [`mail_injection`](#legacy-era-sinks) check.
+- **Not covered:** libraries that start `sendmail` themselves with `popen()` or
+  `proc_open()`, wrapper scripts around `sendmail`, and `imap_mail()` (not tested).
+  With Postfix these can still hang. Switch them to SMTP first.
+
+**What it does not cover:**
+
+- The command line, so cron jobs and queue workers can still use `sudo`.
+- A script in `opcache.preload` on php-fpm, php-cgi and LiteSpeed. It runs before the
+  setting takes effect. On mod_php it is covered (tested on 8.3).
+- Bugs in the kernel, and anything that needs no extra rights.
+
+**There is no log line when it acts.** The kernel ignores the setuid bit without telling
+anyone, so Howdah cannot report it.
+
+**Turning it off again.** On php-fpm, php-cgi and LiteSpeed the setting takes effect at
+the first request of each worker, so a reload is enough. On mod_php it is set for the
+whole of Apache when it starts, because Apache's workers also start CGI programs. It
+stays on through a graceful restart and through `apachectl restart`: stop Apache and
+start it again.
+
+It works on web servers only. A global `mode = "off"` disables it; `detect` does not,
+because the kernel has no "log only". If the config file does not parse, it is off.
+
+`phpinfo()` shows what the kernel says in the row `No new privileges (no_new_privs)`:
+
+| Row | Meaning |
+|---|---|
+| `on` | On. |
+| `on (set outside Howdah)` | On, and something else set it, such as systemd or Docker. With Apache before 2.4 Howdah cannot tell and shows `on`. |
+| `off` | Not turned on. |
+| `off (not a web SAPI)` | Turned on in the config, but this is the command line or PHP's built-in server (`php -S`). |
+| `off (mode = off)` | Turned on in the config, but the global mode is `off`. |
+| `FAILED` | The kernel refused, as Linux before 3.5 does. PHP's error log has one line, and PHP keeps serving. |
+
+Tested with a setuid and a setgid copy of `id`, not with an exploit
+(`lab/integration/no_new_privs.sh`): php-fpm and php-cgi 5.4, 5.6, 7.4, 8.3 and 8.6,
+mod_php 5.6, 7.4 and 8.3, and LiteSpeed with lsphp 8.3.36 (`lsapi.sh`). The mail check
+(`no_new_privs_mail.sh`) was tested on php-fpm 5.4 (Postfix only), 5.6, 7.4, 8.3 and
+8.6, and on mod_php 5.6, 7.4 and 8.3, but not on php-cgi or LiteSpeed.
 
 ## Build a config in the browser
 
@@ -374,6 +507,8 @@ mode`. Nor does it read `input_encoding` there: use
 `nested_request` and `aborted_include`: they are switched by the top-level keys above.
 `multipart_not_allowed` under `[rules]` is a config error; use
 [`[body_gate]`](#body_gate--which-paths-may-receive-uploads-off-by-default).
+For `risky_env`, use [`[behavior] risky_env`](#risky_env). `no_new_privs` is not a rule,
+so it cannot be set here.
 
 Rules carry a **severity**:
 
@@ -1923,6 +2058,9 @@ guard `block` into a `proposed` line. They need no list. A blocked call is a
 clean neutralization like the Layer 3 sinks: the function returns `false`, the
 file is untouched, the script continues, the worker survives.
 
+A fourth guard, [`risky_env`](#risky_env), logs risky environment variables and blocks
+nothing by default.
+
 *Delete guard (`file_delete`).* Deleting `wp-config.php` makes WordPress fall
 back to its installer, a takeover; arbitrary-file-delete bugs in plugins are
 usually exploited exactly that way. The sensitive set is deliberately tight:
@@ -1992,6 +2130,8 @@ delete_guard = "block"      # enforced by default: wp-config.php, .env, key file
 upload_write = "block"      # enforced by default: move_uploaded_file to .php/.phtml/.phar/.htaccess/...
 secret_read  = "off"        # opt-in: "detect" observes reads of .env / wp-config.php / keys
 
+risky_env = "detect"        # new in 1.11: log PHP code that sets LD_PRELOAD, GCONV_PATH, ... See risky_env below
+
 script_identity = true      # add the acting script's SHA-256, mtime and owner uid to each
                             # Layer 4 event line; false -> lines as in 1.7
 ```
@@ -2015,6 +2155,66 @@ only: no verdict depends on it.
 contacted, or the directory PHP ran from, as a `proposed` line. Use it to
 build `allow_exec_binaries` and `allow_egress_hosts` from real traffic. It
 never blocks and never edits your config; review every proposal yourself.
+
+If a command starts with a variable, as in `MYSQL_PWD=x mysqldump`, the
+`unexpected_binary` line has only `MYSQL_PWD=`, with or without observe. That is not
+a program: do not put it in `allow_exec_binaries`. `howdah-check rules` counts such
+lines but does not list them as proposals. If you know the script, add an exception with
+`rule = "behavior.unexpected_binary"`. Versions before 1.11 also logged the value, or
+the part after its last `/`.
+
+### `risky_env`
+
+New in 1.11. Needs Howdah 1.11 or later; older versions reject a file that has this key.
+On by default as `"detect"`, which only logs. It reports PHP code that sets an
+environment variable that changes how other programs load code or text. A web shell can
+use such variables to get around `disable_functions` or to attack another program. It
+stops nothing unless you set it to `"block"`.
+
+**The variables:** `LD_PRELOAD`, `LD_AUDIT`, `GCONV_PATH`, `OUTPUT_CHARSET`,
+`GLIBC_TUNABLES`, `LOCPATH` and `BASH_ENV`. The list is fixed. `LD_LIBRARY_PATH` is
+**not** reported, although an attacker can use it, because PDF and image tools often
+need it. `PATH`, `LANGUAGE` and `LC_*` are not reported either.
+
+**Where Howdah looks:** `putenv()`, the `env` argument of `proc_open()`, and `NAME=` at
+the start of a word in a command for `exec`, `system`, `passthru`, `shell_exec`, `popen`
+or `proc_open`.
+
+**What you see.** One `risky_env` line for each variable in a request, with the
+function and the calling script, such as
+`putenv sets OUTPUT_CHARSET at /var/www/x.php:12`. The value is never logged, also not
+in the `unexpected_binary` line that the same command can give. If one
+command sets two of the variables, the line names only the first.
+
+If you get a line, open the script it names. If you know the script and it needs the
+variable, add an exception:
+
+```toml
+[[exceptions]]
+rule   = "behavior.risky_env"
+script = "/var/www/html/tools/report.php"
+reason = "2026-12-30 owner: the report tool sets LOCPATH for its own locale files."
+```
+
+**A value the server set itself is not reported** when a script passes it on unchanged in
+the `env` argument of `proc_open()`. That covers the environment of the PHP process,
+FastCGI parameters and Apache's `SetEnv`. `putenv()` and `NAME=` in a command are
+reported even with the same value. Someone who can write `.htaccess` can set a variable
+there, and a script that passes it on that way gives no line.
+
+**`"block"`** makes `putenv()` return `false` and refuses the command. Treat it as an
+extra hurdle, not as a guarantee. Howdah reads only the first 8192 bytes of a command
+and the first 1024 entries of `env`. It does not see a script file that sets the
+variable itself, `pcntl_exec()`, FFI or native code.
+
+It has its own mode, like the file guards. A global `mode = "off"`,
+`[behavior] enabled = false` and `[behavior] mode = "off"` turn it off, and
+`observe = true` makes every line a `proposed` one and blocks nothing.
+
+Tested on php-fpm 5.4 to 8.6 and mod_php 5.6, 7.4 and 8.3
+(`lab/integration/risky_env.sh`). On PHP 8.3 there was no line from WordPress 7.2
+(install, login, plugin update, mail), from a Laravel 13 application that starts a
+program with Symfony Process, or from a page that uses gettext.
 
 ### Verification
 
@@ -2273,7 +2473,9 @@ starts the program after the line is written and does not wait for it:
 - **Descriptors:** stdin, stdout and stderr, plus a descriptor for the
   program itself (see below). Open sockets, database connections and files of
   the PHP worker are not inherited.
-- It runs in its own session (`setsid`), in `/`, as the PHP worker user.
+- It runs in its own session (`setsid`), in `/`, as the PHP worker user. With
+  [`no_new_privs`](#no_new_privs) on it cannot use `sudo` or a mail program that
+  needs extra rights.
 - It is not a child of the PHP worker. Howdah forks twice: the middle process
   exits at once and Howdah reaps it, so the hook is re-parented to init (or
   the nearest subreaper, such as php-fpm's master when that runs as PID 1 in

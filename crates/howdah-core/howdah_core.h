@@ -268,6 +268,26 @@
 #define HOWDAH_BEHAVIOR_SECRET_READ 6
 
 /**
+ * The risky-environment guard (`putenv`, `proc_open`, command text).
+ */
+#define HOWDAH_BEHAVIOR_RISKY_ENV 7
+
+/**
+ * `putenv`'s argument (`NAME=value`).
+ */
+#define HOWDAH_ENV_PUTENV 0
+
+/**
+ * One variable name from `proc_open`'s `env` array.
+ */
+#define HOWDAH_ENV_PROC 1
+
+/**
+ * The command text of a command-running call.
+ */
+#define HOWDAH_ENV_COMMAND 2
+
+/**
  * Install nothing (nothing armed needs the hook; JIT stays on).
  */
 #define HOWDAH_HOOK_PLAN_NONE 0
@@ -1086,6 +1106,25 @@ int32_t howdah_nested_request_armed(struct howdah_ctx *ctx);
 int32_t howdah_aborted_include_armed(struct howdah_ctx *ctx);
 
 /**
+ * 1 iff the `no_new_privs` key is on, whatever the mode: for the phpinfo row. 0
+ * for NULL and on panic. Use `howdah_no_new_privs_armed` to decide.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_no_new_privs(struct howdah_ctx *ctx);
+
+/**
+ * 1 iff the config ARMS `no_new_privs`: the key is on AND the global mode is not
+ * `off` (`detect` keeps it armed: the kernel has no log-only form). 0 for NULL
+ * and on panic. The glue applies the SAPI gate on top.
+ *
+ * # Safety
+ * `ctx` NULL or live.
+ */
+int32_t howdah_no_new_privs_armed(struct howdah_ctx *ctx);
+
+/**
  * The body gate's effective mode: 0 off (also under a global `off`), 1
  * observe, 2 block. 0 for NULL and on panic.
  *
@@ -1402,6 +1441,32 @@ int32_t howdah_behavior_check_php_write_at(struct howdah_ctx *ctx,
                                            const uint8_t *sha256,
                                            size_t sha256_len,
                                            uint32_t line);
+
+/**
+ * Layer-4 `risky_env`: a PHP call that sets `LD_PRELOAD`, `GCONV_PATH` or
+ * another listed variable. `kind` (`HOWDAH_ENV_*`) says what `data` holds:
+ * `putenv`'s argument, one variable name from `proc_open`'s `env`, or a
+ * command text. `func` is the called function, `script`/`line` the calling
+ * PHP script and line (empty/0 when unknown), `sha256` as the other `_at`
+ * entry points. Returns 0 Allow / 1 Log / 2 Block; NULL ctx or panic is 0
+ * (fail-open). Every matching call gets the verdict, but only the first per
+ * variable and request leaves a line for `howdah_take_sink_log_line`. The
+ * value is never logged.
+ *
+ * # Safety
+ * `ctx` NULL or live; every pointer NULL or valid for its length.
+ */
+int32_t howdah_behavior_check_env_at(struct howdah_ctx *ctx,
+                                     int32_t kind,
+                                     const char *func,
+                                     size_t func_len,
+                                     const char *data,
+                                     size_t data_len,
+                                     const char *script,
+                                     size_t script_len,
+                                     const uint8_t *sha256,
+                                     size_t sha256_len,
+                                     uint32_t line);
 
 /**
  * The startup plan for the include/eval hook: `mechanism | (reason << 4)`

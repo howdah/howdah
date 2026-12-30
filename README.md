@@ -12,9 +12,13 @@ tool: it recognizes and blocks abusive input. It is not a hacking tool, and it
 is not a replacement for patching PHP. Upgrade when you can; use Howdah when you
 can't, or until you can.
 
-> **Status: 1.10.0 is released** — Layer 1 (request-parsing limits), Layer 2 (input
+> **Status: 1.11.0 is released** — Layer 1 (request-parsing limits), Layer 2 (input
 > inspection, log-only), Layer 3 (sink hardening, log-first) and Layer 4
-> (after-breach behaviour, log-first). 1.10 adds guards around PHP itself: on
+> (after-breach behaviour, log-first). 1.11 adds `no_new_privs` (off by default),
+> which stops programs that PHP starts for a web request from gaining rights
+> through a setuid or setgid bit, and `[behavior] risky_env` (on by default, log
+> only), which logs PHP code that sets variables such as `LD_PRELOAD`. 1.10 adds
+> guards around PHP itself: on
 > Apache mod_php it ends a worker before PHP can go on in a damaged state
 > (`nested_request`, `aborted_include`; both on by default), an opt-in body gate
 > names the only paths that may receive file uploads, and `input_encoding` logs
@@ -43,7 +47,7 @@ can't, or until you can.
 > cleanly, plus preventive Layer-1 multipart limits; against a vulnerable PHP
 > build the PHP2Shell exploit can no longer land with Howdah active. Signed
 > tarballs for PHP 5.4 to 8.6 are on the
-> [v1.10.0 release page](https://github.com/howdah/howdah/releases/tag/v1.10.0).
+> [v1.11.0 release page](https://github.com/howdah/howdah/releases/tag/v1.11.0).
 > See the [changelog](CHANGELOG.md).
 > Defaults may still change.
 > Start in `detect` mode. Not every PHP version has been tested:
@@ -168,6 +172,11 @@ WordPress to its installer); the **upload-write guard** (`upload_write`) refuses
 (`secret_read`) is opt-in: off by default, `detect` observes reads of `.env`,
 `wp-config.php` and key files. See [docs/config.md](docs/config.md).
 
+From 1.11, `risky_env` logs PHP code that sets an environment variable that changes how
+other programs load code or text, such as `LD_PRELOAD` or `GCONV_PATH`. It logs only,
+unless you set it to `block`, which can be bypassed. See
+[docs/config.md](docs/config.md#risky_env).
+
 `behavior.observe = true` logs what would have been flagged as `proposed` lines
 to help you build the lists; it never blocks and never edits config.
 
@@ -192,6 +201,17 @@ one startup line naming `hook = "compile"` as the way to keep the JIT on.
 
 See the `[behavior]` section of [docs/config.md](docs/config.md) and the
 [CHANGELOG](CHANGELOG.md).
+
+## Stop programs from gaining rights (1.11)
+
+`no_new_privs = true` (off by default) makes the Linux kernel ignore setuid and setgid
+bits on every program that PHP starts for a web request. That closes one way from a
+hacked PHP site to root. `sudo` and most local mail programs stop working, so switch
+mail to SMTP first. It does not fix bugs in other software: for CVE-2026-136270, update
+glibc. `NoNewPrivileges=yes` in the php-fpm systemd unit and Docker's
+`--security-opt no-new-privileges` give the same protection. On Apache
+mod_php it covers the whole server, and turning it off needs a full stop and start. See
+[docs/config.md](docs/config.md#no_new_privs).
 
 ## Scoped exceptions
 

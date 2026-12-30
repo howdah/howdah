@@ -294,7 +294,7 @@ impl MultipartState {
                 Phase::Scan { preamble } => {
                     // Fast skip: with no partial match, jump to the next CR.
                     if self.m == 0 {
-                        match chunk[i..].iter().position(|&b| b == b'\r') {
+                        match memchr::memchr(b'\r', &chunk[i..]) {
                             None => {
                                 if !preamble {
                                     self.data_len += (chunk.len() - i) as u64;

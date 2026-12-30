@@ -13,6 +13,8 @@
 //! `htaccess`, ...), the guarded function name and the calling script's
 //! `file:line` -- never the target path or any content.
 
+pub mod env;
+
 use crate::config::{BehaviorConfig, Mode};
 use crate::limits::RuleId;
 use crate::sinks::ssrf::{decode_literal_ip, host_allowed};
@@ -22,7 +24,8 @@ pub struct BehaviorHit {
     pub rule: RuleId,
     pub detail: String,
     /// The mode that applies to THIS hit: `Some` for the guards that carry
-    /// their own mode (`delete_guard`, `upload_write`, `secret_read`), `None`
+    /// their own mode (`delete_guard`, `upload_write`, `secret_read`,
+    /// `risky_env`), `None`
     /// for the facets that follow the section `mode`.
     pub mode: Option<Mode>,
 }
@@ -317,12 +320,33 @@ fn facet_active(caller: &str, allowlist: &[String], cfg: &BehaviorConfig) -> boo
 /// token (e.g. `/usr/bin/convert` or `convert`) or, for entries without a `/`,
 /// the token's basename. `detail` is the token basename ALONE (e.g. `convert`,
 /// `php`): argument values and paths beyond the first field are never logged.
+/// A shell assignment in the token is logged up to its `=` (`MYSQL_PWD=`), see
+/// [`without_assigned_value`]; the match always reads the full token.
 pub fn binary_hit(
     caller_realpath: &str,
     program: &str,
     cfg: &BehaviorConfig,
 ) -> Option<BehaviorHit> {
-    binary_token_hit(caller_realpath, program.split_whitespace().next().unwrap_or(""), cfg)
+    let token = program.split_whitespace().next().unwrap_or("");
+    binary_token_hit(caller_realpath, token, without_assigned_value(token), cfg)
+}
+
+/// The first word of a command line up to and including the `=` of the first
+/// shell assignment in it (`NAME=` or `NAME+=`), or all of it without one. An
+/// assignment starts the word or follows a shell operator or a quote inside it, as
+/// in `(NAME=value` or `cd;NAME=value`.
+fn without_assigned_value(token: &str) -> &str {
+    let b = token.as_bytes();
+    for (eq, _) in token.match_indices('=') {
+        let name_end = if eq > 0 && b[eq - 1] == b'+' { eq - 1 } else { eq };
+        let is_name = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+        let start = b[..name_end].iter().rposition(|c| !is_name(c)).map_or(0, |i| i + 1);
+        let named = start < name_end && !b[start].is_ascii_digit();
+        if named && (start == 0 || env::is_word_break(b[start - 1])) {
+            return &token[..=eq];
+        }
+    }
+    token
 }
 
 /// [`binary_hit`] for a `proc_open` array command (PHP 7.4+): `argv0` is the
@@ -330,10 +354,11 @@ pub fn binary_hit(
 /// split it, and neither does this: `/opt/my tools/convert` is one program
 /// whose basename is `convert`.
 pub fn binary_hit_argv0(caller_realpath: &str, argv0: &str, cfg: &BehaviorConfig) -> Option<BehaviorHit> {
-    binary_token_hit(caller_realpath, argv0, cfg)
+    binary_token_hit(caller_realpath, argv0, argv0, cfg)
 }
 
-fn binary_token_hit(caller_realpath: &str, token: &str, cfg: &BehaviorConfig) -> Option<BehaviorHit> {
+/// `token` is what the allowlist is compared with, `shown` what may be logged of it.
+fn binary_token_hit(caller_realpath: &str, token: &str, shown: &str, cfg: &BehaviorConfig) -> Option<BehaviorHit> {
     if !facet_active(caller_realpath, &cfg.allow_exec_binaries, cfg) {
         return None;
     }
@@ -347,7 +372,7 @@ fn binary_token_hit(caller_realpath: &str, token: &str, cfg: &BehaviorConfig) ->
     }
     Some(BehaviorHit {
         rule: RuleId::UnexpectedBinary,
-        detail: base.to_string(),
+        detail: basename(shown).to_string(),
         mode: None,
     })
 }
@@ -579,6 +604,61 @@ mod tests {
     }
 
     #[test]
+    fn binary_an_assignment_is_logged_by_name_only() {
+        let caller = "/var/www/app/i.php";
+        let mut observe = cfg();
+        observe.observe = true;
+        let mut listed = cfg();
+        listed.allow_exec_binaries = v(&["convert"]);
+        for (cmd, want) in [
+            ("MYSQL_PWD=hunter2 true", "MYSQL_PWD="),
+            ("LD_PRELOAD=/tmp/evil.so true", "LD_PRELOAD="),
+            (" \t\nMYSQL_PWD=hunter2 true", "MYSQL_PWD="),
+            ("X='a b' cmd", "X="),
+            ("X=\"/a/b c\" cmd", "X="),
+            ("_x9+=/a/hunter2 cmd", "_x9+="),
+            ("MYSQL_PWD=hunter2", "MYSQL_PWD="),
+            ("A= cmd", "A="),
+            ("A=b=/c cmd", "A="),
+            // The assignment follows a shell operator in the same word.
+            ("(MYSQL_PWD=hunter2 true)", "(MYSQL_PWD="),
+            ("/bin/true;MYSQL_PWD=/x/hunter2 true", "true;MYSQL_PWD="),
+            ("cd&&A=1;B=2 true", "cd&&A="),
+            ("'LD_PRELOAD=/tmp/evil.so' true", "'LD_PRELOAD="),
+            ("\"A=/x/b\" true", "\"A="),
+            // Not assignments: logged by basename, as before.
+            ("/opt/a=b/tool x", "tool"),
+            ("9A=b x", "9A=b"),
+            ("=b x", "=b"),
+            ("A-B=c x", "A-B=c"),
+            ("A+B=c x", "A+B=c"),
+            ("--opt=/a/b x", "b"),
+            ("env MYSQL_PWD=hunter2 true", "env"),
+            ("", ""),
+        ] {
+            for c in [&observe, &listed] {
+                assert_eq!(binary_hit(caller, cmd, c).unwrap().detail, want, "{cmd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn binary_the_decision_reads_the_whole_first_word() {
+        let caller = "/var/www/app/i.php";
+        let hit = |entry: &str, cmd: &str| {
+            let mut c = cfg();
+            c.allow_exec_binaries = v(&[entry]);
+            binary_hit(caller, cmd, &c).is_some()
+        };
+        assert!(!hit("A=1", "A=1 cmd"));
+        assert!(!hit("A=/x/tool", "A=/x/tool cmd"));
+        assert!(!hit("tool", "A=/x/tool cmd"));
+        assert!(!hit("A=", "A= cmd"));
+        assert!(hit("A=", "A=1 cmd"), "the logged text is not what the list is compared with");
+        assert!(hit("cmd", "A=1 cmd"));
+    }
+
+    #[test]
     fn binary_argv0_is_taken_whole() {
         let mut c = cfg();
         c.allow_exec_binaries = v(&["convert", "/usr/bin/gs"]);
@@ -594,6 +674,8 @@ mod tests {
         assert_eq!(binary_hit_argv0(caller, "/usr/bin/xmrig", &c).unwrap().detail, "xmrig");
         assert!(binary_hit_argv0(caller, "", &c).is_some(), "an empty program is not allow-listed");
         assert!(binary_hit_argv0(caller, "xmrig", &cfg()).is_none(), "facet inactive");
+        // A program name, never an assignment: no shell reads it.
+        assert_eq!(binary_hit_argv0(caller, "A=b", &c).unwrap().detail, "A=b");
     }
 
     #[test]

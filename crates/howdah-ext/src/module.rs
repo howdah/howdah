@@ -17,6 +17,7 @@ use crate::input_filter;
 use crate::lifecycle;
 use crate::logsink;
 use crate::oom_filter;
+use crate::privs;
 use crate::refusal::{Deferred, Delivery, Verdict};
 use crate::response;
 use crate::rfc1867;
@@ -305,6 +306,8 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
     // This request's modules are active: body reads from here on are its own.
     crate::post_scan::request_activated();
     lifecycle::request_active();
+    // Before the hooks below, and with its own latch: opcache.preload uses up INSTALLED.
+    let _ = catch_unwind(AssertUnwindSafe(|| privs::at_rinit()));
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::Relaxed) && !CTX.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| check_replaced_hooks()));
@@ -444,6 +447,11 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
                 );
                 sys::howdah_set_behavior_binary_argv0(crate::behavior_filter::binary_argv0);
             }
+            // Layer-4 risky_env: swap putenv and turn on the checks in the
+            // command functions' trampolines (installed at MINIT).
+            if core::howdah_behavior_armed(CTX, core::HOWDAH_BEHAVIOR_RISKY_ENV) == 1 {
+                sys::howdah_install_env_hook(crate::env_filter::decide);
+            }
             // Legacy-era sinks (mail, preg_eval, create_function, assert,
             // callback, xml, tls): swap only the armed ones, and only the
             // functions this PHP has. After the SSRF install so the tls hook
@@ -461,6 +469,7 @@ unsafe extern "C" fn rinit(_type: c_int, _module_number: c_int) -> c_int {
                 0
             };
             DISP_LEGACY = Some(cstring(&crate::legacy_filter::describe(armed, installed)));
+            privs::install_mail_guard();
             XML_DENY = core::howdah_sink_xml_deny_external_entities(CTX) != 0;
             // SOAP request guard (CVE-2026-129506, CVE-2026-15353): swap
             // SoapServer::handle so a prolog DTD / malformed arraySize is refused
@@ -1023,6 +1032,9 @@ unsafe extern "C" fn minit(type_: c_int, module_number: c_int) -> c_int {
     };
     CTX = ctx;
 
+    // no_new_privs on mod_php: in the Apache parent, before any worker exists.
+    let _ = catch_unwind(AssertUnwindSafe(|| privs::at_minit(&sapi_name())));
+
     // Log destination + hook (glue-level: this is what actually writes the
     // log line). `[log] destination` picks file/syslog/stderr; for a file the
     // howdah.log ini path wins over `[log] path`. Nothing is opened here: the
@@ -1260,8 +1272,8 @@ pub(crate) unsafe fn sapi_name() -> String {
     if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
 }
 
-/// Web SAPIs the out-of-memory backstop runs on. Off on cli / cli-server.
-fn is_backstop_sapi(name: &str) -> bool {
+/// Web SAPIs the out-of-memory backstop and `no_new_privs` run on. Off on cli / cli-server.
+pub(crate) fn is_backstop_sapi(name: &str) -> bool {
     matches!(name, "apache2handler" | "fpm-fcgi" | "cgi-fcgi" | "litespeed")
 }
 
@@ -1493,6 +1505,9 @@ unsafe extern "C" fn minfo(_module: *mut sys::zend_module_entry) {
     }
     if let Some(g) = (*ptr::addr_of!(DISP_GATE)).as_ref() {
         row(b"Body gate ([body_gate])\0", g.as_bytes_with_nul());
+    }
+    if let Ok(n) = catch_unwind(AssertUnwindSafe(|| privs::describe())) {
+        row(b"No new privileges (no_new_privs)\0", cstring(n).as_bytes_with_nul());
     }
     let encoding = catch_unwind(AssertUnwindSafe(|| input_filter::describe_encoding())).unwrap_or_default();
     row(b"Input encoding check (input_encoding)\0", cstring(&encoding).as_bytes_with_nul());

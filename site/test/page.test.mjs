@@ -39,7 +39,7 @@ test('every key of the editor schema has a control on the page', () => {
     ...SCHEMA.top.map((k) => k.key),
     ...SCHEMA.sections.filter((s) => s.id !== 'rules').flatMap((s) => s.keys.map((k) => s.id + '.' + k.key)),
   ];
-  for (const n of ['nested_request', 'aborted_include', 'body_gate.mode', 'body_gate.multipart_paths', 'inspect.encoding', 'inspect.charset']) {
+  for (const n of ['nested_request', 'aborted_include', 'body_gate.mode', 'body_gate.multipart_paths', 'inspect.encoding', 'inspect.charset', 'no_new_privs', 'behavior.risky_env']) {
     assert.ok(names.includes(n), n + ' is not in the schema');
   }
   for (const n of names) assert.ok(html.includes('name="' + n + '"'), n + ' has no control');

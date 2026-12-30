@@ -40,6 +40,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 #include "howdah_sink.h"
 #include "howdah_arg.h"
@@ -139,10 +140,12 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
  * the expression that turns a non-string first argument into the string PHP
  * will use (HOWDAH_COERCE(1) wherever PHP's parameter parsing does it). What
  * the coercion leaves alone (NULL, an array, a strict_types caller, an object
- * PHP cannot convert) is chained as before: PHP reads it as "" or rejects it. */
+ * PHP cannot convert) is chained as before: PHP reads it as "" or rejects it.
+ * `env_refused` is 1 when the call's environment argument must be refused
+ * (proc_open only; 0 for the others). */
 #define HOWDAH_DEFINE_SINK(cname, phpname, sinkid)                             \
-    HOWDAH_DEFINE_SINK_EX(cname, phpname, sinkid, (void)0, HOWDAH_COERCE(1))
-#define HOWDAH_DEFINE_SINK_EX(cname, phpname, sinkid, pre, coerce)             \
+    HOWDAH_DEFINE_SINK_EX(cname, phpname, sinkid, (void)0, HOWDAH_COERCE(1), 0)
+#define HOWDAH_DEFINE_SINK_EX(cname, phpname, sinkid, pre, coerce, env_refused) \
     static howdah_zif howdah_orig_##cname = NULL;                             \
     static void howdah_hook_##cname(INTERNAL_FUNCTION_PARAMETERS) {           \
         const char *arg = NULL;                                              \
@@ -184,6 +187,14 @@ typedef void (*howdah_zif)(INTERNAL_FUNCTION_PARAMETERS);
                 return;                                                     \
             }                                                               \
         }                                                                   \
+        /* Layer-4 risky_env: the command text, then proc_open's array. */   \
+        if (((sinkid) == HOWDAH_SINK_COMMAND_EXEC && ok                      \
+             && howdah_env_check(HOWDAH_ENV_COMMAND, (phpname),              \
+                                 sizeof(phpname) - 1, arg, arglen))          \
+            || (env_refused)) {                                              \
+            RETVAL_FALSE;                                                    \
+            return;                                                         \
+        }                                                                   \
         howdah_orig_##cname(INTERNAL_FUNCTION_PARAM_PASSTHRU);              \
     }
 
@@ -215,6 +226,146 @@ HOWDAH_DEFINE_SINK(popen, "popen", HOWDAH_SINK_COMMAND_EXEC)
  * element that contains one). Past either bound the command is marked
  * truncated and the core fails closed on it (see sinks::argv_allowed). */
 static howdah_zif howdah_orig_proc_open;
+
+/* ---- proc_open's environment (argument 5) for risky_env --------------------
+ * Read only: the caller's array is neither converted nor changed. */
+#define HOWDAH_ENV_MAX_ENTRIES 1024
+#define HOWDAH_ENV_NAME_MAX    64 /* longer than any listed name */
+
+static int howdah_env_same(const char *own, const char *val, size_t val_len) {
+    return own && strlen(own) == val_len && memcmp(own, val, val_len) == 0;
+}
+
+/* 1 iff variable `name` already has this value where PHP's getenv() looks: the
+ * web server's variables for this request (FastCGI parameters, Apache's SetEnv),
+ * then the process environment. sapi_getenv() is not used for the first: it
+ * copies the value and runs it through input_filter, which Howdah hooks. */
+static int howdah_env_unchanged(const char *name, size_t name_len, const char *val, size_t val_len) {
+    if (sapi_module.getenv) {
+#if PHP_VERSION_ID >= 70000
+        const char *own = sapi_module.getenv((char *)name, name_len);
+#else
+        TSRMLS_FETCH();
+        const char *own = sapi_module.getenv((char *)name, name_len TSRMLS_CC);
+#endif
+        if (howdah_env_same(own, val, val_len)) {
+            return 1;
+        }
+    }
+    return howdah_env_same(getenv(name), val, val_len);
+}
+
+/* One entry of the array as PHP passes it on: `key=val`, or `val` alone when
+ * there is no key (an integer or empty one). `val` is "" for the values PHP turns
+ * into "" (null, false) and NULL for any other non-string; both are
+ * NUL-terminated. The variable's name ends at the first '=',
+ * even inside the key. An entry that changes nothing is skipped:
+ * libraries often pass the whole environment on. 1 iff the call must be refused. */
+static int howdah_env_entry_refused(const char *key, size_t key_len,
+                                    const char *val, size_t val_len) {
+    char name[HOWDAH_ENV_NAME_MAX];
+    size_t n;
+    if (val && val_len == 0) {
+        return 0; /* PHP leaves an empty entry out */
+    }
+    if (key && key_len > 0) {
+        n = strcspn(key, "=");
+        if (n >= sizeof(name)) {
+            return 0;
+        }
+        memcpy(name, key, n);
+        if (n != key_len) {
+            val = NULL; /* the rest of the key is part of the value: changed */
+        }
+    } else {
+        if (!val) {
+            return 0; /* no name to be had without converting it */
+        }
+        n = strcspn(val, "=");
+        if (n >= sizeof(name) || val[n] != '=') {
+            return 0;
+        }
+        memcpy(name, val, n);
+        val += n + 1;
+        val_len -= n + 1;
+    }
+    name[n] = '\0';
+    if (val && howdah_env_unchanged(name, n, val, val_len)) {
+        return 0;
+    }
+    return howdah_env_check(HOWDAH_ENV_PROC, "proc_open", sizeof("proc_open") - 1, name, n);
+}
+
+/* 1 iff proc_open's environment argument must be refused. */
+static int howdah_proc_open_env_refused(INTERNAL_FUNCTION_PARAMETERS) {
+    int seen = 0;
+    if (!howdah_g_env_decide || ZEND_NUM_ARGS() < 5) {
+        return 0;
+    }
+#if PHP_VERSION_ID >= 70000
+    {
+        zval *env = ZEND_CALL_ARG(execute_data, 5);
+        zval *v;
+        zend_string *key;
+        ZVAL_DEREF(env);
+        if (Z_TYPE_P(env) != IS_ARRAY) {
+            return 0;
+        }
+        ZEND_HASH_FOREACH_STR_KEY_VAL_IND(Z_ARRVAL_P(env), key, v) {
+            const char *val = NULL;
+            size_t val_len = 0;
+            if (seen++ >= HOWDAH_ENV_MAX_ENTRIES) {
+                break;
+            }
+            ZVAL_DEREF(v);
+            if (Z_TYPE_P(v) == IS_STRING) {
+                val = Z_STRVAL_P(v);
+                val_len = Z_STRLEN_P(v);
+            } else if (Z_TYPE_P(v) == IS_NULL || Z_TYPE_P(v) == IS_FALSE) {
+                val = "";
+            }
+            if (howdah_env_entry_refused(key ? ZSTR_VAL(key) : NULL, key ? ZSTR_LEN(key) : 0,
+                                         val, val_len)) {
+                return 1;
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+#else
+    {
+        zval **args[5], **v;
+        HashTable *ht;
+        HashPosition pos;
+        if (zend_get_parameters_array_ex(5, args) != SUCCESS || Z_TYPE_PP(args[4]) != IS_ARRAY) {
+            return 0;
+        }
+        ht = Z_ARRVAL_PP(args[4]);
+        for (zend_hash_internal_pointer_reset_ex(ht, &pos);
+             seen++ < HOWDAH_ENV_MAX_ENTRIES
+             && zend_hash_get_current_data_ex(ht, (void **)&v, &pos) == SUCCESS;
+             zend_hash_move_forward_ex(ht, &pos)) {
+            char *key = NULL;
+            uint key_len = 0; /* counts the trailing NUL */
+            ulong idx;
+            const char *val = NULL;
+            size_t val_len = 0;
+            if (Z_TYPE_PP(v) == IS_STRING) {
+                val = Z_STRVAL_PP(v);
+                val_len = (size_t)Z_STRLEN_PP(v);
+            } else if (Z_TYPE_PP(v) == IS_NULL || (Z_TYPE_PP(v) == IS_BOOL && !Z_BVAL_PP(v))) {
+                val = "";
+            }
+            if (zend_hash_get_current_key_ex(ht, &key, &key_len, &idx, 0, &pos) != HASH_KEY_IS_STRING) {
+                key = NULL;
+                key_len = 1;
+            }
+            if (howdah_env_entry_refused(key, key_len - 1, val, val_len)) {
+                return 1;
+            }
+        }
+    }
+#endif
+    return 0;
+}
 
 #if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000
 static int howdah_proc_open_coerce74(zend_execute_data *execute_data) {
@@ -253,7 +404,7 @@ static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
     size_t len = 1, argv0_len = 0;
     int need = 0, odd = 0, failed = 0, truncated = 0, block = 0;
 
-    if ((!howdah_g_decide && !howdah_g_behavior_armed)
+    if ((!howdah_g_decide && !howdah_g_behavior_armed && !howdah_g_env_decide)
         || zend_hash_num_elements(Z_ARRVAL_P(a)) == 0) {
         /* Disarmed, or an empty array (PHP refuses it): nothing to judge. */
         howdah_orig_proc_open(INTERNAL_FUNCTION_PARAM_PASSTHRU);
@@ -265,7 +416,7 @@ static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
             break;
         }
         if (Z_TYPE_P(v) == IS_INDIRECT) {
-            odd = 1; /* a symbol table, not a list: leave it to PHP */
+            odd = 1; /* a symbol table, not a list: only the environment is judged */
             break;
         }
         ZVAL_DEREF(v);
@@ -274,6 +425,10 @@ static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
         }
     } ZEND_HASH_FOREACH_END();
     if (odd) {
+        if (howdah_proc_open_env_refused(INTERNAL_FUNCTION_PARAM_PASSTHRU)) {
+            RETVAL_FALSE;
+            return;
+        }
         howdah_orig_proc_open(INTERNAL_FUNCTION_PARAM_PASSTHRU);
         return;
     }
@@ -365,6 +520,14 @@ static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
                     block = 1;
                 }
             }
+            /* Layer-4 risky_env: the elements, without the flag byte. */
+            if (!block && howdah_env_check(HOWDAH_ENV_COMMAND, "proc_open", sizeof("proc_open") - 1,
+                                           howdah_g_argv_buf + 1, len - 1)) {
+                block = 1;
+            }
+        }
+        if (!block && howdah_proc_open_env_refused(INTERNAL_FUNCTION_PARAM_PASSTHRU)) {
+            block = 1;
         }
         if (block) {
             RETVAL_FALSE; /* neutralize: do not call the original */
@@ -387,7 +550,8 @@ static void howdah_hook_proc_open_argv(INTERNAL_FUNCTION_PARAMETERS) {
 #endif
 
 HOWDAH_DEFINE_SINK_EX(proc_open, "proc_open", HOWDAH_SINK_COMMAND_EXEC,
-                      HOWDAH_PROC_OPEN_PRE, HOWDAH_PROC_OPEN_COERCE)
+                      HOWDAH_PROC_OPEN_PRE, HOWDAH_PROC_OPEN_COERCE,
+                      howdah_proc_open_env_refused(INTERNAL_FUNCTION_PARAM_PASSTHRU))
 HOWDAH_DEFINE_SINK(unserialize, "unserialize", HOWDAH_SINK_UNSERIALIZE)
 
 /* Look up `phpname` in the function table and swap its handler, saving the
@@ -684,7 +848,8 @@ static zend_op_array *howdah_compile_string(zval *src, char *filename HOWDAH_TSR
 
 /* Install the Layer-3 function-table hooks. Call once at MINIT, after the
  * builtin modules have registered their functions. `cb` is the glue decision
- * callback; a NULL cb leaves the trampolines chaining unguarded. The
+ * callback; a NULL cb leaves the trampolines chaining unguarded. PHP applies
+ * disable_functions after MINIT, so it takes a hook off a disabled function. The
  * include/eval hook is NOT installed here: see howdah_install_include_eval_hook. */
 void howdah_install_sink_hooks(howdah_sink_decide_t cb) {
     howdah_g_decide = cb;

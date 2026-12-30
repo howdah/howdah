@@ -87,7 +87,8 @@ impl Layer {
             | RuleId::UnexpectedEgress
             | RuleId::PhpWrite
             | RuleId::FileDelete
-            | RuleId::SecretRead => Layer::Behavior,
+            | RuleId::SecretRead
+            | RuleId::RiskyEnv => Layer::Behavior,
         }
     }
 

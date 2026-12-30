@@ -602,6 +602,16 @@ target path. The guards do not catch symlink tricks, a `Stringable` passed to
 (`shell.php.jpg`); plain in-app `.php`/`.htaccess` writes are left to the
 opt-in `deny_php_writes` tier so Blade/Twig/WordPress are not false positives.
 
+**Risky environment variables (1.11, log only by default).** `risky_env` logs PHP code
+that sets `LD_PRELOAD`, `LD_AUDIT`, `GCONV_PATH`, `OUTPUT_CHARSET`, `GLIBC_TUNABLES`,
+`LOCPATH` or `BASH_ENV` with `putenv()`, the `env` argument of `proc_open()` or a
+command; never the value. `block` refuses the call but can be bypassed: only the first
+8192 bytes of a command and the first 1024 `env` entries are read, and a script that sets
+the variable itself, `pcntl_exec`, FFI and native code are not covered. `LD_LIBRARY_PATH`
+is not reported. From `lab/integration/risky_env.sh` on php-fpm 5.4 to 8.6 and mod_php 5.6,
+7.4 and 8.3. On PHP 8.3, WordPress 7.2, a Laravel 13 application with Symfony Process and a
+gettext page gave no line.
+
 **Worker recycle after a poisoning-class fatal (opt-in).** On an engine without
 the 8.2.35 / 8.3.36 / 8.4.27 / 8.5.12 out-of-memory fix, a bailout fatal can
 leave request state half-built for the *next* request to read
@@ -615,13 +625,14 @@ anyway), so the producing request's response is dropped; the next-request
 window is closed either way. It stays armed on engines with that fix, because
 8.3.36, 8.4.27 and 8.5.12 still have CVE-2026-129481.
 
-## PHP CVEs of November and December 2026 (1.7.1 to 1.10)
+## PHP CVEs of November and December 2026 (1.7.1 to 1.11)
 
 1.7.1 answered the PHP security release of 2026-11-19; 1.9.1 and 1.10 add
-CVEs from the release of 2026-12-17. Each row says
+CVEs from the release of 2026-12-17. The last row, added in 1.11, is a bug in glibc and
+not in PHP. Each row says
 what Howdah does, its shipped default and the honest caveat; none is stronger
-than its caveat. For the rows marked "New in 1.10", the PHP versions named are
-the ones run in the lab. The labs use harmless input, not working exploits. Howdah does not fix
+than its caveat. For the rows marked "new in 1.10" or "new in 1.11", the PHP
+versions named are the ones run in the lab. The labs use harmless input, not working exploits. Howdah does not fix
 PHP: install the PHP update when you can. PHP 8.6 is a new supported version: it is built NTS from
 source (the official php:8.6 image is ZTS and Howdah is NTS-only).
 
@@ -642,6 +653,7 @@ source (the official php:8.6 image is ZTS and Howdah is NTS-only).
 | **CVE-2026-129496** (timezone-cache UAF) | Startup posture warning (ini_risk) | warn | Flagged only, not blocked (narrow timing-dependent UAF) |
 | **CVE-2026-129474** (magic-method backtrace UAF, 8.5) | Startup posture warning (ini_risk) | warn | Flagged only |
 | **CVE-2026-129292** (FPM status-page XSS) | Logs requests that plant HTML in the status page | detect | Detect-only: php-fpm writes the scoreboard before any extension runs, so blocking can't un-plant it |
+| **CVE-2026-136270** (root through a setuid program, a bug in glibc and not in PHP) | With no_new_privs = true, programs started from PHP web requests cannot gain rights through a setuid or setgid bit | off (opt-in) | Partial, new in 1.11. Howdah does not fix glibc: install the glibc update first. Tested with a setuid and a setgid copy of id, not with the exploit: php-fpm and php-cgi 5.4/5.6/7.4/8.3/8.6, mod_php 5.6/7.4/8.3, LiteSpeed with lsphp 8.3.36. Not covered: the command line, a script in opcache.preload (except on mod_php, tested on 8.3), and programs started outside PHP. sudo and most local mail programs stop working from PHP. NoNewPrivileges=yes in the php-fpm systemd unit and Docker's --security-opt no-new-privileges give the same protection |
 
 **Not covered:**
 

@@ -30,7 +30,8 @@ test('validateConfigWith returns the core error text', () => {
 
 test('ruleCatalogWith lists every rule with severities', () => {
   const rules = H.ruleCatalogWith(x);
-  assert.equal(rules.length, 58);
+  assert.equal(rules.length, 59);
+  assert.ok(rules.some((r) => r.name === 'risky_env'));
   assert.ok(rules.some((r) => r.name === 'phar') && rules.some((r) => r.name === 'ssrf'));
   assert.ok(rules.some((r) => r.name === 'include_wrapper') && rules.some((r) => r.name === 'file_open'));
   assert.ok(rules.some((r) => r.name === 'file_delete') && rules.some((r) => r.name === 'secret_read'));

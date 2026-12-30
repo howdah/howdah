@@ -124,6 +124,7 @@ int howdah_file_firewall_check(const char *name, size_t name_len,
 #define HOWDAH_BEHAVIOR_UPLOAD_WRITE 4
 #define HOWDAH_BEHAVIOR_DELETE       5
 #define HOWDAH_BEHAVIOR_SECRET_READ  6
+#define HOWDAH_BEHAVIOR_RISKY_ENV    7
 
 /* ---- Layer-4 behavior glue callbacks ------------------------------------
  * Set by howdah_install_behavior_hooks(); reachable from both sink_hook.c and
@@ -183,6 +184,24 @@ void howdah_install_behavior_hooks(howdah_behavior_armed_t armed,
                                    howdah_behavior_php_write_t php_write,
                                    int swap);
 
+/* ---- Layer-4 risky_env (env_hook.c, sink_hook.c) --------------------------
+ * What `data` holds. Values MUST mirror HOWDAH_ENV_* in howdah-core/src/ffi.rs. */
+#define HOWDAH_ENV_PUTENV  0 /* putenv's argument */
+#define HOWDAH_ENV_PROC    1 /* a variable name from proc_open's environment */
+#define HOWDAH_ENV_COMMAND 2 /* a command text, or argv elements each ended by a NUL */
+
+/* The glue callback: returns the action (0 ALLOW / 1 LOG / 2 BLOCK). NULL while
+ * the guard is off. */
+typedef int (*howdah_env_decide_t)(int kind, const char *func, size_t func_len,
+                                   const char *data, size_t data_len);
+extern howdah_env_decide_t howdah_g_env_decide;
+
+/* Set the callback and swap putenv. Call at first RINIT when the guard is armed. */
+void howdah_install_env_hook(howdah_env_decide_t cb);
+
+/* 1 iff the call must be refused; 0 while no callback is set. */
+int howdah_env_check(int kind, const char *func, size_t func_len, const char *data, size_t data_len);
+
 /* The worker exit and the upload temp files it removes first (worker_exit.c).
  *   howdah_temp_note        record an uploaded file's path, device and inode.
  *   howdah_temp_clear       forget the recorded files and the done mark.
@@ -227,5 +246,25 @@ void howdah_in_read_post_clear(void);
 
 /* Call `cb` before every body read (read_post_hook.c). */
 void howdah_set_before_read(void (*cb)(void));
+
+/* The kernel's no_new_privs flag (privs_hook.c).
+ *   howdah_nnp_get   0 or 1, or -1 when the kernel does not know the call.
+ *   howdah_nnp_set   0 on success, else errno.
+ *   howdah_nnp_apache_note    remember, for the life of this Apache process, that
+ *                    Howdah set the flag.
+ *   howdah_nnp_apache_noted   1 if that was noted, or if this Apache cannot say
+ *                    (older than 2.4); else 0. */
+int howdah_nnp_get(void);
+int howdah_nnp_set(void);
+void howdah_nnp_apache_note(void);
+int howdah_nnp_apache_noted(void);
+
+/* Swap mail, mb_send_mail and error_log where they exist (privs_hook.c; error_log
+ * only asks for type 1, which sends mail). When `refuse` returns 1 the call
+ * returns false with a PHP warning that names howdah_g_mail_program, which
+ * `refuse` must have set. Call at first RINIT; chains with the mail hook of
+ * legacy_hook.c in either order. */
+extern const char *howdah_g_mail_program;
+void howdah_install_mail_guard(int (*refuse)(void));
 
 #endif

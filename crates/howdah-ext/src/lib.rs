@@ -19,6 +19,7 @@
 
 pub mod ini_config;
 pub mod ini_risk;
+pub mod privs;
 pub mod refusal;
 #[cfg(target_os = "linux")]
 pub mod logsink;
@@ -26,6 +27,8 @@ pub mod script_hash;
 
 #[cfg(any(feature = "php5", feature = "php7", feature = "php8"))]
 mod behavior_filter;
+#[cfg(any(feature = "php5", feature = "php7", feature = "php8"))]
+mod env_filter;
 #[cfg(any(feature = "php5", feature = "php7", feature = "php8"))]
 mod file_filter;
 #[cfg(any(feature = "php5", feature = "php7", feature = "php8"))]

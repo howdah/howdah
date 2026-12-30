@@ -676,6 +676,13 @@
       "does": "Logs requests that plant HTML in the status page",
       "def": "detect",
       "caveat": "Detect-only: php-fpm writes the scoreboard before any extension runs, so blocking can't un-plant it"
+    },
+    {
+      "cve": "CVE-2026-136270",
+      "title": "root through a setuid program, a bug in glibc and not in PHP",
+      "does": "With no_new_privs = true, programs started from PHP web requests cannot gain rights through a setuid or setgid bit",
+      "def": "off (opt-in)",
+      "caveat": "Partial, new in 1.11. Howdah does not fix glibc: install the glibc update first. Tested with a setuid and a setgid copy of id, not with the exploit: php-fpm and php-cgi 5.4/5.6/7.4/8.3/8.6, mod_php 5.6/7.4/8.3, LiteSpeed with lsphp 8.3.36. Not covered: the command line, a script in opcache.preload (except on mod_php, tested on 8.3), and programs started outside PHP. sudo and most local mail programs stop working from PHP. NoNewPrivileges=yes in the php-fpm systemd unit and Docker's --security-opt no-new-privileges give the same protection"
     }
   ],
   "cvesNotCovered": [

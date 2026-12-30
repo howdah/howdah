@@ -78,7 +78,7 @@ for (const minor of ALL_MINORS) {
     const why = minor === '5.5'
       ? 'The upstream php:5.5 Docker image is broken (corrupt layers on Docker Hub), so no test environment can be built. PHP 5.5 shares the PHP 5 code path with 5.4 and 5.6, which pass.'
       : minor === '8.6'
-        ? 'New in 1.7.1. Built NTS from source: the official php:8.6 image is ZTS and Howdah is NTS-only. Not in the multipart matrix above; the 1.7.1 per-CVE lab scripts include PHP 8.6.0 (see the 2026-11-19 CVE table).'
+        ? 'New in 1.7.1. Built NTS from source: the official php:8.6 image is ZTS and Howdah is NTS-only. Not in the multipart matrix above; the 1.7.1 per-CVE lab scripts include PHP 8.6.0 (see the 2026-11-19 CVE list).'
         : 'Not tested yet: no test environment built.';
     rows.push({ minor, version: null, status: 'not-run', why, sapis: {}, tested: [] });
     continue;

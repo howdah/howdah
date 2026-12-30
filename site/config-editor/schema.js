@@ -237,7 +237,7 @@
     { key: 'phar.signature', type: 'enum', values: MODES, default: 'block',
       note: 'Phar signature downgrade (CVE-2026-128090). block (default) requires an OpenSSL signature when a sibling .pubkey is pinned; detect logs only. Independent of phar.mode. A plain include of a .phar is not hooked; a whole-archive-compressed phar is log-only; PHP 8.6 is already fixed upstream.' },
     { key: 'ssrf.mode', type: 'enum', values: MODES, default: 'off',
-      note: 'Outbound requests to hosts not in allow_hosts (1.3). Off by default; a global or [sinks] block does not arm it.' },
+      note: 'Outbound requests to internal addresses that are not in allow_hosts (1.3). Turning it on adds a DNS lookup per outside host with no timeout, so a DNS server that hangs holds up the page. Off by default; a global or [sinks] block does not arm it.' },
     { key: 'ssrf.allow_hosts', type: 'list', default: [],
       note: 'One per line: a hostname (exact, case-insensitive; no wildcards), a literal IP, or a CIDR such as 10.0.0.0/8 or fd00::/8 (full address required, so 10/8 is rejected). The core rejects wildcards and out-of-range prefixes.' },
     // T6 SSRF hardening: three independent opt-in knobs beside the range guard

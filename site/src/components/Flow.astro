@@ -1,0 +1,22 @@
+---
+// A path of steps joined by the dotted road: side by side when there is room,
+// top to bottom on a phone. Plain text in a list, so it needs no text
+// alternative. `split` puts several outcomes in one step, one under the other.
+// Titles and texts are trusted HTML written in this repository.
+import Spot, { type SpotName } from './Spot.astro';
+export interface FlowStep { mark?: SpotName; title: string; text?: string; split?: { mark?: SpotName; title: string; text?: string }[] }
+interface Props { steps: FlowStep[]; label: string; caption?: string }
+const { steps, label, caption } = Astro.props;
+---
+<figure class="flowfig">
+  <ol class="flow" aria-label={label} style={`--n:${steps.length}`}>
+    {steps.map((s) => (
+      <li class={s.split ? 'is-split' : undefined}>
+        {s.split
+          ? <ul>{s.split.map((x) => <li>{x.mark && <Spot name={x.mark} />}<div><strong set:html={x.title} />{x.text && <p set:html={x.text} />}</div></li>)}</ul>
+          : <>{s.mark && <Spot name={s.mark} />}<div><strong set:html={s.title} />{s.text && <p set:html={s.text} />}</div></>}
+      </li>
+    ))}
+  </ol>
+  {caption && <figcaption set:html={caption} />}
+</figure>

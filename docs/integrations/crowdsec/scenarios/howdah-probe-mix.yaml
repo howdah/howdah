@@ -1,0 +1,30 @@
+# CrowdSec scenario: three DIFFERENT Layer 2 findings from one address.
+# Install as /etc/crowdsec/scenarios/howdah-probe-mix.yaml, with the parser in
+# parsers/s01-parse/howdah-logs.yaml.
+#
+# Counts log-only lines. The same finding again adds nothing (distinct), so one
+# form that trips one rule never gets here. Meant for a captcha, not a ban:
+# install howdah-profiles.yaml first, or the default profile bans.
+# input_encoding is left out: a site with a wrong charset setting writes it for
+# ordinary visitors.
+# Checked with CrowdSec v1.7.0 by lab/integration/ban_recipes.sh.
+type: leaky
+name: howdah/howdah-probe-mix
+description: "Several different input findings by Howdah from one address"
+filter: >-
+  evt.Meta.log_type == 'howdah'
+  && evt.Meta.howdah_action in ['log', 'block']
+  && evt.Meta.howdah_rule in ['sql_injection', 'path_traversal', 'command_injection', 'cgi_arg_injection']
+  && evt.Meta.source_ip != ''
+groupby: evt.Meta.source_ip
+distinct: evt.Meta.howdah_rule
+capacity: 2
+leakspeed: 10m
+blackhole: 5m
+labels:
+  service: http
+  remediation: true
+  confidence: 1
+  spoofable: 1
+  behavior: "http:scan"
+  label: "Different input findings by Howdah"

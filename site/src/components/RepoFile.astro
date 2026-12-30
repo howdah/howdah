@@ -1,0 +1,9 @@
+---
+// A file from docs/integrations/, whole, in a fold. For short files; link to a
+// long one with FileList.
+import Fold from './Fold.astro';
+import { repoFile } from '../lib/recipe-files';
+interface Props { path: string; hint: string }
+const { path, hint } = Astro.props;
+---
+<Fold title={path} hint={hint}><pre tabindex="0"><code>{repoFile(path)}</code></pre></Fold>

@@ -1,0 +1,2 @@
+# /etc/cron.d/howdah-shields: owner root, mode 0644
+* * * * * root /usr/local/sbin/howdah-shields tick

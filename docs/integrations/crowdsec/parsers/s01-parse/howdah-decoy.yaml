@@ -1,0 +1,19 @@
+# CrowdSec parser for the decoy page's log (docs/integrations/nginx/howdah-decoy.conf).
+# Install as /etc/crowdsec/parsers/s01-parse/howdah-decoy.yaml, with
+# acquis.d/howdah-decoy.yaml.
+# Checked with CrowdSec v1.7.0 by lab/integration/ban_recipes.sh.
+onsuccess: next_stage
+filter: "evt.Parsed.program == 'howdah-decoy' && evt.Parsed.message startsWith '{'"
+name: howdah/howdah-decoy
+description: "Parse visits to the decoy page"
+statics:
+  - target: evt.StrTime
+    expression: JsonExtract(evt.Parsed.message, "ts")
+  - meta: log_type
+    value: howdah-decoy
+  - meta: service
+    value: http
+  - meta: source_ip
+    expression: JsonExtract(evt.Parsed.message, "client_ip")
+  - meta: http_path
+    expression: JsonExtract(evt.Parsed.message, "uri")

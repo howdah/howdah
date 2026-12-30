@@ -1,0 +1,73 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="chat-messages">
+  <p slot="lede">You do not read logs every day. So let a small script read the new lines every minute, and send you a summary only when there is something to say.</p>
+  <Flow slot="flow" label="From new lines to a message" steps={[
+    { mark: 'line', title: 'New lines', text: 'Read once a minute.' },
+    { mark: 'chart', title: 'Added up', text: 'Per rule and page. Addresses are counted, never sent.' },
+    { mark: 'slow', title: 'Held back', text: 'At most one message in ten minutes. A sign of a break-in does not wait behind another subject.' },
+    { mark: 'bell', title: 'Your phone', text: 'Through ntfy or a chat channel.' },
+  ]} />
+  <li slot="use">You have no Prometheus.</li>
+  <li slot="use">You want a first step that cannot hurt a visitor.</li>
+  <li slot="avoid">You run Prometheus. Use its <a href="/recipes/prometheus-grafana/">alerts</a>.</li>
+  <li slot="avoid">Howdah logs to syslog. The script reads a file.</li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li><code>jq</code>, <code>curl</code> and systemd.</li>
+    <li>ntfy, a small service for push messages, or a chat webhook: an address that takes <code>{'{"text": "..."}'}</code>.</li>
+  </ul>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>A user that may read the log</h3><LogReader /></li>
+    <li><h3>Install the script, fill in the address, start the timer</h3>
+      <GuideCode guide="monitoring" has="notify/howdah-notify.env /etc/howdah/notify.env" />
+      <p>The first run sends nothing. It starts at the end of the log.</p></li>
+  </ol>
+  <RepoFile path="notify/howdah-notify.env" hint="The settings: where to send, and how often" />
+
+  <h2 id="see">What you will see</h2>
+  <p>A message from our lab:</p>
+  <GuideCode guide="monitoring" has="Howdah on web1: 16 events" />
+  <p><code>file</code> is the start of the script's fingerprint. The strange path is there on purpose. The lab uploaded a file whose name contains <code>{'<!channel>'}</code> and <code>@here</code>, which in some chat tools would call everybody. An attacker can choose such a name. So the script keeps only letters, digits and <code>/ _ . -</code>, and turns everything else into <code>?</code>.</p>
+  <p>It counts everything Howdah refused, risky calls it only logged (Layer 3), every sign of a break-in (Layer 4) and rule names it does not know. It leaves out odd input that was only logged, proposals and exceptions. </p>
+  <h3>Words to know in a message</h3>
+  <ul class="facts">
+    <li><strong><code>new</code>:</strong> a path or script that no message has named before. In each rule, new ones come first. A rule shows four places.</li>
+    <li><strong><code>NOT SHOWN: 13 new places</code>:</strong> more new ones are waiting than fit. Look at the log. Somebody who makes many new places can push a real one out of the text.</li>
+    <li><strong><code>LOG PROBLEM</code>:</strong> the log was cut, deleted or edited, has lines that do not come from Howdah, cannot be read, or grows faster than it can be read.</li>
+    <li><strong><code>(shortened)</code>:</strong> lines were left out. A summary is at most 3500 bytes, because ntfy takes 4096. Signs of a break-in stand first.</li>
+  </ul>
+  <p>If the service does not answer, the next run tries again. If it refuses a summary, a short fixed message goes out instead, which tells you to look at the log.</p>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <p>No visitor. But look at these before you rely on it:</p>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>On a public ntfy server, anybody who knows the topic name can read it.</strong> Use your own server, or access control with <code>HOWDAH_NOTIFY_TOKEN</code>.</li>
+      <li><strong>If the timer stops, no message comes.</strong> Silence looks like good news. Add the <a href="/recipes/heartbeat/">heartbeat</a>.</li>
+      <li><strong>Right after a message about a break-in, a second one waits up to ten minutes too.</strong> The next message names it, or says that something is not shown.</li>
+      <li><strong>A decoy page made in PHP lets anybody cause that wait.</strong> Use the <a href="/recipes/decoy-page/">nginx decoy</a>, which does not have this problem. Until then, list the old one in <code>HOWDAH_DECOY_PATHS</code>, and never a page that your site uses.</li>
+    </ul>
+  </div>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Run <code>systemctl disable --now howdah-notify.timer</code>, then delete <code>/etc/howdah/notify.env</code> and <code>/var/lib/howdah-notify</code>.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>A commercial chat service. The lab used a real ntfy server (2.41.0) and a local stand-in for the webhook.</li>
+    <li>The timer under systemd, and Red Hat systems.</li>
+  </ul>
+</Recipe>

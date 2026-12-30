@@ -1,0 +1,80 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
+import Drawing from '../../components/Drawing.astro';
+import Flow from '../../components/Flow.astro';
+import { groups } from '../../data/recipes';
+import { repoUrl } from '../../lib/recipe-files';
+---
+<Layout
+  title="Howdah recipes: fail2ban, CrowdSec, CI, Prometheus and more"
+  description="Tested ways to connect Howdah's event log to other tools: slow down scanners, stop a risky build, get a message when something is wrong, and keep evidence after a break-in."
+  path="/recipes/"
+>
+  <PageHead title="Recipes" drawing="pot">
+    <p>Howdah keeps a notebook: one line for each thing it notices. Other programs can read it, and do things that Howdah cannot. Each recipe has the files, the risks and the way back.</p>
+  </PageHead>
+
+  <section>
+    <div class="wrap">
+      <h2>What do you want to do?</h2>
+      <p class="jump">{groups.map((g) => <a href={`#${g.id}`}>{g.name}</a>)}</p>
+      <p>Not sure? Start with <a href="/recipes/chat-messages/">messages on your phone</a> and the <a href="/recipes/heartbeat/">heartbeat</a>. They only read the log, so they cannot hurt a visitor.</p>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <h2 id="before">Before you connect anything</h2>
+      <p>The log contains text that a stranger chose. And the address in a line is not always the person who meant it:</p>
+      <Flow label="How a stranger puts a visitor's address into your log" steps={[
+        { mark: 'file', title: 'A page somewhere else', text: 'With an image that is really an odd link to your site.' },
+        { mark: 'visitor', title: 'Your visitor opens it', text: 'The browser loads the "image" from your site.' },
+        { mark: 'worker', title: 'Howdah notices', text: 'The link looks like SQL injection.' },
+        { mark: 'line', title: 'The line in the log', text: 'It has your visitor\'s address.' },
+      ]} caption="A search engine that follows such a link has the same problem. So does an office where many people share one address." />
+      <ul class="facts rules">
+        <li><strong>Try the mild form first.</strong> Send yourself a message, or slow somebody down, before you ban.</li>
+        <li><strong>Keep an ignore list</strong> with your own addresses: your office, your monitoring and your proxies.</li>
+        <li><strong>Behind a proxy or CDN, <a href="/docs/integrations/#client-address">restore the visitor's address</a> first.</strong> Otherwise you act against the proxy, and with it against everyone.</li>
+        <li><strong>Know how to undo it</strong> before you switch it on. Every recipe has a section about that.</li>
+      </ul>
+    </div>
+  </section>
+
+  {groups.map((g) => (
+    <section>
+      <div class="wrap shelf">
+        <div class="pic"><Drawing name={g.drawing} framed /></div>
+        <div>
+          <h2 id={g.id}>{g.name}</h2>
+          <p>{g.intro}</p>
+          <ul class="links">
+            {g.recipes.map((r) => <li><a href={`/recipes/${r.slug}/`}>{r.name}</a><p>{r.say}</p><p class="needs">Needs {r.needs}.</p></li>)}
+          </ul>
+        </div>
+      </div>
+    </section>
+  ))}
+
+  <section>
+    <div class="wrap">
+      <h2>The basic setups</h2>
+      <p>These use only what Howdah refused, so they need less care: <a href="/docs/integrations/">a ban with fail2ban or CrowdSec, and alerts in Wazuh or Loki</a>.</p>
+      <h2 id="tested">How they were tested</h2>
+      <p>We ran the files in the real tools, with lines that Howdah 1.11.0 wrote on PHP 8.3. Each page says what we did not test. The labs are scripts in the repository, so you can run them too. The guides behind these pages: <a href={repoUrl('smarter-bans.md')}>smarter bans</a>, <a href={repoUrl('testing-with-howdah.md')}>testing</a>, <a href={repoUrl('monitoring.md')}>monitoring</a> and <a href={repoUrl('incident-response.md')}>after an incident</a>.</p>
+      <p>How it all fits together, told as a story: <a href="/blog/howdah-with-other-tools/">What can you do with a notebook?</a></p>
+    </div>
+  </section>
+</Layout>
+<style>
+  .jump { display: flex; flex-wrap: wrap; gap: .6rem; max-width: none; margin: 1.25rem 0 1.5rem; }
+  .jump a { display: inline-flex; align-items: center; min-height: 44px; padding: .4rem 1.1rem; border-radius: 3px 18px 3px 18px; border: 2px solid var(--saffron); background: var(--surface); font-weight: 600; text-decoration: none; }
+  .jump a:hover { text-decoration: underline; }
+  .rules { margin-top: 2rem; }
+  .shelf { display: grid; gap: 1.5rem 3.5rem; } .shelf > * { min-width: 0; }
+  .pic { width: 10rem; }
+  .needs { color: var(--muted); font-size: .95rem; } .links .needs { margin-top: .2rem; }
+  .shelf h2 { margin-top: 0; }
+  @media (min-width: 56rem) { .shelf { grid-template-columns: 15rem 1fr; } .pic { width: auto; } }
+</style>

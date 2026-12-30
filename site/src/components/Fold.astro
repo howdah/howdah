@@ -1,0 +1,11 @@
+---
+// Detail that most readers can skip: a <details> with a clear title. Opens with
+// the keyboard, and prints open. Do not put safety warnings in one.
+// Put link targets (id) on a heading above the fold, not inside it.
+interface Props { title: string; hint?: string; open?: boolean }
+const { title, hint, open = false } = Astro.props;
+---
+<details class="foldbox" open={open}>
+  <summary><span><b>{title}</b>{hint && <small>{hint}</small>}</span></summary>
+  <div class="foldbox-in"><slot /></div>
+</details>

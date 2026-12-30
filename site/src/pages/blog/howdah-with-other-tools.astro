@@ -1,0 +1,117 @@
+---
+import Post from '../../layouts/Post.astro';
+import Drawing from '../../components/Drawing.astro';
+import Flow from '../../components/Flow.astro';
+import GuideCode from '../../components/GuideCode.astro';
+---
+<Post
+  title="What can you do with a notebook? Howdah with fail2ban and other tools"
+  description="Howdah in log mode notices things and does nothing about them. Fourteen tested ways to use its log with fail2ban, nginx, CrowdSec, your tests, a scanner, Prometheus and chat, and what our own first versions got wrong."
+  path="/blog/howdah-with-other-tools/"
+  heading="What can you do with a notebook?"
+  crumb="Howdah with other tools"
+  date="2026-12-30"
+  drawing="ledger"
+>
+  <p>Howdah rides inside PHP and keeps a notebook. After a fresh install it refuses the clearest cases. For most other things it writes one line and lets the request through. That is on purpose: you should see what it would stop before you let it stop anything.</p>
+  <p>But a notebook that nobody reads is not much use. So we asked: what could other programs do with it? We built fourteen answers and ran them in the real tools. This post walks through them, from the obvious ones to the odd ones. It ends with the mistakes we made ourselves, and that part may be the most useful.</p>
+
+  <h2>One line in the notebook</h2>
+  <p>Say you run a small shop on an old PHP application. Howdah is installed and logs. One morning you find this in the log, shortened here:</p>
+  <GuideCode guide="smarter-bans" has="get value changes the structure" wrap />
+  <p>Somebody at <code>198.51.100.23</code> sent a value, and that value changed the structure of a database query. Howdah noticed. It knows the address, the rule and the moment. It does not remember that the same address was here five minutes ago, it cannot reach your firewall, and it will not wake you up. Those are jobs for other tools.</p>
+
+  <h2>Start with fail2ban</h2>
+  <p>fail2ban reads log files. When an address appears too often, it does something, usually a ban in the firewall. Many servers already have it for SSH logins.</p>
+  <p>The simple way is to count refusals: three requests that Howdah refused, and the address is banned for an hour. That setup <a href="/docs/integrations/#fail2ban">has its own page</a>. But in log mode Howdah refuses little. Can fail2ban count the other lines too, the ones that only say "this looked odd"?</p>
+  <p>It can. You just have to be more careful, because odd is not the same as hostile. Somebody who asks about SQL in your support form writes such a line. So does an administrator with a database tool.</p>
+
+  <h3>Count different findings</h3>
+  <p>Think of how a person would read the notebook. "The contact form tripped the SQL rule again" is boring, even the hundredth time. "The same address tried SQL, then a path trick, then a shell command" is not. One is a form. The other is probably a scanner.</p>
+  <p>fail2ban can count, but it cannot ask for <em>different</em> things. There is a way around that: fail2ban writes a log too, and it can read its own. Three small rules each make a note of an address, once, and do nothing else. A fourth rule reads those notes:</p>
+  <GuideCode guide="smarter-bans" has="[howdah-seen-sql] Ban 198.51.100.22" />
+  <p>In our lab, an address that sent the same form 12 times was noted once, and nothing happened to it. <a href="/recipes/different-findings/">Count different findings</a>.</p>
+
+  <h3>Do something milder than a ban</h3>
+  <figure class="pic"><Drawing name="hourglass" framed /></figure>
+  <p>Now the address is on a list. Then what? A firewall ban is a hard answer to a soft question. If you are wrong, a customer sees a dead site. If the customer sits in an office, everyone there does.</p>
+  <p>So we built a slow lane. fail2ban gives the address to nginx. Whoever is in the slow lane can still read your site, at 20 PHP requests a minute. The login page and the upload page answer 403. After a while the address is let go. For a scanner that wants thousands of requests, this is a wall. For a person who was listed by mistake, it is a slow half hour.</p>
+  <p>In the lab, a listed address and another one each sent 14 quick requests. The other one got 14 answers. The listed one got 11, and three times "too many requests". <a href="/recipes/slow-lane/">The slow lane</a>.</p>
+
+  <h3>Save the ban for lines that say more</h3>
+  <p>A few of Howdah's lines are stronger than the rest. They do not judge how a text looks. They say that a visitor's text <em>arrived</em>: it changed a query, or it was part of a command. The line at the top of this post is one. The request behind it was <code>?id=1 OR 1=1</code>, which matches none of Howdah's input patterns. Howdah saw it only at the query.</p>
+  <p>For these, a ban can make sense: ten minutes, then twenty, then forty. But read the line a second time. It also says that your page has a hole. The ban buys time to fix it. <a href="/recipes/input-that-arrived/">When input reached something</a>.</p>
+  <p>If you use CrowdSec instead of fail2ban, it can combine signs itself. <a href="/recipes/crowdsec/">Our setup</a> asks for a captcha after three different findings. It bans when an address first probes and then, in another request, gets a value through.</p>
+
+  <h2>Leave a door that leads nowhere</h2>
+  <figure class="pic"><Drawing name="decoy" framed /></figure>
+  <p>Scanners ask every site for the same pages: old admin logins, forgotten backups. Your visitors never do. So pick a path your site never had, such as <code>/old-admin/login.php</code>, and wait. nginx answers "Not found" and makes a note. One visit is enough for the slow lane.</p>
+  <p>The hard part was who else could end up there. Honest search engines stay away if <code>robots.txt</code> lists the path, and scanners that read <code>robots.txt</code> to find secrets walk right in. A browser that was sent there by another page says so in a header, so nginx does not count that visit. <a href="/recipes/decoy-page/">A decoy page</a>.</p>
+
+  <h2>Read the notebook before you deploy</h2>
+  <p>So far, everything waited for a visitor. But Howdah also notes what your <em>own</em> code does. Your tests check that a page shows the right text. They do not check that the page now starts a program to do it.</p>
+  <Flow label="A gate in your build" steps={[
+    { mark: 'file', title: 'Somebody changes a file', text: 'The page still looks right.' },
+    { mark: 'worker', title: 'The tests run with Howdah', text: 'It notes that the script started a program.' },
+    { mark: 'bell', title: 'The build stops', text: 'That script was not on the list.' },
+  ]} />
+  <p>This is the output from our lab. The tests pass, and the gate does not:</p>
+  <GuideCode guide="testing-with-howdah" has="howdah-gate: 3 event(s)" />
+  <p>If the change is right, you add one line to a list in your repository, and the reviewer sees that line. It works for updated packages too, as far as your tests use them. It finds surprises. It does not stop somebody who wants to trick it. <a href="/recipes/ci-gate/">A gate in your build</a>.</p>
+
+  <h3>A scanner with somebody on the inside</h3>
+  <p>A web scanner knocks on every door and guesses from the answers. With Howdah inside, you also hear which knock went through. We gave OWASP ZAP two pages that do the same job, one of them careless on purpose. ZAP sent both the same probes. Howdah's lines, sorted:</p>
+  <GuideCode guide="testing-with-howdah" has="Reached a query or a command (fix these)" />
+  <p>One page to fix, and one that held. Neither tool sees everything. In an early version of this lab, ZAP proved the hole with a probe of three characters, and Howdah logged nothing, because it does not follow values that short. Read both reports, and scan only what is yours. <a href="/recipes/web-scanner/">A scanner that sees the inside</a>.</p>
+
+  <h2>Make silence mean something</h2>
+  <figure class="pic"><Drawing name="drum" framed /></figure>
+  <p>An empty log is good news, or the extension is gone since the last PHP upgrade. From outside, both look the same. So let a timer send a harmless test request every five minutes, through the web server and PHP, and then look for its line in the log. If the line is missing, you hear about it. <a href="/recipes/heartbeat/">A heartbeat</a>.</p>
+  <p>Then let the notebook come to you. One recipe sends a <a href="/recipes/chat-messages/">short summary to your phone or a chat channel</a>, at most two messages in ten minutes. Another turns the lines into <a href="/recipes/prometheus-grafana/">counters for Prometheus and a Grafana dashboard</a>. The most interesting alert there is a quiet one: a rule wrote a line, and had not done so for seven days. Often that is your last deploy. Sometimes it is not.</p>
+
+  <h2>When it has already happened</h2>
+  <p>Suppose the message says that a PHP file ran from your upload folder. Your first question is simple: is this file ours?</p>
+  <p>You can answer it if you made a list of fingerprints when you deployed. Howdah's events after a break-in carry the fingerprint of the script, so a small program can compare the two:</p>
+  <GuideCode guide="incident-response" has="NOT OURS   upload_exec" />
+  <p>One file was changed after the deploy, and you can even see that it was as you deployed it before that. Another was never yours. <a href="/recipes/was-it-ours/">Was this file ours?</a> A second script then <a href="/recipes/evidence/">collects the lines around the event</a>, finds the file and prints the command that would move it away. It does not run the command. That decision belongs to a person.</p>
+  <p>Attackers can also edit the log, because PHP writes it and they may now act as PHP. That is why one recipe <a href="/recipes/vector/">sends the lines to another host</a> as they are written.</p>
+
+  <h3>Shields up</h3>
+  <figure class="pic"><Drawing name="shield" framed /></figure>
+  <p>Some days you would gladly live without uploads for an hour. So prepare a stricter Howdah config on a quiet day. When you need it, <code>howdah-shields up 30m</code> switches it on and checks that it works. Half an hour later it puts the normal config back, even if you have forgotten about it. If somebody edited the config meanwhile, it asks you first. <a href="/recipes/shields-up/">Shields up</a>.</p>
+
+  <h2 id="mistakes">What we got wrong</h2>
+  <p>Before we released any of this, we had the recipes reviewed as an attacker would read them. The review found real mistakes. We fixed them. Here are three, because you could make the same ones with any log and any tool.</p>
+  <ol class="steps">
+    <li><h3>One bad address could stop nginx from restarting</h3>
+      <p>The slow lane writes addresses from the log into a file that nginx reads. Our first script checked each number of an IPv4 address. For IPv6 it was happy with almost anything that had a colon in it. Code that runs as the PHP user can write into the log, so it could write a line from the "address" <code>1:2</code>. nginx refuses a file with that in it. The running site would have carried on, until the next restart. Then it would have stayed down.</p>
+      <p>Now the script accepts only a real address, and nginx tests every new list before it replaces the old one.</p></li>
+    <li><h3>Made-up rule names could keep an alert quiet</h3>
+      <p>The Prometheus script kept one counter per rule name, and stopped adding new ones at 300, so that the numbers could not grow without end. That sounds careful. But whoever can write to the log can invent 300 names. After that, a real sign of a break-in would have landed in a counter called "overflow", which the alert did not look at.</p>
+      <p>Now the script knows the real rule names. Any other name is counted as unknown and keeps its layer, and it sets off an alert of its own.</p></li>
+    <li><h3>With shields up, we would have banned our own visitors</h3>
+      <p>The strict config refuses text that looks like SQL. The basic fail2ban setup bans an address after three refusals. Each is reasonable alone. Together, somebody who tries three times to send a support question about a database is locked out for an hour, with the whole office. Another website could have caused the same from a visitor's browser.</p>
+      <p>Now the shields pause that ban while they are up, and resume it afterwards. Howdah still refuses the requests.</p></li>
+  </ol>
+  <div class="note"><p><strong>The lesson:</strong> anything that acts on a log can be steered through the log. Ask of every automatic reaction: who can write the line that starts it, and what is the worst they can make me do to myself?</p></div>
+  <p>Then we had the fixes reviewed too, and that second review found more. One example: a chat message is built from the log, so a stranger could make it longer than the chat service accepts. The service refused it, and the script tried the same message again, for ever. A real alert after it would never have arrived. Now messages are kept short, and a refused one cannot block the next. So review the fix as well.</p>
+  <p>The lesson is also why our decoy page is answered by nginx and never by PHP. A PHP decoy would write the same line as a real planted file. Then anybody could set off the most serious alert with one visit, or hide a real one in the crowd.</p>
+
+  <h2>Where to start</h2>
+  <p>You do not need fourteen recipes. This is the order we would take:</p>
+  <ol class="steps">
+    <li><strong>Listen.</strong> Set up the <a href="/recipes/chat-messages/">messages</a> and the <a href="/recipes/heartbeat/">heartbeat</a>. They only read, so a mistake costs you nothing but attention.</li>
+    <li><strong>Learn what is normal.</strong> Read along for a while. Give your own tools <a href="/docs/configuration/#exceptions">exceptions</a>.</li>
+    <li><strong>Slow down.</strong> Add the <a href="/recipes/slow-lane/">slow lane</a>, with your own addresses on the ignore list.</li>
+    <li><strong>Prepare for a bad day.</strong> Make the <a href="/recipes/was-it-ours/">list of fingerprints</a> part of your deploy. It must exist before you need it.</li>
+  </ol>
+  <p>Read <a href="/recipes/#before">Before you connect anything</a> first. It is short.</p>
+
+  <h2>What we did not test</h2>
+  <p>We ran the recipes in containers with Howdah 1.11.0 on PHP 8.3. The bans were checked up to the decision, with no real firewall. No CrowdSec bouncer showed a captcha. The timers did not run under systemd, and nothing was tried on Red Hat systems. The example workflow has not run on GitHub itself. Each page lists its own gaps.</p>
+  <p>If you connect Howdah to something we did not think of, <a href="/community/">tell us</a>. All <a href="/recipes/">recipes</a> are open source, like Howdah itself.</p>
+</Post>
+<style>
+  .pic { width: 11rem; margin: 1.5rem 0; }
+  @media (min-width: 60rem) { .pic { float: right; width: 14rem; margin: .5rem 0 1.5rem 2.5rem; } }
+</style>

@@ -1,0 +1,215 @@
+---
+// Small drawings from the same world as the home page elephant: flat shapes,
+// the same few colours, no outlines. Each fills a 240 x 200 box and stands on
+// y = 188. They are decorative (aria-hidden) unless `label` is set.
+// PageHead puts one in front of a small sunrise; <Drawing framed /> puts it in
+// a night-coloured arch, for use in the body of a page. See README.md.
+export type DrawingName =
+  | 'gate' | 'letter' | 'door' | 'lantern' | 'road' | 'howdah' | 'saddlebags' | 'loom' | 'map' | 'camp'
+  | 'book' | 'keys' | 'bell' | 'hourglass' | 'ledger' | 'seal' | 'footprints' | 'wheel' | 'pot'
+  | 'milestone' | 'scales' | 'jar' | 'drum' | 'pigeon' | 'decoy' | 'shield';
+interface Props { name: DrawingName; label?: string; framed?: boolean; sun?: boolean; text?: string }
+const { name, label, framed = false, sun = true, text = '' } = Astro.props;
+const C = '#fff4dc', S = '#f0a93a', M = '#a52f3b', I = '#4a41a3', D = '#2b2470', B = '#8f8bb5', E = '#a9a5cb', N = '#1c1930';
+const row = (n: number, from: number, step: number) => Array.from({ length: n }, (_, i) => from + i * step);
+---
+<svg class:list={['drawing', { framed }]} viewBox="0 0 240 200" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : 'true'} focusable="false">
+  {sun && <g><path d="M8 200a112 112 0 0 1 224 0z" fill="#873f6a"/><path d="M34 200a86 86 0 0 1 172 0z" fill="#d9764a"/><path d="M60 200a60 60 0 0 1 120 0z" fill={S}/></g>}
+  <path d="M0 188h240v12H0z" fill="#14112a"/>
+
+  {name === 'gate' && <g>
+    <path d="M44 188V94q0-54 76-74 76 20 76 74v94h-36v-80q0-30-40-40-40 10-40 40v80z" fill={B}/>
+    <path d="M44 188V94q0-54 76-74v14Q58 52 58 98v90z" fill={E}/>
+    <path d="M120 20V8" stroke={C} stroke-width="5" stroke-linecap="round"/><circle cx="120" cy="8" r="5" fill={S}/>
+    <path d="M44 126h36M160 126h36" stroke={M} stroke-width="9"/><path d="M48 126h30M164 126h30" stroke={S} stroke-width="3" stroke-dasharray="4 5"/>
+    <g fill={M}><path d="M88 158h30v30H88z"/><path d="M122 164h28v24h-28z" fill={I}/><path d="M102 134h28v24h-28z" fill={C}/></g>
+    <path d="M103 158v30M136 164v24" stroke={C} stroke-width="3"/><path d="M116 134v24" stroke={M} stroke-width="3"/>
+    <path d="M206 188v-24h24v24zM12 188v-20h24v20z" fill={D}/><path d="M218 164v24M24 168v20" stroke={S} stroke-width="3"/>
+  </g>}
+
+  {name === 'letter' && <g>
+    <path d="M66 34h92l22 22v118H66z" fill={C}/><path d="M158 34v22h22z" fill={E}/>
+    <path d="M82 66h58M82 84h78M82 138h34M82 156h50" stroke={B} stroke-width="6" stroke-linecap="round"/>
+    <path d="M82 104h44M82 120h30" stroke={M} stroke-width="7" stroke-linecap="round"/>
+    <circle cx="134" cy="112" r="34" fill={S} fill-opacity=".45"/><circle cx="134" cy="112" r="34" fill="none" stroke={D} stroke-width="9"/>
+    <path d="M159 137l36 38" stroke={M} stroke-width="14" stroke-linecap="round"/>
+    <path d="M112 100a24 24 0 0 1 18-12" fill="none" stroke={C} stroke-width="5" stroke-linecap="round"/>
+  </g>}
+
+  {name === 'door' && <g>
+    <path d="M58 188V84q0-46 62-62 62 16 62 62v104z" fill={B}/>
+    <path d="M74 188V90q0-36 46-50 46 14 46 50v98z" fill={M}/>
+    <path d="M120 40v148" stroke="#7c2230" stroke-width="4"/>
+    <g fill={S}>{[74, 100, 152, 174].flatMap((y) => [90, 106, 134, 150].map((x) => <circle cx={x} cy={y} r="3.4"/>))}</g>
+    <path d="M46 118h148v16H46z" fill={C}/><path d="M46 126h148" stroke={I} stroke-width="5" stroke-dasharray="12 12"/>
+    <path d="M110 126v-9a10 10 0 0 1 20 0v9" fill="none" stroke={N} stroke-width="6"/><rect x="102" y="124" width="36" height="28" rx="5" fill={S}/><circle cx="120" cy="136" r="4" fill={N}/><path d="M120 137v8" stroke={N} stroke-width="4" stroke-linecap="round"/>
+  </g>}
+
+  {name === 'lantern' && <g>
+    <path d="M62 188V38q0-18 20-18h48" fill="none" stroke={B} stroke-width="9" stroke-linecap="round"/>
+    <path d="M130 20v20" stroke={C} stroke-width="4"/>
+    <path d="M112 54q18-24 36 0" fill="none" stroke={C} stroke-width="6"/><path d="M104 56h52l8 16H96z" fill={M}/>
+    <path d="M100 72h60l-7 60h-46z" fill={C}/><path d="M108 78h44l-5 48h-34z" fill={S}/>
+    <path d="M130 86q18 20 0 34-18-14 0-34z" fill={M}/><path d="M98 132h64v10H98z" fill={M}/>
+    <g fill={D}><ellipse cx="96" cy="178" rx="12" ry="5"/><ellipse cx="132" cy="170" rx="12" ry="5"/><ellipse cx="168" cy="179" rx="12" ry="5"/><ellipse cx="202" cy="171" rx="11" ry="5"/></g>
+  </g>}
+
+  {name === 'road' && <g>
+    <path d="M0 188q30-58 82-44 40-52 92-18 40-10 66 62z" fill={I}/><path d="M0 188q60-40 120-18 70-26 120 18z" fill={D}/>
+    <path d="M34 186c50-2 84-14 62-26s-10-26 30-28 34-20 14-26" fill="none" stroke={C} stroke-width="9" stroke-linecap="round" stroke-dasharray="1 14"/>
+    <g stroke={C} stroke-width="4" stroke-linecap="round"><path d="M52 176v-42M112 158v-42M152 128V88M136 100V62"/></g>
+    <path d="M52 134l26 9-26 9z" fill={M}/><path d="M112 116l26 9-26 9z" fill={S}/><path d="M152 88l26 9-26 9z" fill={C}/><path d="M136 62l-26 9 26 9z" fill={M}/>
+  </g>}
+
+  {name === 'howdah' && <g>
+    <path d="M66 108h108v68H66z" fill={I}/><g stroke={C} stroke-width="9" stroke-linecap="round"><path d="M68 98v52M120 98v52M172 98v52"/></g>
+    <path d="M50 144h140l-6 44H56z" fill={S}/><path d="M60 160h120" stroke={M} stroke-width="7" stroke-dasharray="9 9"/>
+    <path d="M44 100q10-62 76-66 66 4 76 66z" fill={S}/><path d="M92 100q0-48 28-66 28 18 28 66z" fill={M}/>
+    <path d="M40 98h160v9q-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0-8 13-16 0z" fill={M}/>
+    <path d="M120 34V18" stroke={C} stroke-width="6" stroke-linecap="round"/><circle cx="120" cy="15" r="6" fill={S}/>
+    <path d="M58 180c-24-6-36 0-44 8M182 180c24-6 36 0 44 8" fill="none" stroke={M} stroke-width="8"/><path d="M8 178h16v10H8zM216 178h16v10h-16z" fill={C}/>
+  </g>}
+
+  {name === 'saddlebags' && <g>
+    <path d="M26 72h188" stroke={B} stroke-width="11" stroke-linecap="round"/><path d="M46 72l-14 116M46 72l14 116M194 72l-14 116M194 72l14 116" stroke={B} stroke-width="8" stroke-linecap="round"/>
+    <path d="M78 62h84l6 30H72z" fill={M}/><path d="M80 74h80" stroke={S} stroke-width="5" stroke-dasharray="6 6"/>
+    <path d="M64 88h50v62q0 14-14 14H76q-14 0-14-14z" fill={M}/><path d="M126 88h50l2 62q0 14-14 14h-24q-14 0-14-14z" fill={I}/>
+    <path d="M60 84h58v24q-29 26-58 0z" fill={S}/><path d="M122 84h58v24q-29 26-58 0z" fill={C}/>
+    <g fill="none" stroke={N} stroke-width="4"><rect x="82" y="108" width="14" height="18" rx="2"/><rect x="144" y="108" width="14" height="18" rx="2"/></g>
+    <path d="M64 142h50" stroke={S} stroke-width="5" stroke-dasharray="5 6"/><path d="M127 142h50" stroke={C} stroke-width="5" stroke-dasharray="5 6"/>
+  </g>}
+
+  {name === 'loom' && <g>
+    <path d="M52 188V28M188 188V28" stroke={B} stroke-width="12" stroke-linecap="round"/><path d="M40 42h160M44 170h152" stroke={E} stroke-width="11" stroke-linecap="round"/>
+    <g stroke={C} stroke-width="3">{row(11, 70, 10).map((x) => <path d={`M${x} 48v64`}/>)}</g>
+    <path d="M64 110h112v54H64z" fill={M}/><path d="M64 150l14-14 14 14 14-14 14 14 14-14 14 14 14-14 14 14v8H64z" fill={S}/><g fill={C}>{row(8, 71, 14).map((x) => <circle cx={x} cy="122" r="3"/>)}</g>
+    <path d="M92 92q28-16 72 0-44 16-72 0z" fill={S}/><path d="M110 92h36" stroke={M} stroke-width="4"/>
+  </g>}
+
+  {name === 'map' && <g>
+    <path d="M34 56l54-16 62 16 56-16v116l-56 16-62-16-54 16z" fill={C}/><path d="M88 40l62 16v116l-62-16z" fill="#ecd9ae"/>
+    <path d="M34 120q28-22 54-8 30 16 62-6t56-4v54l-56 16-62-16-54 16z" fill={E} fill-opacity=".75"/>
+    <path d="M56 142c20-30 42 6 60-22s34-6 66-52" fill="none" stroke={M} stroke-width="5" stroke-linecap="round" stroke-dasharray="1 11"/>
+    <g fill={M}><path d="M182 74c-22-24-14-40 0-40s22 16 0 40z"/><path d="M56 148c-20-22-13-36 0-36s20 14 0 36z" fill={I}/></g><circle cx="182" cy="50" r="5" fill={C}/><circle cx="56" cy="126" r="4.5" fill={C}/>
+    <path d="M112 74l6-14 6 14 14 6-14 6-6 14-6-14-14-6z" fill={S}/>
+  </g>}
+
+  {name === 'camp' && <g>
+    <path d="M82 46l66 142H16z" fill={M}/><path d="M82 46l20 142H62z" fill={S}/><path d="M82 92l14 96H68z" fill={N}/><path d="M82 46V22" stroke={C} stroke-width="5"/><path d="M82 22l28 8-28 9z" fill={C}/>
+    <path d="M176 84l50 104H128z" fill={I}/><path d="M176 84l16 104h-32z" fill={C}/><path d="M176 122l10 66h-20z" fill={N}/><path d="M176 84V66" stroke={C} stroke-width="5"/><circle cx="176" cy="64" r="5" fill={S}/>
+    <path d="M108 188l24-10M132 188l-24-10" stroke={B} stroke-width="7" stroke-linecap="round"/><path d="M120 146q18 20 0 34-18-14 0-34z" fill={C}/>
+  </g>}
+
+  {name === 'book' && <g>
+    <path d="M78 122l84 66M162 122l-84 66" stroke={M} stroke-width="13" stroke-linecap="round"/>
+    <path d="M120 72Q78 42 30 62v66q48-18 90 12 42-30 90-12V62q-48-20-90 10z" fill={I}/>
+    <path d="M120 66Q82 38 38 54v64q44-14 82 14 38-28 82-14V54q-44-16-82 12z" fill={C}/>
+    <path d="M120 66v66" stroke={B} stroke-width="4"/>
+    <path d="M54 70q26-6 50 8M54 86q26-6 50 8M54 102q20-5 34 2" fill="none" stroke={B} stroke-width="5" stroke-linecap="round"/><path d="M186 70q-26-6-50 8M186 86q-26-6-50 8M186 102q-20-5-34 2" fill="none" stroke={B} stroke-width="5" stroke-linecap="round"/>
+    <path d="M150 40v34l8-7 8 7V38z" fill={M}/>
+  </g>}
+
+  {name === 'keys' && <g>
+    <circle cx="120" cy="54" r="32" fill="none" stroke={C} stroke-width="9"/>
+    <g transform="rotate(28 120 84)" stroke={M} fill="none"><circle cx="120" cy="98" r="15" stroke-width="10"/><path d="M120 113v66M120 176h18M120 160h14" stroke-width="10"/></g>
+    <g transform="rotate(-28 120 84)" stroke={B} fill="none"><circle cx="120" cy="98" r="15" stroke-width="10"/><path d="M120 113v66M120 176h-18M120 160h-14" stroke-width="10"/></g>
+    <g stroke={D} fill="none"><circle cx="120" cy="100" r="15" stroke-width="10"/><path d="M120 115v66M120 178h16M120 162h20" stroke-width="10"/></g>
+  </g>}
+
+  {name === 'bell' && <g>
+    <path d="M50 188V42M190 188V42" stroke={B} stroke-width="11" stroke-linecap="round"/><path d="M34 42h172" stroke={M} stroke-width="13" stroke-linecap="round"/>
+    <path d="M120 48v14" stroke={C} stroke-width="8"/><path d="M80 138q12-10 12-40 0-36 28-38 28 2 28 38 0 30 12 40z" fill={C}/><path d="M74 134h92v11H74z" fill={M}/><circle cx="120" cy="154" r="10" fill={D}/><path d="M93 104h54" stroke={M} stroke-width="5" stroke-dasharray="6 6"/>
+    <path d="M120 162v18" stroke={C} stroke-width="4"/><g fill="none" stroke={C} stroke-width="5" stroke-linecap="round"><path d="M66 92q-8 16 0 32M174 92q8 16 0 32"/></g>
+  </g>}
+
+  {name === 'hourglass' && <g>
+    <path d="M72 30h96v14H72zM72 174h96v14H72z" fill={M}/><path d="M80 44v130M160 44v130" stroke={B} stroke-width="7"/>
+    <path d="M90 44h60q2 40-24 64 26 26 24 66H90q-2-40 24-66-26-24-24-64z" fill={C}/>
+    <path d="M97 70h46q-6 22-23 36-17-14-23-36z" fill="#d9764a"/><path d="M96 170q4-26 24-34 20 8 24 34z" fill="#d9764a"/><path d="M120 104v36" stroke="#d9764a" stroke-width="4"/>
+  </g>}
+
+  {name === 'ledger' && <g>
+    <path d="M62 30h112q10 0 10 10v140q0 8-10 8H62z" fill={M}/><path d="M74 42h98v134H74z" fill={C}/><path d="M56 30h12v158H56z" fill={D}/>
+    {[62, 90, 118, 146].map((y, i) => <g><rect x="84" y={y - 7} width="15" height="15" rx="3" fill={i === 3 ? 'none' : I} stroke={I} stroke-width="3"/>{i < 3 && <path d={`M87 ${y}l4 5 7-10`} fill="none" stroke={C} stroke-width="3"/>}<path d={`M108 ${y}h${[50, 40, 50, 30][i]}`} stroke={B} stroke-width="6" stroke-linecap="round"/></g>)}
+    <path d="M152 164c18-34 34-66 62-84-2 34-26 62-50 78z" fill={S}/><path d="M146 176c16-34 34-60 56-78" fill="none" stroke={N} stroke-width="4" stroke-linecap="round"/>
+  </g>}
+
+  {name === 'seal' && <g>
+    <path d="M64 40h112v124H64z" fill={C}/><path d="M54 28h132q10 0 10 10t-10 10H54q-10 0-10-10t10-10zM54 156h132q10 0 10 10t-10 10H54q-10 0-10-10t10-10z" fill={E}/>
+    <path d="M82 68h76M82 84h76M82 100h36" stroke={B} stroke-width="6" stroke-linecap="round"/>
+    <path d="M132 132l-10 56 18-12 14 14 6-56z" fill={S}/><path d="M146 98l9 7 11-2 5 10 11 4-1 12 7 9-7 9 1 11-11 4-5 11-11-3-9 7-9-7-11 3-5-11-11-4 1-11-7-9 7-9-1-12 11-4 5-10 11 2z" fill={M}/>
+    <g fill="none" stroke={S} stroke-width="4"><circle cx="146" cy="138" r="20"/><path d="M146 125v26M133 138h26M137 129l18 18M155 129l-18 18"/></g>
+  </g>}
+
+  {name === 'footprints' && <g>
+    <path d="M0 188q60-30 120-22t120 22z" fill={D}/>
+    {[[58, 168, .72], [104, 146, .6], [146, 160, .56], [176, 138, .46]].map(([x, y, k]) => <g transform={`translate(${x} ${y}) scale(${k})`}><ellipse rx="30" ry="17" fill={C}/><g fill={C}><circle cx="-24" cy="-19" r="7"/><circle cx="-8" cy="-25" r="7"/><circle cx="9" cy="-25" r="7"/><circle cx="24" cy="-19" r="7"/></g></g>)}
+    <path d="M168 188V26q0-14 14-14h29v8" fill="none" stroke={B} stroke-width="7" stroke-linecap="round"/><path d="M196 28q16-16 30 0" fill="none" stroke={C} stroke-width="5"/><path d="M190 28h42l6 12h-54z" fill={M}/><path d="M188 40h46l-6 46h-34z" fill={C}/><path d="M195 46h32l-4 34h-24z" fill={S}/><path d="M211 50q12 14 0 24-12-10 0-24z" fill={M}/><path d="M188 86h46v8h-46z" fill={M}/>
+  </g>}
+
+  {name === 'wheel' && <g>
+    <circle cx="106" cy="112" r="68" fill="none" stroke={M} stroke-width="15"/><circle cx="106" cy="112" r="68" fill="none" stroke={C} stroke-width="3" stroke-dasharray="3 12"/>
+    <g stroke={C} stroke-width="9" stroke-linecap="round">{[0, 45, 90, 135, 180, 225, 270].map((a) => <path transform={`rotate(${a} 106 112)`} d="M106 92V54"/>)}</g>
+    <path d="M91 98l-9-9M71 78l-8-9" stroke={C} stroke-width="9" stroke-linecap="round"/><circle cx="106" cy="112" r="17" fill={D}/><circle cx="106" cy="112" r="6" fill={S}/>
+    <path d="M196 188l14-92" stroke={B} stroke-width="10" stroke-linecap="round"/><rect x="186" y="66" width="50" height="30" rx="5" transform="rotate(8 211 81)" fill={I}/>
+  </g>}
+
+  {name === 'pot' && <g>
+    <path d="M44 188L120 24l76 164" fill="none" stroke={B} stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><path d="M120 30v36" stroke={C} stroke-width="4"/>
+    <path d="M78 94q0-32 42-32t42 32" fill="none" stroke={C} stroke-width="5"/><path d="M68 92h104q6 60-52 60T68 92z" fill={M}/><path d="M62 86h116v12H62z" fill={C}/><path d="M74 118h92" stroke={S} stroke-width="6" stroke-dasharray="7 7"/>
+    <path d="M150 86l26-48" stroke={C} stroke-width="7" stroke-linecap="round"/>
+    <path d="M96 188q-14-16 4-32 2 12 10 14 0-14 10-18 0 16 12 18 6-4 6-12 16 14 4 30z" fill={C}/><path d="M80 186h80" stroke={D} stroke-width="8" stroke-linecap="round"/>
+  </g>}
+
+  {name === 'milestone' && <g>
+    <path d="M66 188V84q0-54 54-54t54 54v104z" fill={C}/><path d="M66 188V84q0-54 54-54v12q-40 2-40 46v100z" fill={E}/>
+    <path d="M92 74h56" stroke={M} stroke-width="6" stroke-linecap="round" stroke-dasharray="1 11"/>
+    {text
+      ? <text x="124" y="128" text-anchor="middle" style="font:700 42px var(--display)" fill={D}>{text}</text>
+      : <path d="M100 100h48M100 118h48M100 136h30" stroke={B} stroke-width="7" stroke-linecap="round"/>}
+    <path d="M36 188q4-22 12-26-2 18 4 26zM184 188q2-30 14-36-4 22 6 36zM202 188q6-16 14-18-4 10 0 18z" fill={I}/>
+  </g>}
+
+  {name === 'scales' && <g>
+    <path d="M120 34v144" stroke={C} stroke-width="9"/><path d="M86 178h68v10H86z" fill={M}/><circle cx="120" cy="30" r="9" fill={M}/>
+    <path d="M52 62q68-26 136 0" fill="none" stroke={M} stroke-width="9" stroke-linecap="round"/>
+    <path d="M52 64l-26 58h52zM188 64l-26 58h52z" fill="none" stroke={C} stroke-width="4" stroke-linejoin="round"/>
+    <path d="M20 122h64q-4 26-32 26t-32-26zM156 122h64q-4 26-32 26t-32-26z" fill={E}/><path d="M36 104h30v18H36z" fill={M}/><circle cx="180" cy="112" r="10" fill={I}/><circle cx="200" cy="112" r="10" fill={M}/>
+  </g>}
+
+  {name === 'jar' && <g>
+    <path d="M84 58h72q-4 20 14 38 18 20 14 48-6 44-64 44t-64-44q-4-28 14-48 18-18 14-38z" fill={M}/><path d="M76 46h88v14H76z" fill={C}/>
+    <path d="M64 124l14-12 14 12 14-12 14 12 14-12 14 12 14-12 14 12" fill="none" stroke={C} stroke-width="6"/>
+    <g fill={C}><rect x="94" y="22" width="18" height="18" rx="2"/><rect x="118" y="26" width="16" height="16" rx="2" fill={B}/><rect x="110" y="4" width="16" height="16" rx="2" fill={S}/><rect x="138" y="16" width="17" height="17" rx="2"/><rect x="168" y="38" width="15" height="15" rx="2" fill={B}/><rect x="188" y="74" width="16" height="16" rx="2"/><rect x="46" y="38" width="16" height="16" rx="2" fill={S}/><rect x="30" y="82" width="15" height="15" rx="2"/><rect x="202" y="122" width="15" height="15" rx="2" fill={C}/><rect x="16" y="134" width="17" height="17" rx="2" fill={B}/><rect x="28" y="172" width="16" height="16" rx="2"/><rect x="196" y="171" width="17" height="17" rx="2"/><rect x="216" y="173" width="15" height="15" rx="2" fill={B}/></g>
+  </g>}
+
+  {name === 'drum' && <g>
+    <path d="M54 80h132l-14 86q-52 26-104 0z" fill={M}/><path d="M54 82l22 88 22-76 22 84 22-84 22 76 22-88" fill="none" stroke={C} stroke-width="5" stroke-linejoin="round"/><ellipse cx="120" cy="80" rx="68" ry="20" fill={C}/><ellipse cx="120" cy="80" rx="50" ry="13" fill={E}/>
+    <path d="M136 74l56-46M104 74L48 28" stroke={B} stroke-width="8" stroke-linecap="round"/><circle cx="134" cy="76" r="9" fill={S}/><circle cx="106" cy="76" r="9" fill={S}/>
+  </g>}
+
+  {name === 'pigeon' && <g>
+    <path d="M40 188h160" stroke={B} stroke-width="9"/><path d="M112 164v22M132 164v22" stroke={M} stroke-width="6"/>
+    <path d="M30 120l54-10q10-48 60-50 6-26 32-26 26 0 26 28 0 70-58 104-52 16-76-24z" fill={E}/><path d="M92 112q34-34 74-8-14 44-60 44z" fill={B}/>
+    <path d="M200 54l22 10-22 8z" fill={S}/><circle cx="184" cy="58" r="5" fill={N}/><path d="M130 166h42v24h-42z" fill={C}/><path d="M130 166l21 14 21-14" fill="none" stroke={M} stroke-width="4"/>
+  </g>}
+
+  {name === 'decoy' && <g>
+    <path d="M120 188V62" stroke={B} stroke-width="9"/><path d="M66 188l54-34 54 34" fill="none" stroke={B} stroke-width="7" stroke-linejoin="round"/>
+    <path d="M58 48h124v110H58z" fill={C}/><path d="M58 48h124v12H58z" fill={M}/>
+    <path d="M88 158V98q0-26 32-34 32 8 32 34v60z" fill={I}/><path d="M97 158v-58q0-19 23-26 23 7 23 26v58z" fill={M}/><path d="M120 74v84" stroke="#7c2230" stroke-width="3"/>
+    <g fill={S}>{[108, 126, 144].flatMap((y) => [104, 113, 127, 136].map((x) => <circle cx={x} cy={y} r="2.3"/>))}</g>
+    <path d="M58 146l-14 6M182 146l14 6" stroke={C} stroke-width="4" stroke-linecap="round"/><path d="M38 150h12v38H38zM190 150h12v38h-12z" fill={D}/>
+    <path d="M58 48L44 34M182 48l14-14" stroke={B} stroke-width="5" stroke-linecap="round"/>
+  </g>}
+
+  {name === 'shield' && <g>
+    <path d="M52 176L186 26M188 176L54 26" stroke={B} stroke-width="8" stroke-linecap="round"/><path d="M186 26l12-14 4 20zM54 26L42 12l-4 20z" fill={C}/>
+    <path d="M120 36q34 16 62 12 4 92-62 134-66-42-62-134 28 4 62-12z" fill={M}/><path d="M120 52q26 12 48 11 0 70-48 102-48-32-48-102 22 1 48-11z" fill={S}/><path d="M120 52q26 12 48 11 0 70-48 102z" fill="#d9764a"/>
+    <circle cx="120" cy="104" r="22" fill={I}/><circle cx="120" cy="104" r="9" fill={C}/><g fill={C}><circle cx="120" cy="70" r="4"/><circle cx="90" cy="82" r="4"/><circle cx="150" cy="82" r="4"/><circle cx="96" cy="122" r="4"/><circle cx="144" cy="122" r="4"/><circle cx="120" cy="142" r="4"/></g>
+  </g>}
+</svg>
+<style>
+  .drawing { display: block; width: 100%; height: auto; }
+  .framed { background: #211b5c; border-radius: 48% 48% 10px 10px / 42% 42% 6px 6px; padding: 12% 6% 0; }
+</style>

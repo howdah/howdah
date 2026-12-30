@@ -1,0 +1,73 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="was-it-ours">
+  <p slot="lede">Howdah names the script behind an alert, and gives its fingerprint. If you wrote down the fingerprints of your files when you deployed them, you can tell your own code from code that somebody added.</p>
+  <Flow slot="flow" label="Comparing an event with your deploy" steps={[
+    { mark: 'site', title: 'You deploy', text: 'And make a list: one SHA-256 digest, a fingerprint, for each file.' },
+    { mark: 'watch', title: 'Howdah sees something', text: 'The event has the digest of the script.' },
+    { mark: 'file', title: 'You compare', text: 'With one command.' },
+    { title: '', split: [
+      { mark: 'ok', title: 'Ours', text: 'As you deployed it.' },
+      { mark: 'bell', title: 'Changed, or not ours', text: 'Look at it now.' },
+    ] },
+  ]} />
+  <li slot="use">You want to be ready. The list must exist before you need it.</li>
+  <li slot="use">Howdah wrote a line that can mean a break-in (Layer 4), and you do not know the script.</li>
+  <li slot="avoid">You want to check every file. Compare two lists with <code>diff</code> for that.</li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li><code>jq</code>, a program that reads JSON.</li>
+    <li>Howdah 1.8 or later, with <code>script_identity</code> under <code>[behavior]</code> not switched off.</li>
+    <li>A place for the list where the web server cannot write, best on another machine.</li>
+  </ul>
+  <GetFiles />
+  <FileList files={[{ path: 'incident/howdah-manifest.sh', note: 'makes the list, and compares' }]} />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>At every deploy, before visitors arrive</h3>
+      <GuideCode guide="incident-response" has="howdah-manifest.sh make" />
+      <p>Move the list away from the web server.</p></li>
+    <li><h3>When you need it</h3>
+      <GuideCode guide="incident-response" has="howdah-manifest.sh check" />
+      <p>Run it as root or as your own user, never as the PHP user.</p></li>
+  </ol>
+
+  <h2 id="see">What you will see</h2>
+  <p>In our lab, somebody edited <code>lib/locale.php</code> after the first requests, and a new PHP file appeared in <code>uploads</code>:</p>
+  <GuideCode guide="incident-response" has="NOT OURS   upload_exec" />
+  <p><code>lib/locale.php</code> is there twice, because some events are from before the edit and some from after it. The times of those lines tell you when it changed.</p>
+  <ul class="facts">
+    <li><strong><code>OURS</code>:</strong> at that moment the file was as you deployed it.</li>
+    <li><strong><code>CHANGED</code>:</strong> the path is on your list, with another digest.</li>
+    <li><strong><code>NOT OURS</code>:</strong> the file is there now, and its path is not on your list.</li>
+    <li><strong><code>GONE</code>:</strong> not on your list, and no file has that digest now.</li>
+    <li><strong><code>NO DIGEST</code>:</strong> for example code in <code>eval()</code>, or a file over 4 MiB. Look at it by hand.</li>
+  </ul>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <p>Nobody: it only reads. What can hurt you is reading too much into the answer.</p>
+  <div class="note">
+    <ul class="facts">
+      <li><strong><code>OURS</code> does not mean harmless.</strong> Your own code can have a hole.</li>
+      <li><strong>It looks only at files that caused a Layer 4 event.</strong></li>
+      <li><strong>Files that your application writes itself</strong>, such as compiled templates, are <code>NOT OURS</code>.</li>
+      <li><strong>After a break-in, the attacker may be the PHP user</strong>, who can change the log. If you <a href="/recipes/vector/">send the lines to another host</a>, use that copy.</li>
+    </ul>
+  </div>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>There is nothing to undo.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <p>The lab ran it with Howdah 1.11.0 and php-fpm 8.3 in a container, with files made for the test. We did not run it on Red Hat systems or against a real break-in.</p>
+</Recipe>

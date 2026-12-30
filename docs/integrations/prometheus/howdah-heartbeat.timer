@@ -1,0 +1,10 @@
+[Unit]
+Description=Howdah heartbeat (timer)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

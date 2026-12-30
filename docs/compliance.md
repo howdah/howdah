@@ -249,8 +249,11 @@ server(s) or other media that is difficult to modify." A sample setup that
 does both:
 
 ```sh
-# The directory belongs to the PHP worker user (www-data on Debian, apache or nginx on RHEL).
-sudo install -d -m 0750 -o www-data -g www-data /var/log/howdah
+# Owner: the PHP worker user (www-data on Debian, apache or nginx on RHEL).
+# Group: the one that may read logs (adm on Debian), so that the log shipper can.
+sudo install -d -m 0750 -o www-data -g adm /var/log/howdah
+# Only if there is no log yet: this makes an empty one.
+sudo install -m 0640 -o www-data -g adm /dev/null /var/log/howdah/events.log
 ```
 
 ```conf
@@ -263,7 +266,7 @@ sudo install -d -m 0750 -o www-data -g www-data /var/log/howdah
     delaycompress
     missingok
     notifempty
-    create 0640 www-data www-data
+    create 0640 www-data adm
 }
 ```
 

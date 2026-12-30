@@ -1,0 +1,13 @@
+---
+// A code block taken from a guide in docs/integrations/ when the site is built:
+// the fenced block that contains `has`. `part` keeps only some of its lines.
+// `wrap` folds long lines instead of scrolling.
+import { guideBlock } from '../lib/recipe-files';
+interface Props { guide: string; has: string; part?: [number, number?]; wrap?: boolean }
+const { guide, has, part, wrap = false } = Astro.props;
+const all = guideBlock(guide, has).split('\n');
+const lines = part ? all.slice(...part) : all;
+---
+{wrap
+  ? <pre class="fold" data-guide={guide}><code>{lines.map((l) => <span class="l">{l}</span>)}</code></pre>
+  : <pre tabindex="0" data-guide={guide}><code>{lines.join('\n')}</code></pre>}

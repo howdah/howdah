@@ -1,0 +1,110 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="shields-up">
+  <p slot="lede">Sometimes you would accept that uploads stop for an hour, because something worse is going on. Prepare a stricter config on a quiet day. When you need it, one command switches it on, and it switches back when the time is over.</p>
+  <Flow slot="flow" label="Shields up and down" steps={[
+    { mark: 'file', title: 'A quiet day', text: 'You write a strict config and try it.' },
+    { mark: 'shield', title: '<code>howdah-shields up 30m</code>', text: 'It tests the file, switches, reloads php-fpm and checks the result.' },
+    { mark: 'slow', title: '30 minutes', text: 'No uploads. Odd input is refused.' },
+    { mark: 'ok', title: 'Back to normal', text: 'Cron looks every minute and puts your own config back.' },
+  ]} />
+  <li slot="use">Your application has a serious hole, and there is no fix yet.</li>
+  <li slot="use">You see an attack going on and need time.</li>
+  <li slot="avoid">You have not tried the strict config before. The middle of an incident is a bad time to find out what it breaks.</li>
+  <li slot="avoid">You run Apache with mod_php. The script is for php-fpm.</li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li>Howdah 1.10 or later, php-fpm, nginx, cron and <a href="/docs/scan/"><code>howdah-check</code></a>.</li>
+    <li>A small page, <code>/howdah-check.php</code>, that the script asks to see which config is live. It gets a small web server address and a php-fpm pool of its own, so that it still answers when all workers of your site are busy.</li>
+  </ul>
+  <GetFiles />
+
+  <h2 id="steps">Set it up on a quiet day</h2>
+  <ol class="steps">
+    <li><h3>Copy the files</h3>
+      <p>All are owned by root, and so is <code>/etc/howdah</code> itself. The script refuses to run if others can write there.</p>
+      <FileList files={[
+        { path: 'incident/howdah-shields', to: '/usr/local/sbin/howdah-shields', note: 'mode 0755' },
+        { path: 'incident/shields.conf', to: '/etc/howdah/shields.conf', note: 'mode 0600. Set the paths and the reload command' },
+        { path: 'incident/howdah.strict.toml', to: '/etc/howdah/howdah.strict.toml', note: 'mode 0644. An example to change' },
+        { path: 'incident/howdah-check-pool.conf', note: 'to the <code>pool.d</code> directory of php-fpm. Use the PHP user of your site' },
+        { path: 'incident/howdah-check-nginx.conf', to: '/etc/nginx/conf.d/', note: 'a server on <code>127.0.0.1:8099</code>, only for the check page. Set the document root' },
+        { path: 'incident/shields.cron', to: '/etc/cron.d/howdah-shields', note: 'mode 0644. Switches back' },
+        { path: 'prometheus/howdah-check.php', note: 'to your document root. A page that does nothing' },
+      ]} /></li>
+    <li><h3>Load the new parts and check the page</h3>
+      <p>php-fpm first. The third command must say <code>flagged</code> in its first line (ignore the line about Layer-1 limits and the exit code), and the last one <code>down</code>:</p>
+      <GuideCode guide="incident-response" has="sudo php-fpm8.3 -t" /></li>
+    <li><h3>Write your strict config</h3>
+      <p>Start from a copy of your normal file. <strong>The strict file replaces the normal one</strong>, so keep <code>[log]</code>, <code>[behavior]</code> and all <code>[[exceptions]]</code>, then tighten. Leave two things from the example as they are: <code>max_parts</code> below 600, and <code>/howdah-check.php</code> in <code>multipart_paths</code>. The script needs both, and the <a href="/recipes/heartbeat/">heartbeat</a> needs the second.</p></li>
+    <li><h3>Try it</h3>
+      <p>On a test system, and once on the live site at a quiet time.</p></li>
+  </ol>
+  <RepoFile path="incident/howdah.strict.toml" hint="The example: no uploads, and odd input is refused" />
+  <RepoFile path="incident/shields.conf" hint="Paths, reload command, and what to do with fail2ban meanwhile" />
+
+  <h2 id="use">Use it</h2>
+  <GuideCode guide="incident-response" has="howdah-shields up 30m      #" />
+  <p>The exit code is 0 when it is done and checked, 1 when it was not done or needs you, and 3 when it was done but the check page gave no answer.</p>
+
+  <h2 id="see">What you will see</h2>
+  <GuideCode guide="incident-response" has="howdah-shields: shields up until" />
+  <p>In our lab an upload got a 403 while shields were up, and a 200 after cron had switched back.</p>
+  <Fold title="What the script checks" hint="Broken files, a busy site, a full disk">
+    <ul class="facts">
+      <li><strong>Before the switch</strong> it asks the installed php-fpm whether it accepts both files. If not, it changes nothing. This matters: when Howdah cannot read a file, it ignores the whole file and uses its built-in defaults.</li>
+      <li><strong>After the reload</strong> it asks the web server which config answers. If the normal one still answers, the switch is undone.</li>
+      <li><strong>No answer is something else than a wrong answer.</strong> If the site is too busy to answer before the switch, <code>up</code> refuses after about 10 seconds, and <code>--no-check</code> switches anyway. Use that only if a plain <code>up</code> has worked before with the same normal file. If there is no answer after the switch, the strict file stays, and cron still ends it on time.</li>
+      <li><strong>The end does not depend on the script.</strong> The end time is in a file, and a damaged one counts as over. Your normal file is kept twice, and the script restores only a complete copy. The second copy is <code>/etc/howdah/howdah.toml.before-shields</code>. If cron has not run in the last 3 minutes, <code>up</code> refuses.</li>
+    </ul>
+  </Fold>
+
+  <h3 id="decide">When it needs you</h3>
+  <p>It does not always switch back by itself. In two cases it waits for you, and cron reports it every minute, so read the mail from cron:</p>
+  <ul class="facts">
+    <li><strong>Somebody edited <code>howdah.toml</code> meanwhile</strong>, for example a deploy. <code>status</code> says "unclear". The edited file stays, and fail2ban stays paused. Put your normal file back or keep the edit, then run <code>howdah-shields accept</code>.</li>
+    <li><strong>No copy of your normal file is complete.</strong> The strict config stays. Put your file back by hand, then run <code>howdah-shields accept</code>.</li>
+    <li><strong>Somebody deleted files in <code>/var/lib/howdah-shields</code>.</strong> Run <code>fail2ban-client get howdah ignoreip</code>. If it lists <code>0.0.0.0</code> or <code>::</code>, the jail still ignores everybody: remove both with <code>delignoreip</code>.</li>
+  </ul>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>Honest visitors.</strong> The strict example refuses every upload, and harmless text that looks like SQL, for example in a support form.</li>
+      <li><strong>The same visitors again, through fail2ban.</strong> The <a href="/docs/integrations/#fail2ban">basic jail</a> bans an address for an hour after three refusals. So <code>shields.conf</code> pauses that jail while shields are up. If you do not use it, set <code>ON_UP</code> and <code>ON_DOWN</code> to <code>''</code>. If another tool counts refusals, put its commands there. Each may take 30 seconds. The basic CrowdSec scenario counts them too, and pausing it was not tested.</li>
+      <li><strong>Visitors, for up to a minute, when fail2ban restarts.</strong> A restart or reload of fail2ban, or a reboot, ends the pause. Cron pauses the jail again every minute while shields are up. If you stop fail2ban on purpose, switching back cannot finish the pause, and cron keeps reporting it until fail2ban runs again.</li>
+      <li><strong>Requests that are running.</strong> By default php-fpm drops them when it reloads. In our test a slow page got a 502. With <code>process_control_timeout = 10s</code> in <code>php-fpm.conf</code> it finished.</li>
+    </ul>
+  </div>
+
+  <h3 id="alert">Do not let an alert start it</h3>
+  <p>Send the alert to a person, and let the person decide. If events can raise the shields, an attacker can raise them too, with a few odd requests, and your visitors pay for it. If you still want it, for example at night, use <code>howdah-shields up 30m --from-alert</code>. It then never extends a running period, and does nothing for two hours after one. An attacker can still cause 30 minutes out of every 150. The <a href="https://github.com/howdah/howdah/blob/main/docs/integrations/incident-response.md#should-an-alert-start-it">guide</a> says which events to use and which not.</p>
+
+  <h2 id="undo">How to undo it</h2>
+  <p><code>howdah-shields down</code> switches back at once. To remove the recipe, keep this order:</p>
+  <ol class="steps">
+    <li>Run <code>howdah-shields down</code>. Then <code>howdah-shields status</code> must say <code>down</code>.</li>
+    <li>Run <code>fail2ban-client get howdah ignoreip</code>. It must not list <code>0.0.0.0</code> or <code>::</code>, or the jail is still paused.</li>
+    <li>Remove <code>/etc/cron.d/howdah-shields</code>, <code>/usr/local/sbin/howdah-shields</code>, <code>shields.conf</code>, <code>howdah.strict.toml</code> and <code>/var/lib/howdah-shields</code>.</li>
+    <li>Remove <code>howdah-check-nginx.conf</code>, run <code>nginx -t</code> and reload nginx.</li>
+    <li>Remove <code>howdah-check-pool.conf</code>, run <code>php-fpm8.3 -t</code> and reload php-fpm.</li>
+    <li>Remove <code>howdah-check.php</code> too, unless the heartbeat uses it.</li>
+  </ol>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li><code>systemctl reload</code> (the lab sends php-fpm the same signal), and a reboot while shields are up.</li>
+    <li>Apache mod_php, Red Hat systems, and a config file kept by a config management tool.</li>
+    <li>More than one host. Run it on each.</li>
+  </ul>
+  <p>In a container, mount the directory and not the single file, because the script replaces the file. What was tested: Howdah 1.11.0, php-fpm 8.3, nginx, cron and fail2ban, also with all workers busy, with a full disk, with damaged state files, and with a fail2ban that was frozen or restarted.</p>
+</Recipe>

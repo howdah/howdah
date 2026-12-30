@@ -1,0 +1,38 @@
+---
+// A blog post: the night header with a milestone, a readable column, and links
+// to the older and newer post. The page passes the text as the default slot.
+import Layout from './Layout.astro';
+import PageHead from '../components/PageHead.astro';
+import type { DrawingName } from '../components/Drawing.astro';
+import { posts, fmtDate } from '../data/posts';
+interface Props { title: string; description: string; path: string; heading: string; crumb: string; date: string; drawing?: DrawingName }
+const { title, description, path, heading, crumb, date, drawing } = Astro.props;
+const at = posts.findIndex((p) => p.href === path);
+const newer = at > 0 ? posts[at - 1] : undefined;
+const older = at >= 0 ? posts[at + 1] : undefined;
+// The milestone shows the version. Other posts name a drawing, or get the jar.
+const version = path.match(/howdah-(\d+(?:-\d+)+)/)?.[1].replaceAll('-', '.');
+---
+<Layout title={title} description={description} path={path}>
+  <article class="post">
+    <PageHead title={heading} here={crumb} crumbs={[['Blog', '/blog/']]} drawing={drawing ?? (version ? 'milestone' : 'jar')} text={version}>
+      <p><time datetime={date}>{fmtDate(date)}</time></p>
+    </PageHead>
+    <div class="wrap prose"><slot /></div>
+  </article>
+  <nav class="wrap turns" aria-label="Other posts">
+    {older && <p>Older: <a href={older.href}>{older.title}</a></p>}
+    {newer && <p>Newer: <a href={newer.href}>{newer.title}</a></p>}
+    <p class="alone"><a href="/blog/">All posts</a></p>
+  </nav>
+</Layout>
+<style>
+  .post .prose { padding-top: clamp(2rem, 5vw, 3.25rem); }
+  .post .prose > :global(*) { max-width: 44rem; }
+  .post .prose > :global(.tablewrap), .post .prose > :global(pre) { max-width: 52rem; }
+  .post .prose > :global(p:first-child) { font-size: 1.2rem; line-height: 1.6; }
+  .post .prose :global(h2) { margin-top: 2.75rem; }
+  .turns { padding-block: 2.5rem 3.5rem; }
+  .turns p { margin: 0; padding: .5rem 0; max-width: 44rem; }
+  .turns::before { content: ""; display: block; border-top: 4px dotted #b98a3c; max-width: 44rem; margin-bottom: 1.25rem; }
+</style>

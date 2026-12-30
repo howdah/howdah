@@ -1,0 +1,31 @@
+# /etc/howdah/howdah.strict.toml: the "shields up" file. An example: start from a
+# copy of your normal howdah.toml, keep its [log] and [behavior] tables and its
+# [[exceptions]], and tighten it. This file REPLACES the normal one: what you leave
+# out here is off while shields are up. Needs Howdah 1.10 or later. Try it on
+# staging first.
+mode = "block"
+
+[limits]
+max_parts = 500                 # must be below CHECK_PARTS (600) of howdah-shields
+
+[body_gate]
+mode = "block"                  # no uploads while shields are up
+multipart_paths = ["/howdah-check.php"]   # the path that howdah-shields and the heartbeat use
+
+[inspect]
+mode = "block"                  # refuses text that looks like SQL and so on, also from honest visitors:
+                                # three such posts are three block lines (see ON_UP in shields.conf)
+
+[sinks.input_correlation]
+mode = "block"                  # request text that reaches a command or code
+
+[sinks.sql_query]
+mode = "block"                  # request text that changes the shape of a query
+
+[behavior]                      # copy your own table: without deny_exec_dirs there
+mode = "detect"                 # are no upload_exec events, just when you need them
+deny_exec_dirs = ["/var/www/site/uploads"]
+
+[log]
+destination = "file"
+path = "/var/log/howdah/events.log"

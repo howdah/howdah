@@ -132,7 +132,7 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
         <li><strong>In front of the application:</strong> Howdah runs inside PHP, not on the network. It never sees requests that do not reach PHP. Whether that counts is <a href="#in-front-of">your assessor's call</a>.</li>
         <li><strong>Running and up to date:</strong> it checks every request while it is loaded, but it does not update itself, and does not warn you if it stops loading. A daily check shows that.</li>
         <li><strong>Audit logs:</strong> it writes a line for each security event, not for each request.</li>
-        <li><strong>Block or alert:</strong> it blocks the clearest cases. Most checks only log until you turn on blocking, and the alerts must come from your own log system.</li>
+        <li><strong>Block or alert:</strong> it blocks the clearest cases. Most other checks only log, and some are off until you set them up. For those that only log, you need alerts from your log system (or <a href="/docs/configuration/#log">a program Howdah starts</a>), and someone who investigates them at once. Its input checks can be bypassed.</li>
       </ul>
       <Fold title="The full table: what Howdah does, evidence to collect, and gaps" hint="And when each layer refuses a request">
       <div class="tablewrap map" tabindex="0" role="region" aria-label="PCI DSS 6.4.2 mapping (scrolls sideways on narrow screens)">

@@ -123,7 +123,7 @@ sudo systemctl reload php8.1-fpm</code></pre>
         { mark: 'worker', title: 'Install', text: 'Check that it is loaded, then reload PHP.' },
         { mark: 'line', title: 'Watch', text: 'Let it log while people use your site. <a href="/docs/configuration/#log">What the lines mean</a>.' },
         { mark: 'inspect', title: 'Sort', text: 'Is something normal being logged? Add <a href="/docs/configuration/#exceptions">an exception</a>.' },
-        { mark: 'ban', title: 'Block', text: 'Turn on blocking, one part at a time, with the <a href="/config/">config editor</a>.' },
+        { mark: 'ban', title: 'Block', text: 'First read the <a href="/coverage/">coverage table</a> for your PHP version. Then turn on blocking, one part at a time, with the <a href="/config/">config editor</a>.' },
       ]} />
       <p>The package ships with <code>howdah.mode = detect</code>. The config editor writes <code>howdah.toml</code> and the matching ini lines, checks them, and gives you a <code>curl</code> command to fetch the file.</p>
     </div>

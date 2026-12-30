@@ -42,7 +42,7 @@ const compareRows = compare.map((c) => ({ head: esc(c.name), self: c.self, cells
     <div class="wrap">
       <h2>What is different about Howdah</h2>
       <ul class="facts">
-        <li><strong>It counts while PHP reads.</strong> Upload parts and fields are counted as they come in, so a flood is refused early. That is too late for a check that runs after PHP has read the request.</li>
+        <li><strong>It counts while PHP reads.</strong> Upload parts and fields are counted as they come in, so a flood is refused early. A check that runs after PHP has read the request comes too late.</li>
         <li><strong>It still runs on old PHP.</strong> It is one of the very few maintained hardening extensions that load on PHP&nbsp;5.x and every 7.x; most need 7.0 or newer. In August 2026, <a href="https://w3techs.com/technologies/details/pl-php" rel="nofollow">W3Techs</a> counted PHP&nbsp;5 and 7 on over a third of the PHP sites it measured (8.0% and 29.4%).</li>
         <li><strong>Nothing to host, nothing sent home.</strong> One <code>extension=</code> line in <code>php.ini</code>. No account, no key, no cloud service. MIT or Apache-2.0, your choice.</li>
         <li><strong>It logs first.</strong> You turn on blocking when you are ready. Every &ldquo;blocked&rdquo; claim is backed by the public <a href="/coverage/">coverage table</a>, and releases are signed.</li>

@@ -15,7 +15,7 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
   { id: 'enforces', mark: 'parse', h: 'As it arrives', p: 'Refuses uploads and forms built to exhaust memory, while PHP is still reading them.' },
   { id: 'inspection', mark: 'inspect', h: 'Before your code runs', p: 'Looks for SQL injection, path tricks and command injection in what the visitor sent.' },
   { id: 'sinks', mark: 'sink', h: 'When code does something risky', p: 'Watches database queries, shell commands, includes and other calls attackers aim for.' },
-  { id: 'behavior', mark: 'watch', h: 'If someone got in', p: 'Notices PHP running from an upload folder, or a script writing new PHP files.' },
+  { id: 'behavior', mark: 'watch', h: 'If someone got in', p: 'Refuses deleting <code>wp-config.php</code> or saving an upload as PHP. Tell it your upload folders, and it also notices PHP running there.' },
 ];
 ---
 <Layout title="Howdah: a defensive firewall for PHP"
@@ -25,7 +25,7 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
     <div class="wrap dawn-in">
       <div>
         <h1>Protection that rides with PHP</h1>
-        <p class="lede">Howdah is a free security extension that sees each request the way PHP does. It works on every version from 5.4 to 8.6, including the ones that no longer get fixes.</p>
+        <p class="lede">Howdah is a free security extension that sees each request the way PHP does. There is a build for every version from 5.4 to 8.6, including the ones that no longer get fixes.</p>
         <p class="cta"><a class="btn sun" href="/install/">Install Howdah {short}</a><a class="btn line" href="/how-it-works/">How it works</a></p>
       </div>
       <figure><Elephant /><figcaption id="howdah-word">A howdah is the covered seat on an elephant's back. PHP's mascot is an elephant.</figcaption></figure>
@@ -39,7 +39,7 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
       <p>Every request to your site travels the same road through PHP. Howdah stands at four points along it.</p>
       <ol class="road">
         {stops.map((s) => (
-          <li id={s.id}><Spot name={s.mark} /><h3><a href={`/how-it-works/#${s.id}`}>{s.h}</a></h3><p>{s.p}</p></li>
+          <li id={s.id}><Spot name={s.mark} /><h3><a href={`/how-it-works/#${s.id}`}>{s.h}</a></h3><p set:html={s.p} /></li>
         ))}
       </ol>
       <p id="compare">See <a href="/how-it-works/">what each point covers</a>, or <a href="/compare/">how Howdah compares</a> with other tools.</p>
@@ -50,7 +50,7 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
     <div class="wrap watchfirst">
       <div>
         <h2>It watches first</h2>
-        <p>A fresh install refuses the clear-cut attacks and a few dangerous calls. For most other things it only takes notes, so you can see what it would stop before you let it.</p>
+        <p>A fresh install refuses the clear-cut attacks and a few dangerous calls. For most other things it only takes notes, so you can see what it would stop before you let it. A few checks wait until you turn them on or give them a list.</p>
         <p>Each note names the time, the visitor's address, the page and the rule. It leaves out form contents and the text that matched.</p>
         <p>When you are ready, <a href="/config/">choose what to block</a>.</p>
       </div>
@@ -76,7 +76,7 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
         <li><span class="dot"></span>Still maintained</li>
       </ul>
       <p class="checked">Dates from <a href="https://www.php.net/supported-versions.php">php.net</a>, checked on {fmtDate(CHECKED)}.</p>
-      <p id="coverage"><a href="/coverage/">See what was tested on each version</a></p>
+      <p id="coverage">Two versions have gaps: PHP 5.5 has not been tested, because no working test image exists, and 8.6 has had only some of the tests. <a href="/coverage/">See what was tested on each version</a>.</p>
     </div>
   </section>
 
@@ -103,7 +103,7 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
   .road { list-style: none; margin: 2.5rem 0 1.5rem; padding: 0; display: grid; gap: 2rem; }
   .road li { display: grid; grid-template-columns: 84px 1fr; column-gap: 1.2rem; }
   .road :global(.spot) { width: 84px; grid-row: 1 / 3; }
-  .road h3 { margin: 0 0 .3rem; font-size: 1.2rem; } .road p { margin: 0; }
+  .road h3 { margin: 0 0 .3rem; font-size: 1.2rem; } .road p { margin: 0; } .road p :global(code) { white-space: nowrap; }
   .road h3 a { color: inherit; text-decoration-color: var(--saffron); }
   .watchfirst { display: grid; gap: 2.5rem; align-items: center; } .watchfirst > * { min-width: 0; }
   .beads { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem; margin: 2rem 0 1rem; }

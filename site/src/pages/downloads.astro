@@ -57,7 +57,7 @@ const extras = [
       <Flow label="Choosing a download" steps={[
         { mark: 'worker', title: 'Where does your PHP run?' },
         { title: '', split: [
-          { mark: 'site', title: '<a href="/install/">On a server with apt or yum</a>', text: 'Take the package. It updates with the rest of your system.' },
+          { mark: 'site', title: '<a href="/install/">On a server with apt or yum</a>', text: 'Take the package. It updates with the rest of your system. Reload PHP after an update, or the old version stays loaded.' },
           { mark: 'parse', title: '<a href="#docker">In Docker</a>', text: 'Take a ready image, or copy Howdah into your own.' },
           { mark: 'file', title: '<a href="#tarballs">Anywhere else</a>', text: 'Take the signed tarball for your PHP version.' },
         ] },

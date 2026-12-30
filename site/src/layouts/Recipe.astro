@@ -1,0 +1,59 @@
+---
+// The frame of a recipe page: night header, the picture of the path (slot
+// "flow"), needs and cost, when to use it (slots "use" and "avoid"), the text,
+// then the guide and the neighbours. Facts about the recipe: data/recipes.ts.
+import Layout from './Layout.astro';
+import PageHead from '../components/PageHead.astro';
+import { groups, recipes } from '../data/recipes';
+import { repoUrl } from '../lib/recipe-files';
+interface Props { slug: string }
+const { slug } = Astro.props;
+const r = recipes.find((x) => x.slug === slug);
+if (!r) throw new Error(`no recipe ${slug} in data/recipes.ts`);
+const group = groups.find((g) => g.recipes.includes(r))!;
+const others = group.recipes.filter((x) => x !== r);
+---
+<Layout title={r.title} description={r.description} path={`/recipes/${slug}/`}>
+  <PageHead title={r.name} crumbs={[['Recipes', '/recipes/']]} drawing={r.drawing}><slot name="lede" /></PageHead>
+  <section>
+    <div class="wrap">
+      <h2>How it works</h2>
+      <slot name="flow" />
+      <dl class="glance">
+        <div><dt>You need</dt><dd>{r.needs.replace(/^a /, 'A ')}</dd></div>
+        <div><dt>If it is wrong</dt><dd>{r.wrong}</dd></div>
+      </dl>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <h2 id="when">When to use it</h2>
+      <div class="duo when">
+        <div><h3>Use it when</h3><ul class="facts"><slot name="use" /></ul></div>
+        <div><h3>Leave it when</h3><ul class="facts"><slot name="avoid" /></ul></div>
+      </div>
+    </div>
+  </section>
+  <section class="body"><div class="wrap recipe"><slot /></div></section>
+  <section class="alt">
+    <div class="wrap">
+      <h2>More</h2>
+      <p>This page is the short version. The <a href={`${repoUrl(`${r.guide}.md`)}#${r.at}`}>full guide</a> is in the repository, next to the files.</p>
+      <ul class="links">
+        {others.map((x) => <li><a href={`/recipes/${x.slug}/`}>{x.name}</a><p>{x.say}</p></li>)}
+        <li><a href="/recipes/">All recipes</a><p>Sorted by what you want to do.</p></li>
+      </ul>
+    </div>
+  </section>
+</Layout>
+<style>
+  .glance { display: grid; gap: 1rem 3rem; margin: 2rem 0 0; }
+  .glance div { border-top: 2px dotted var(--rule); padding-top: .75rem; } .glance dt { font: 650 1.12rem/1.25 var(--display); } .glance dd { margin: .2rem 0 0; }
+  @media (min-width: 40rem) { .glance { grid-template-columns: 1fr 1fr; max-width: 56rem; } }
+  .when h3 { margin-top: 0; }
+  .body { padding-bottom: clamp(2.75rem, 7vw, 5rem); }
+  .recipe > :global(.slip) { max-width: 46rem; margin: 1.5rem 0; } .recipe :global(.note .facts + p) { margin-top: 1.25rem; }
+  .recipe > :global(ul:not([class]) > li), .recipe > :global(ol:not([class]) > li) { margin-bottom: .4rem; max-width: 42rem; }
+  .recipe > :global(.steps > li > pre) { max-width: 52rem; }
+  .recipe :global(.steps > li) { min-width: 0; }
+</style>

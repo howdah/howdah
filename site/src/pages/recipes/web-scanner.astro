@@ -1,0 +1,71 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="web-scanner">
+  <p slot="lede">A web scanner knocks on every door of your site and guesses from the answers. Howdah stands inside and sees where a knock went through. Together they tell you what to fix first.</p>
+  <Flow slot="flow" label="A scanner outside and Howdah inside" steps={[
+    { mark: 'visitor', title: 'The scanner', text: 'Sends odd input to every page it finds.' },
+    { mark: 'site', title: 'A test copy of your site', text: 'With Howdah in log mode.' },
+    { title: '', split: [
+      { mark: 'line', title: 'Odd input was sent', text: 'Expected. It says nothing about your code.' },
+      { mark: 'sink', title: 'It reached a query or a command', text: 'Fix this page.' },
+    ] },
+  ]} />
+  <li slot="use">A scanner gave you a long list and you do not know where to start.</li>
+  <li slot="use">You have a copy of your application with data that you can throw away.</li>
+  <li slot="avoid">You only have the live site. A scanner submits forms and can delete things.</li>
+  <li slot="avoid">The system is not yours. <strong>Scan only what you own, or have written permission to scan.</strong></li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li>Docker, and your application in an image with Howdah. The recipe calls it <code>your-test-image</code>.</li>
+    <li>OWASP ZAP, a free web scanner. It comes as a Docker image.</li>
+  </ul>
+  <GetFiles />
+  <FileList files={[
+    { path: 'ci/howdah-ci.toml', note: 'Howdah settings for tests' },
+    { path: 'ci/zap-plan.yaml', note: 'what ZAP does: look at every page, then send SQL probes' },
+    { path: 'ci/reached.php', note: 'sorts the events afterwards' },
+  ]} />
+
+  <h2 id="steps">Run it</h2>
+  <p>Put the application and ZAP in a Docker network that has no way out. If an address in the plan is wrong, the scanner then reaches nobody else. Run these commands in <code>docs/integrations/ci</code>, and replace the second one with your own application.</p>
+  <GuideCode guide="testing-with-howdah" has="docker network create --internal scan-net" />
+  <RepoFile path="ci/zap-plan.yaml" hint="The plan. Choose the rules for your database" />
+
+  <h2 id="see">What you will see</h2>
+  <p>Our test application has two pages that do the same thing. <code>careless.php</code> puts <code>?id=</code> into the text of its query, on purpose. <code>bound.php</code> passes it as a bound parameter, which keeps it apart from the query. ZAP sends both the same probes:</p>
+  <GuideCode guide="testing-with-howdah" has="Reached a query or a command (fix these)" />
+  <p><code>/careless.php</code> is the page to fix, with a bound parameter. The exit code is 1 when something was reached, so this can stop a build too.</p>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>Your data.</strong> A scanner fills in forms and presses buttons. Use a copy.</li>
+      <li><strong>You, if you trust an empty list.</strong> In an early version of our lab, ZAP proved the hole in <code>careless.php</code> with a probe of three characters, <code>4-2</code>. Howdah logged nothing, because it does not remember request values shorter than 8 bytes. So read ZAP's own report as well.</li>
+    </ul>
+  </div>
+  <ul class="facts">
+    <li>Howdah can report only pages that the scanner found and parameters that it tried.</li>
+    <li>ZAP's <em>baseline</em> scan is not enough. It only looks and sends no probes.</li>
+    <li>With php-fpm and a front controller, <code>uri</code> is <code>/index.php</code> for every page. Use the script name instead.</li>
+  </ul>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Remove the containers and the network.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>Pages behind a login. They need a ZAP context with a user.</li>
+    <li>A careless command. The test application has only a careless query.</li>
+    <li>php-fpm. The test application runs on PHP's built-in server.</li>
+  </ul>
+  <p>What was tested: Howdah 1.11.0 on PHP 8.3 with ZAP 2.17.1.</p>
+</Recipe>

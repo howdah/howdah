@@ -1,0 +1,71 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+---
+<Recipe slug="different-findings">
+  <p slot="lede">A contact form that trips the same rule a hundred times is probably fine. An address that tries SQL, then a path trick, then a command is probably a scanner. fail2ban cannot ask for "different", but it can read its own log.</p>
+  <Flow slot="flow" label="Counting different findings" steps={[
+    { mark: 'worker', title: 'Howdah notices', text: 'Each line names one rule.' },
+    { mark: 'line', title: 'Three small jails take notes', text: 'One for SQL, one for path tricks, one for commands. Each notes an address once in 30 minutes.' },
+    { mark: 'chart', title: 'A last jail compares', text: 'It reads fail2ban\'s own log. Three notes about one address?' },
+    { mark: 'slow', title: 'The slow lane', text: 'For two hours.' },
+  ]} />
+  <li slot="use">One form or one tool on your site causes many false alarms.</li>
+  <li slot="use">You want to notice an address that tries several things.</li>
+  <li slot="avoid">Your site is about security, and people post all kinds of attack text there.</li>
+  <li slot="avoid">fail2ban does not log to <code>/var/log/fail2ban.log</code>, its default on Debian.</li>
+
+  <h2 id="need">What you need</h2>
+  <p>The files of the <a href="/recipes/slow-lane/">slow lane</a>, because this recipe uses the same list in nginx. You can leave out its jail, <code>howdah-suspect.conf</code>.</p>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>Copy the files</h3>
+      <FileList files={[
+        { path: 'fail2ban/filter.d/howdah-finding.conf', to: '/etc/fail2ban/filter.d/' },
+        { path: 'fail2ban/filter.d/howdah-mix.conf', to: '/etc/fail2ban/filter.d/' },
+        { path: 'fail2ban/jail.d/howdah-mix.conf', to: '/etc/fail2ban/jail.d/' },
+      ]} /></li>
+    <li><h3>Fill in every ignore list</h3>
+      <p>The file has four jails. Put your own addresses in <code>ignoreip</code> in each of them.</p></li>
+    <li><h3>Start it</h3>
+      <p>Run <code>fail2ban-client reload</code>.</p></li>
+  </ol>
+  <RepoFile path="fail2ban/jail.d/howdah-mix.conf" hint="Three small jails that only take notes, and one that reacts" />
+
+  <h2 id="see">What you will see</h2>
+  <p>In fail2ban's log, three notes and then the reaction:</p>
+  <GuideCode guide="smarter-bans" has="[howdah-seen-sql] Ban 198.51.100.22" />
+  <p>In our lab, an address that sent the same form 12 times was noted once and never reached the last jail.</p>
+  <ul class="facts">
+    <li><code>fail2ban-client status</code> shows addresses as "banned" in the <code>howdah-seen-*</code> jails. Nothing is blocked there.</li>
+    <li>fail2ban warns <code>No actions were defined</code> for them. That is intended.</li>
+    <li>A visit to the <a href="/recipes/decoy-page/">decoy page</a> counts as one kind of finding too, if you use it.</li>
+  </ul>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>Somebody who writes about security.</strong> Three different texts in one form can be enough.</li>
+      <li><strong>Everyone behind the same address.</strong> Three people can cause three different findings.</li>
+      <li><strong>A visitor of another website</strong> that sends three kinds of odd request through the visitor's browser.</li>
+    </ul>
+    <p>That is why the reaction is the slow lane and not a ban.</p>
+  </div>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Remove <code>/etc/fail2ban/jail.d/howdah-mix.conf</code> and run <code>fail2ban-client reload</code>. The slow lane itself stays. <a href="/recipes/slow-lane/#undo">How to remove that too</a>.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>IPv6 visitors in these jails.</li>
+    <li>Red Hat systems, the syslog form of the event log, and fail2ban's systemd backend.</li>
+  </ul>
+  <p>What was tested: Howdah 1.11.0 on PHP 8.3 with php-fpm, nginx 1.26 and fail2ban 1.1.0.</p>
+</Recipe>

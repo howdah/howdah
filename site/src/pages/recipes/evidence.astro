@@ -1,0 +1,61 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="evidence">
+  <p slot="lede">One line says that a PHP file ran from your upload folder. Now what? This script collects what belongs to that event, finds the file, and prints the command that moves it away. Then it stops, because the next step is yours.</p>
+  <Flow slot="flow" label="From one event to a decision" steps={[
+    { mark: 'watch', title: 'One event', text: 'You give the script its request ID.' },
+    { mark: 'line', title: 'The lines around it', text: 'The same request, and the same address within 24 hours.' },
+    { mark: 'file', title: 'The file', text: 'A scan of the site, and the file with that digest.' },
+    { mark: 'visitor', title: 'You decide', text: 'It prints the command and moves nothing.' },
+  ]} />
+  <li slot="use">You see an <code>upload_exec</code> line and want to keep what is there before you change anything.</li>
+  <li slot="use">You want to save the lines before they are rotated away.</li>
+  <li slot="avoid">The event has no script, or the script is not in an upload folder. Start with <a href="/recipes/was-it-ours/">Was this file ours?</a></li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li><code>jq</code> and <a href="/docs/scan/"><code>howdah-check</code></a>.</li>
+    <li>Your upload folders in <code>deny_exec_dirs</code> under <code>[behavior]</code>. Without that list, Howdah writes no <code>upload_exec</code> line. <a href="/docs/configuration/#layer-4-behavior">How to set it</a>.</li>
+  </ul>
+  <GetFiles />
+  <FileList files={[{ path: 'incident/howdah-evidence.sh', note: 'about 100 lines of shell' }]} />
+
+  <h2 id="steps">Run it</h2>
+  <p>Take the <code>request_id</code> from the event. Run the script as root or as your own user, never as the PHP user:</p>
+  <GuideCode guide="incident-response" has="howdah-evidence.sh --request-id" />
+
+  <h2 id="see">What you will see</h2>
+  <p>From our lab. A PHP file that prints a few words stands in for the upload:</p>
+  <GuideCode guide="incident-response" has="Same request (2 line(s))" />
+  <p>Before you run the last command, look at the file, and read the whole <code>scan.json</code>. An attacker often leaves more than one file. Then find out how the file got there. Without that, it comes back. Your web server's access log has the requests that Howdah had no reason to log.</p>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <p>Nobody, until you run the command it prints. Then a page of your site can stop working, if the file was yours.</p>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>The address is a hint and no proof.</strong> An office shares one address, and an attacker can use many. Behind a proxy that is not set up, every visitor has the proxy's address.</li>
+      <li><strong>The PHP user can change the log.</strong> If you have a <a href="/recipes/vector/">copy on another host</a>, use it.</li>
+      <li><strong>Sometimes there is no command:</strong> if the file was removed or changed since, if its name has unusual characters, or if there are more than 50 copies. The paths are in <code>match.json</code>.</li>
+    </ul>
+  </div>
+  <ul class="facts">
+    <li>Unpack a rotated <code>.gz</code> file first.</li>
+    <li><code>SHA256SUMS</code> in the evidence folder shows later changes only if you also keep a copy of it elsewhere.</li>
+  </ul>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>This puts a quarantined file back:</p>
+  <pre class="fold"><code>howdah-check quarantine --to /root/quarantine --restore PATH --apply</code></pre>
+  <p>The evidence folder is yours to keep or delete. <a href="/docs/scan/">More about the scan and the quarantine</a>.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <p>The lab ran it with Howdah 1.11.0 and php-fpm 8.3 in a container, with a harmless file. We did not run it on Red Hat systems or against a real break-in.</p>
+</Recipe>

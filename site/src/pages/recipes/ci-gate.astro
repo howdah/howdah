@@ -1,0 +1,85 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="ci-gate">
+  <p slot="lede">Your tests check what a page shows. Howdah sees what the code did on the way: this file started a program. Put the two together, and a build stops when a change does something new.</p>
+  <Flow slot="flow" label="How the gate works" steps={[
+    { mark: 'file', title: 'A change', text: 'Your code, or an updated package.' },
+    { mark: 'worker', title: 'Your own tests run', text: 'With Howdah loaded. It notes each risky call.' },
+    { mark: 'line', title: 'The notes are compared', text: 'With a list that you committed: which rule, in which script.' },
+    { title: '', split: [
+      { mark: 'ok', title: 'Nothing new', text: 'The build goes on.' },
+      { mark: 'bell', title: 'Something new', text: 'The build stops and names the script.' },
+    ] },
+  ]} />
+  <li slot="use">You review changes and want to see when one starts to run programs, call <code>eval</code> or build a query from request text.</li>
+  <li slot="use">You update packages and cannot read every line of them.</li>
+  <li slot="avoid">You want proof that a package is safe. This finds surprises, and hostile code can get around it (see below).</li>
+  <li slot="avoid">You have few tests. The gate sees only what your tests run.</li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li>A test command, such as <code>php tests/run.php</code>.</li>
+    <li>A PHP with Howdah in it, for example the image <code>ghcr.io/howdah/howdah:1.11.0-php8.3</code>.</li>
+  </ul>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>Copy three files into your own repository</h3>
+      <FileList files={[
+        { path: 'ci/howdah-gate.sh', to: 'ci/howdah/', note: 'runs the tests and compares' },
+        { path: 'ci/howdah-gate.php', to: 'ci/howdah/', note: 'reads the events' },
+        { path: 'ci/howdah-ci.toml', to: 'ci/howdah/', note: 'Howdah settings for tests, never for a live site' },
+      ]} /></li>
+    <li><h3>Write the first list, read it, commit it</h3>
+      <p>Put your own test command after <code>--</code>.</p>
+      <GuideCode guide="testing-with-howdah" has="--update -- php tests/run.php" /></li>
+    <li><h3>Run the same command in your build, without <code>--update</code></h3>
+      <p>There is an example for GitHub:</p>
+      <RepoFile path="ci/github-actions.yml" hint="A workflow for pull requests" /></li>
+  </ol>
+
+  <h2 id="see">What you will see</h2>
+  <p>This is a real run with a tiny application. The committed list says that two scripts may start programs:</p>
+  <GuideCode guide="testing-with-howdah" has="# Howdah baseline" />
+  <p>Then somebody changes <code>lib/report.php</code> so that it starts a program too. The page still shows the right text, so the tests pass. The gate does not:</p>
+  <GuideCode guide="testing-with-howdah" has="howdah-gate: 3 event(s)" />
+  <p>If the change is right, run <code>--update</code> and commit the new line together with the code. The reviewer then sees one added line that says <code>command_exec script:lib/report.php</code>.</p>
+  <Fold title="How it behaves" hint="Exit codes, rules that still block, test tools that use eval, servers started by a test">
+    <ul class="facts">
+      <li>If Howdah is not loaded, does not accept the settings, or cannot write its log, the exit code is 2. A gate without Howdah never passes.</li>
+      <li>Rules that block by default still block, such as an include from <code>php://</code>. If a test fails only with Howdah loaded, look in the event lines first.</li>
+      <li>Line numbers do not matter. Parts of a request path that are only digits become <code>*</code>.</li>
+      <li>A test tool that uses <code>eval</code> for mock objects gives <code>eval</code> lines for its own files. They belong in the list.</li>
+      <li>Tests that start their own PHP server are covered. A server that you started before the script is not.</li>
+      <li>The example keeps the event file with the build. It has the request paths of your tests in it.</li>
+    </ul>
+  </Fold>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <p>No visitor: it runs in your build. The danger is trusting it too much.</p>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>It is no defence against hostile code.</strong> Such code runs in the same job. It can empty the event file or start PHP without Howdah, and a pull request can edit the list. Review every change to <code>ci/howdah/</code> with care.</li>
+      <li><strong>A script that is on the list may do more of the same.</strong> A second shell command in <code>lib/thumb.php</code> is not new. Keep the scripts that may start programs few and small.</li>
+    </ul>
+  </div>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Remove the step from your build, and the folder <code>ci/howdah/</code>. Nothing else is changed.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>The workflow on GitHub itself. The file was checked with actionlint, and its command was run in the same image.</li>
+    <li>PHPUnit and Pest.</li>
+  </ul>
+  <p>What was tested: the gate with Howdah 1.11.0 on PHP 8.3 and a small application.</p>
+</Recipe>

@@ -1,0 +1,84 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+---
+<Recipe slug="input-that-arrived">
+  <p slot="lede">Most lines in the log say "this looked odd". A few say more: a visitor's text changed a database query, or ended up in a command. This recipe bans on those few.</p>
+  <Flow slot="flow" label="From input that arrived to a ban" steps={[
+    { mark: 'sink', title: 'Input arrives', text: 'A value from the request changes a query or a command. Howdah writes a line.' },
+    { mark: 'line', title: 'fail2ban counts', text: 'Three such lines in ten minutes.' },
+    { mark: 'ban', title: 'A ban that grows', text: '10 minutes, then 20, then 40, at most a day.' },
+    { mark: 'site', title: 'You fix the page', text: 'The line also says that your code has a hole.' },
+  ]} />
+  <li slot="use">You know your own tools that send SQL or commands on purpose, and you have <a href="/docs/configuration/#exceptions">exceptions</a> for them.</li>
+  <li slot="use">You need time until a page is fixed.</li>
+  <li slot="avoid">Search traffic or link previews matter more to you than a ban. Use the slow lane as the reaction (see below).</li>
+  <li slot="avoid">You set <code>outbound_url = true</code> under <code>[sinks.input_correlation]</code>. A page that sends webhooks then writes these lines by design.</li>
+  <li slot="avoid">You are behind a proxy and have not <a href="/docs/integrations/#client-address">restored the visitor's address</a>.</li>
+
+  <h2 id="need">What you need</h2>
+  <p>fail2ban, and Howdah writing to <code>/var/log/howdah/events.log</code>. The web server does not matter. The recipe counts three rules:</p>
+  <ul class="facts">
+    <li><code>sql_injection_at_query</code>: a value changed the structure of a real query.</li>
+    <li><code>input_reaches_sink</code>: a value was in a command or in code, where it acts.</li>
+    <li><code>cgi_arg_injection</code>: options for <code>php-cgi</code> hidden in the address. Howdah refuses this one by default.</li>
+  </ul>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>Look who writes such lines today</h3>
+      <GuideCode guide="smarter-bans" has="grep -E" />
+      <p>An SQL console, a report builder or an admin tool can appear here. Give each one an <a href="/docs/configuration/#exceptions">exception</a>. The filter never counts exempted calls.</p></li>
+    <li><h3>Copy the files</h3>
+      <FileList files={[
+        { path: 'fail2ban/filter.d/howdah-finding.conf', to: '/etc/fail2ban/filter.d/' },
+        { path: 'fail2ban/jail.d/howdah-strong.conf', to: '/etc/fail2ban/jail.d/' },
+      ]} /></li>
+    <li><h3>Put your own addresses in <code>ignoreip</code></h3>
+      <p>Your office, your monitoring and every proxy, in <code>howdah-strong.conf</code>.</p></li>
+    <li><h3>Start it</h3>
+      <p>Run <code>sudo fail2ban-client reload</code>. It bans with your normal <code>banaction</code>.</p></li>
+  </ol>
+  <RepoFile path="fail2ban/jail.d/howdah-strong.conf" hint="The three rules, the growing ban time, and the check for the real Googlebot" />
+
+  <h2 id="see">What you will see</h2>
+  <div class="slip"><p class="slip-say">Somebody asks for <b>?id=1 OR 1=1</b>. No input pattern matches that. But the page builds its query from it, and Howdah sees at the query that <b>the value changed the statement</b>.</p></div>
+  <p>The line, from our lab, without its last fields:</p>
+  <GuideCode guide="smarter-bans" has="get value changes the structure" wrap />
+  <p>And fail2ban's log, with ban times cut to seconds for the lab. The second ban is longer:</p>
+  <GuideCode guide="smarter-bans" has="Increase Ban" />
+  <ul class="facts">
+    <li>fail2ban counts lines, and one page view can write three of them if the page puts one value into three queries.</li>
+    <li>fail2ban forgets old bans after a day. For ban times that grow over a week, set <code>dbpurgeage = 8d</code> in <code>/etc/fail2ban/fail2ban.local</code>.</li>
+    <li>Leave <code>bantime.overalljails</code> off. With it, a visit to the <a href="/recipes/slow-lane/">slow lane</a> counts as an earlier ban.</li>
+  </ul>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <p><strong>This one locks people out, and these lines do not prove who meant it.</strong></p>
+    <ul class="facts">
+      <li><strong>Search engines and link previews.</strong> Somebody can publish a link such as <code>https://your-site.example/report?id=1 OR 1=1</code>. A robot follows it, and its address writes the line. The jail lets the real Googlebot through, with a DNS lookup. It does not know other robots.</li>
+      <li><strong>A visitor of another website</strong> whose browser is made to load that link.</li>
+      <li><strong>Everyone behind the same address.</strong></li>
+    </ul>
+    <p>To be milder, set up the <a href="/recipes/slow-lane/">slow lane</a> and use it here too: <code>action = howdah-nginx-geo[list=%(__name__)s]</code>. After you change the action of a jail that runs, use <code>fail2ban-client reload --restart</code>. When we tried a plain <code>reload</code>, the jail was left without any action.</p>
+  </div>
+  <p>A ban buys time and nothing more. Fix the code, or <a href="/docs/configuration/#layer-3-sinks">set the rule to <code>block</code></a>.</p>
+
+  <h2 id="undo">How to undo it</h2>
+  <p><code>fail2ban-client unban 203.0.113.5</code> lets one address go in every jail. To remove the recipe, delete <code>/etc/fail2ban/jail.d/howdah-strong.conf</code> and run <code>fail2ban-client reload</code>.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li><strong>The firewall ban itself.</strong> The lab checks whom fail2ban bans, with a dummy action.</li>
+    <li>Crawlers other than Googlebot.</li>
+    <li>IPv6 visitors in this jail, Red Hat systems, the syslog form of the event log, and fail2ban's systemd backend.</li>
+  </ul>
+  <p>What was tested: Howdah 1.11.0 on PHP 8.3 with php-fpm, and fail2ban 1.1.0.</p>
+</Recipe>

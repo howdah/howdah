@@ -1,0 +1,76 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+---
+<Recipe slug="crowdsec">
+  <p slot="lede">CrowdSec reads logs, remembers addresses and tells a "bouncer" what to do with them. With Howdah's lines it can ask a suspicious visitor for a captcha, and ban only when two signs fit together.</p>
+  <Flow slot="flow" label="What CrowdSec decides" steps={[
+    { mark: 'line', title: 'Howdah\'s lines', text: 'Log-only ones included.' },
+    { mark: 'chart', title: 'CrowdSec remembers', text: 'Which address caused which findings, over some minutes.' },
+    { title: '', split: [
+      { mark: 'visitor', title: 'Three different findings', text: 'A captcha for an hour.' },
+      { mark: 'ban', title: 'A probe, then input that arrived', text: 'A ban: 1 hour, then 2, then 3, at most 24.' },
+      { mark: 'ban', title: 'The decoy page and a finding', text: 'The same ban.' },
+    ] },
+  ]} />
+  <li slot="use">You already run CrowdSec.</li>
+  <li slot="use">You have a bouncer that can show a captcha, with keys from a captcha provider.</li>
+  <li slot="avoid">You have no captcha. Then leave out the first scenario, or the mild reaction becomes a ban.</li>
+  <li slot="avoid">You are behind a proxy and have not <a href="/docs/integrations/#client-address">restored the visitor's address</a>.</li>
+
+  <h2 id="need">What you need</h2>
+  <p>CrowdSec with the Howdah parser and acquisition file from the <a href="/docs/integrations/#crowdsec">basic setup</a>. For the third scenario you also need the <a href="/recipes/decoy-page/">decoy page</a>.</p>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <div class="note"><p><strong>Install the profiles first.</strong> They say what happens after an alert. Without them CrowdSec's default profile handles these alerts, and it bans for 4 hours, the mild one included.</p></div>
+  <ol class="steps">
+    <li><h3>Copy the profiles</h3>
+      <FileList files={[{ path: 'crowdsec/howdah-profiles.yaml', to: '/etc/crowdsec/profiles.yaml.local' }]} />
+      <p>If you already have that file, add the contents to it.</p></li>
+    <li><h3>Copy the scenarios you want</h3>
+      <FileList files={[
+        { path: 'crowdsec/scenarios/howdah-probe-mix.yaml', to: '/etc/crowdsec/scenarios/', note: 'the captcha' },
+        { path: 'crowdsec/scenarios/howdah-probe-then-sink.yaml', to: '/etc/crowdsec/scenarios/', note: 'a probe, then input that arrived' },
+        { path: 'crowdsec/scenarios/howdah-trap-plus.yaml', to: '/etc/crowdsec/scenarios/', note: 'the decoy page and a finding' },
+      ]} />
+      <p>The last one needs two more files, which read the decoy log:</p>
+      <FileList files={[
+        { path: 'crowdsec/parsers/s01-parse/howdah-decoy.yaml', to: '/etc/crowdsec/parsers/s01-parse/' },
+        { path: 'crowdsec/acquis.d/howdah-decoy.yaml', to: '/etc/crowdsec/acquis.d/' },
+      ]} /></li>
+    <li><h3>Name the addresses it must never touch, and reload</h3>
+      <GuideCode guide="smarter-bans" has="cscli allowlists create" /></li>
+  </ol>
+  <RepoFile path="crowdsec/howdah-profiles.yaml" hint="Captcha or ban, and for how long" />
+  <RepoFile path="crowdsec/scenarios/howdah-probe-then-sink.yaml" hint="A probe, then a value that arrived in another request" />
+
+  <h2 id="see">What you will see</h2>
+  <p>The decisions in our lab, with three empty columns left out. The address ending in <code>.30</code> had an earlier ban, so it got two hours:</p>
+  <GuideCode guide="smarter-bans" has="howdah/howdah-probe-then-sink | ban" />
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>A captcha can turn into a ban.</strong> Without captcha keys, CrowdSec's nginx bouncer uses its <code>FALLBACK_REMEDIATION</code>, which is <code>ban</code> in the sample configuration. A firewall bouncer cannot show a page at all. If you have no captcha, remove <code>howdah-probe-mix</code>, or set <code>remediation: false</code> in it to get only an alert.</li>
+      <li><strong>Search engines.</strong> A robot can follow a bad link to your site. <code>cscli postoverflows install crowdsecurity/seo-bots-whitelist</code> lets several search engines through. It does not know every robot.</li>
+      <li><strong>A visitor of another website.</strong> The second scenario asks for two separate requests on purpose, because one image on another page can cause one. Two such images can still do it.</li>
+    </ul>
+  </div>
+  <p>Text that matches no input pattern, such as <code>1 OR 1=1</code>, is not seen by the second scenario. <a href="/recipes/input-that-arrived/">Counting input that arrived</a> does see it.</p>
+
+  <h2 id="undo">How to undo it</h2>
+  <p><code>cscli decisions delete --ip 203.0.113.5</code> lets one address go. To remove the recipe, delete the scenarios and reload CrowdSec, and only then delete the profiles.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li><strong>Any bouncer, the captcha page included.</strong> The lab reads CrowdSec's decisions and stops there.</li>
+    <li>IPv6 visitors in these scenarios, Red Hat systems, and the syslog form of the event log.</li>
+  </ul>
+  <p>What was tested: Howdah 1.11.0 on PHP 8.3 and CrowdSec v1.7.0.</p>
+</Recipe>

@@ -14,6 +14,17 @@ colour tokens are in `src/styles/global.css`; a page needs its own `<style>` onl
 | `Bars` | One measured series, value printed beside each bar. |
 | `FitTable` | A table that stacks into blocks on a phone. |
 
+For recipe pages (`src/pages/recipes/`), built on `layouts/Recipe.astro` and the list in `src/data/recipes.ts`:
+
+| Component | Use it for |
+|---|---|
+| `GuideCode` | A command or output from a guide in `docs/integrations/`, read at build time: `<GuideCode guide="smarter-bans" has="text in the block" />`. Do not type such text into a page. |
+| `FileList` | The files of a recipe, with links, and where each one goes. A file that does not exist stops the build. |
+| `RepoFile` | One short file, whole, in a `Fold`. |
+| `GetFiles`, `LogReader` | Wording that several recipes share. |
+
+To add a recipe: an entry in `recipes.ts`, a page with the same name, and the headings that `test/recipes.test.mjs` asks for.
+
 ```astro
 <Flow label="From a log line to a slower visitor" steps={[
   { mark: 'worker', title: 'Howdah', text: 'Writes one line.' },

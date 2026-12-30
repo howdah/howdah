@@ -7,7 +7,7 @@
 export type DrawingName =
   | 'gate' | 'letter' | 'door' | 'lantern' | 'road' | 'howdah' | 'saddlebags' | 'loom' | 'map' | 'camp'
   | 'book' | 'keys' | 'bell' | 'hourglass' | 'ledger' | 'seal' | 'footprints' | 'wheel' | 'pot'
-  | 'milestone' | 'scales' | 'jar' | 'drum' | 'pigeon';
+  | 'milestone' | 'scales' | 'jar' | 'drum' | 'pigeon' | 'decoy' | 'shield';
 interface Props { name: DrawingName; label?: string; framed?: boolean; sun?: boolean; text?: string }
 const { name, label, framed = false, sun = true, text = '' } = Astro.props;
 const C = '#fff4dc', S = '#f0a93a', M = '#a52f3b', I = '#4a41a3', D = '#2b2470', B = '#8f8bb5', E = '#a9a5cb', N = '#1c1930';
@@ -192,6 +192,21 @@ const row = (n: number, from: number, step: number) => Array.from({ length: n },
     <path d="M40 188h160" stroke={B} stroke-width="9"/><path d="M112 164v22M132 164v22" stroke={M} stroke-width="6"/>
     <path d="M30 120l54-10q10-48 60-50 6-26 32-26 26 0 26 28 0 70-58 104-52 16-76-24z" fill={E}/><path d="M92 112q34-34 74-8-14 44-60 44z" fill={B}/>
     <path d="M200 54l22 10-22 8z" fill={S}/><circle cx="184" cy="58" r="5" fill={N}/><path d="M130 166h42v24h-42z" fill={C}/><path d="M130 166l21 14 21-14" fill="none" stroke={M} stroke-width="4"/>
+  </g>}
+
+  {name === 'decoy' && <g>
+    <path d="M120 188V62" stroke={B} stroke-width="9"/><path d="M66 188l54-34 54 34" fill="none" stroke={B} stroke-width="7" stroke-linejoin="round"/>
+    <path d="M58 48h124v110H58z" fill={C}/><path d="M58 48h124v12H58z" fill={M}/>
+    <path d="M88 158V98q0-26 32-34 32 8 32 34v60z" fill={I}/><path d="M97 158v-58q0-19 23-26 23 7 23 26v58z" fill={M}/><path d="M120 74v84" stroke="#7c2230" stroke-width="3"/>
+    <g fill={S}>{[108, 126, 144].flatMap((y) => [104, 113, 127, 136].map((x) => <circle cx={x} cy={y} r="2.3"/>))}</g>
+    <path d="M58 146l-14 6M182 146l14 6" stroke={C} stroke-width="4" stroke-linecap="round"/><path d="M38 150h12v38H38zM190 150h12v38h-12z" fill={D}/>
+    <path d="M58 48L44 34M182 48l14-14" stroke={B} stroke-width="5" stroke-linecap="round"/>
+  </g>}
+
+  {name === 'shield' && <g>
+    <path d="M52 176L186 26M188 176L54 26" stroke={B} stroke-width="8" stroke-linecap="round"/><path d="M186 26l12-14 4 20zM54 26L42 12l-4 20z" fill={C}/>
+    <path d="M120 36q34 16 62 12 4 92-62 134-66-42-62-134 28 4 62-12z" fill={M}/><path d="M120 52q26 12 48 11 0 70-48 102-48-32-48-102 22 1 48-11z" fill={S}/><path d="M120 52q26 12 48 11 0 70-48 102z" fill="#d9764a"/>
+    <circle cx="120" cy="104" r="22" fill={I}/><circle cx="120" cy="104" r="9" fill={C}/><g fill={C}><circle cx="120" cy="70" r="4"/><circle cx="90" cy="82" r="4"/><circle cx="150" cy="82" r="4"/><circle cx="96" cy="122" r="4"/><circle cx="144" cy="122" r="4"/><circle cx="120" cy="142" r="4"/></g>
   </g>}
 </svg>
 <style>

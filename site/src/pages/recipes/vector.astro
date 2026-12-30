@@ -1,0 +1,76 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="vector">
+  <p slot="lede">The PHP user can edit Howdah's log, because PHP writes it. After a break-in, the attacker may be that user. So keep a copy on another host, where the web server can add lines but not change them.</p>
+  <Flow slot="flow" label="One log, three destinations" steps={[
+    { mark: 'line', title: 'Howdah\'s log', text: 'One file on the web server.' },
+    { mark: 'worker', title: 'Vector', text: 'A program that reads logs and sends them on. It keeps its place in the file.' },
+    { title: '', split: [
+      { mark: 'file', title: 'Archive', text: 'Every line, unchanged.' },
+      { mark: 'bell', title: 'Alerts', text: 'Risky calls and signs of a break-in, at most 10 a minute per rule.' },
+      { mark: 'chart', title: 'Statistics', text: 'Numbers, without addresses and paths.' },
+    ] },
+  ]} />
+  <li slot="use">You want evidence that you can trust later.</li>
+  <li slot="use">You need the lines in more than one place.</li>
+  <li slot="avoid">The web server may also delete lines at the other end. Such a copy proves nothing.</li>
+  <li slot="avoid">You have no other host. A copy next to the original does not help.</li>
+
+  <h2 id="need">What you need</h2>
+  <p>Vector on the web server, and an HTTP address on another host for each destination you want.</p>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>Install Vector and copy the file</h3>
+      <FileList files={[{ path: 'vector/howdah.yaml', to: '/etc/vector/howdah.yaml' }]} />
+      <p>Change the three <code>uri</code> values, and create the key as the first lines of the file say. Debian's package puts the user <code>vector</code> into the group <code>adm</code>. The log must belong to that group: use <code>create 0640 www-data adm</code> in logrotate.</p></li>
+    <li><h3>Tell the service to read this file</h3>
+      <p>The packaged service reads only <code>/etc/vector/vector.yaml</code>. Without this step it runs and sends nothing of Howdah's.</p>
+      <GuideCode guide="monitoring" has="VECTOR_CONFIG=/etc/vector/howdah.yaml" /></li>
+    <li><h3>Make sure that a line arrives</h3>
+      <p>Run <code>howdah-check web</code> with the address of your site, and look for the <code>self_test</code> line in the archive.</p></li>
+  </ol>
+  <Fold title="What happens when a destination is down">
+    <ul class="facts">
+      <li><strong>Archive:</strong> lines wait on disk, up to 512 MB.</li>
+      <li><strong>Alerts:</strong> up to 500 events wait in memory, and newer ones are dropped.</li>
+      <li><strong>Statistics:</strong> up to 5000 events wait in memory, and newer ones are dropped.</li>
+    </ul>
+  </Fold>
+
+  <h2 id="see">What you will see</h2>
+  <p>In the archive, the same lines as in the log. In the statistics, lines like this one:</p>
+  <GuideCode guide="monitoring" has='"client":"becdac3e' wrap />
+  <p><code>client</code> is a keyed hash of the address. You can count different visitors without seeing who they are. The path and the reason are left out, because a path can hold personal data.</p>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <p>It blocks nobody. It does send data about your visitors to another place:</p>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>The archive and the alerts contain addresses and paths.</strong> Treat them like your access log.</li>
+      <li><strong>The statistics are not anonymous.</strong> Whoever has the key can hash every IPv4 address and look yours up. Change the key from time to time, or remove <code>"client": client</code> from the file.</li>
+      <li><strong>If the archive is down for so long that 512 MB are full, Vector stops reading</strong>, for all three destinations, until it is back.</li>
+      <li><strong>An archive can hold a line twice</strong>, because Vector may repeat a batch after a failure.</li>
+    </ul>
+  </div>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Stop Vector and remove the file, and the line you added to <code>/etc/default/vector</code>. Nothing changes on Howdah's side.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>TLS and logins at the destinations. Set them up before you send lines over a network you do not control.</li>
+    <li>Vector under systemd. The lab runs the program from the Debian package, with the command and environment file of its service.</li>
+    <li>Red Hat systems.</li>
+  </ul>
+  <p>What was tested: Vector 0.64.0. The archive had exactly the lines of the log, also across a log rotation and a few seconds in which the archive answered with errors.</p>
+</Recipe>

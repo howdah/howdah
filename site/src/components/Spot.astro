@@ -1,7 +1,7 @@
 ---
 // The four stops of the road through PHP, as round marks: 'parse', 'inspect',
 // 'sink', 'watch' (Layers 1 to 4). Also small marks for flows. Decorative.
-export type SpotName = 'parse' | 'inspect' | 'sink' | 'watch' | 'visitor' | 'line' | 'ban' | 'chart' | 'site' | 'worker' | 'file' | 'bell' | 'ok';
+export type SpotName = 'parse' | 'inspect' | 'sink' | 'watch' | 'visitor' | 'line' | 'ban' | 'chart' | 'site' | 'worker' | 'file' | 'bell' | 'ok' | 'slow' | 'shield';
 interface Props { name: SpotName }
 const { name } = Astro.props;
 ---
@@ -20,6 +20,8 @@ const { name } = Astro.props;
   {name === 'file' && <g><path d="M36 24h34l16 16v56H36z" fill="var(--surface)" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/><path d="M70 24v16h16" fill="var(--saffron)" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/><path d="M47 58h28M47 70h28M47 82h16" stroke="var(--ink)" stroke-width="4" stroke-linecap="round"/></g>}
   {name === 'bell' && <g><path d="M32 80q8-6 8-28 0-22 20-22t20 22q0 22 8 28z" fill="var(--saffron)" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/><circle cx="60" cy="90" r="7" fill="var(--madder)" stroke="var(--ink)" stroke-width="4"/><path d="M60 30v-8" stroke="var(--ink)" stroke-width="6" stroke-linecap="round"/></g>}
   {name === 'ok' && <g><circle cx="60" cy="60" r="32" fill="var(--saffron)" stroke="var(--ink)" stroke-width="4"/><path d="M45 61l11 12 20-25" fill="none" stroke="var(--ink-on-sun)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></g>}
+  {name === 'slow' && <g><path d="M42 34h36q0 16-14 26 14 10 14 26H42q0-16 14-26-14-10-14-26z" fill="var(--surface)" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/><path d="M50 45h20q-3 7-10 12-7-5-10-12zM49 82q3-9 11-13 8 4 11 13z" fill="var(--saffron)"/><path d="M34 31h52M34 89h52" stroke="var(--madder)" stroke-width="7" stroke-linecap="round"/></g>}
+  {name === 'shield' && <g><path d="M60 24q16 8 30 7 2 46-30 66-32-20-30-66 14 1 30-7z" fill="var(--saffron)" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/><path d="M60 40v42M44 56h32" stroke="var(--madder)" stroke-width="7" stroke-linecap="round"/></g>}
 </svg>
 <style>
   .spot { display: block; width: 100%; height: auto; }

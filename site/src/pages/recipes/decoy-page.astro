@@ -1,0 +1,74 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+---
+<Recipe slug="decoy-page">
+  <p slot="lede">Scanners ask for pages like <code>/old-admin/login.php</code>. Your visitors do not. So make that page a tripwire: whoever asks for it goes to the slow lane.</p>
+  <Flow slot="flow" label="From the decoy page to the slow lane" steps={[
+    { mark: 'visitor', title: 'Somebody asks', text: 'For <code>/old-admin/login.php</code>, a page you never had.' },
+    { mark: 'site', title: 'nginx answers', text: '"Not found", and writes the visit to a log of its own.' },
+    { mark: 'line', title: 'fail2ban reads it', text: 'One visit is enough.' },
+    { mark: 'slow', title: 'The slow lane', text: 'For one hour.' },
+  ]} />
+  <li slot="use">The <a href="/recipes/slow-lane/">slow lane</a> already works.</li>
+  <li slot="use">Your site uses HTTPS.</li>
+  <li slot="avoid">Your site uses plain HTTP. Browsers then do not say that a request came from another page, so an image on another site could trap your visitors.</li>
+  <li slot="avoid">You cannot find a path that your site never had.</li>
+
+  <h2 id="need">What you need</h2>
+  <p>The slow lane with nginx and fail2ban. PHP and Howdah do not see the visit at all.</p>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>Set the trap in nginx</h3>
+      <FileList files={[
+        { path: 'nginx/howdah-decoy.conf', to: '/etc/nginx/conf.d/' },
+        { path: 'nginx/howdah-decoy-location.conf', to: '/etc/nginx/snippets/' },
+      ]} />
+      <p>Change the path in the second file to one your site never had. <code>include</code> that file in your server block. Then run <code>nginx -t</code> and reload nginx, which creates the log.</p></li>
+    <li><h3>Tell honest robots to stay away</h3>
+      <p>List the path in <code>robots.txt</code>. Scanners that read this file to find secrets walk into the decoy.</p>
+      <GuideCode guide="smarter-bans" has="Disallow: /old-admin/" /></li>
+    <li><h3>Let fail2ban read the log</h3>
+      <FileList files={[
+        { path: 'fail2ban/filter.d/howdah-trap.conf', to: '/etc/fail2ban/filter.d/' },
+        { path: 'fail2ban/jail.d/howdah-trap.conf', to: '/etc/fail2ban/jail.d/' },
+      ]} />
+      <p>Put your own scanners and link checkers in <code>ignoreip</code>, then run <code>fail2ban-client reload</code>.</p></li>
+  </ol>
+  <p><strong>Never link to the page.</strong></p>
+  <RepoFile path="nginx/howdah-decoy-location.conf" hint="The page: an answer and a line" />
+  <RepoFile path="nginx/howdah-decoy.conf" hint="The log, and which visits it leaves out" />
+
+  <h2 id="see">What you will see</h2>
+  <p>One line per visit in <code>/var/log/nginx/howdah-decoy.log</code>:</p>
+  <GuideCode guide="smarter-bans" has={'{"decoy":1'} wrap />
+
+  <h2 id="php">Do not use a PHP file as the decoy</h2>
+  <div class="note"><p>You could let a PHP file run from a folder that should hold none, and Howdah would log <code>upload_exec</code>. That rule normally means that a planted file ran on your server. Anybody who opens the decoy could then set off your break-in alert, or hide a real one among many. If you already have such a decoy, name its path in <code>HOWDAH_DECOY_PATHS</code> for the <a href="/recipes/chat-messages/">message</a> and <a href="/recipes/prometheus-grafana/">counter</a> recipes, and let nothing react to <code>upload_exec</code> by itself.</p></div>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>Browsers sent there by another page.</strong> Over HTTPS, current browsers say so with a header, <code>Sec-Fetch-Site</code>, and nginx leaves such a visit out of the log. An attacker can send the header too and stay unseen. You lose a signal, and no visitor gets hurt.</li>
+      <li><strong>Link previews.</strong> A chat program that previews a link to the decoy is logged. Its address spends an hour in the slow lane.</li>
+      <li><strong>Your own scanner</strong>, if it is not in <code>ignoreip</code>.</li>
+    </ul>
+  </div>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Remove <code>jail.d/howdah-trap.conf</code> and run <code>fail2ban-client reload</code>. Then take the <code>include</code> line out of your server block, remove <code>conf.d/howdah-decoy.conf</code>, run <code>nginx -t</code> and reload nginx.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>A real browser. The lab sends the browser's headers with <code>curl</code>.</li>
+    <li>Apache, Red Hat systems, and fail2ban's systemd backend.</li>
+  </ul>
+  <p>What was tested: nginx 1.26 and fail2ban 1.1.0, with IPv4 and IPv6.</p>
+</Recipe>

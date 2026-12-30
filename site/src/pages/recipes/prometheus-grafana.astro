@@ -1,0 +1,86 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="prometheus-grafana">
+  <p slot="lede">Is this a normal day? You can only say so if you know what normal looks like. Prometheus, a program that collects numbers over time, can keep count of Howdah's lines and warn you when something is new.</p>
+  <Flow slot="flow" label="From lines to a dashboard" steps={[
+    { mark: 'line', title: 'New lines', text: 'A script reads them once a minute.' },
+    { mark: 'file', title: 'Counters', text: 'It writes numbers to a file for node_exporter. No new service, no open port.' },
+    { mark: 'chart', title: 'Prometheus', text: 'Collects the numbers.' },
+    { title: '', split: [
+      { mark: 'bell', title: 'Alerts', text: 'Eight ready rules.' },
+      { mark: 'site', title: 'Grafana', text: 'A dashboard to look at.' },
+    ] },
+  ]} />
+  <li slot="use">You already run Prometheus and node_exporter.</li>
+  <li slot="use">You have several servers and want to see them side by side.</li>
+  <li slot="avoid">You have one small server and no Prometheus. Start with <a href="/recipes/chat-messages/">messages</a>.</li>
+  <li slot="avoid">You want to read the lines themselves. Use <a href="/docs/integrations/#siem">Loki</a> for that. The dashboard has only numbers.</li>
+
+  <h2 id="need">What you need</h2>
+  <p>Prometheus with node_exporter, and <code>jq</code>. Grafana, if you want the dashboard.</p>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>A user that may read the log</h3><LogReader /></li>
+    <li><h3>Install the counter on the web server</h3>
+      <GuideCode guide="monitoring" has="howdah-newlines howdah-textfile /usr/local/bin/" />
+      <p><code>/var/lib/prometheus/node-exporter</code> is the directory of Debian's package. On other systems, start node_exporter with <code>--collector.textfile.directory</code> and put the same path in the unit file.</p></li>
+    <li><h3>Add the alerts to Prometheus</h3>
+      <p>Add <a href="https://github.com/howdah/howdah/blob/main/docs/integrations/prometheus/howdah-alerts.yml">howdah-alerts.yml</a> to <code>rule_files</code> and check it:</p>
+      <GuideCode guide="monitoring" has="promtool check rules" /></li>
+    <li><h3>Add the dashboard to Grafana</h3>
+      <p>Import <a href="https://github.com/howdah/howdah/blob/main/docs/integrations/grafana/howdah-dashboard.json">howdah-dashboard.json</a> by hand (Dashboards, New, Import), or copy it into place:</p>
+      <GuideCode guide="monitoring" has="cd docs/integrations/grafana" /></li>
+  </ol>
+
+  <h2 id="see">What you will see</h2>
+  <p>Counters like these, from a lab run:</p>
+  <GuideCode guide="monitoring" has='howdah_events_total{rule="command_exec"' />
+  <p>There is no address, path or reason in any label. An address would make one series per visitor, and it is personal data.</p>
+  <h3>The alerts that matter most</h3>
+  <ul class="facts">
+    <li><strong><code>HowdahAfterBreachEvent</code>:</strong> PHP did something that is normal only after a break-in (Layer 4). This layer is quiet until you <a href="/docs/configuration/#layer-4-behavior">name your upload folders</a> in <code>deny_exec_dirs</code>.</li>
+    <li><strong><code>HowdahRuleFirstInDays</code>:</strong> a rule that was quiet for seven days wrote a line. Often that is a deploy with new code. Sometimes somebody found a way in.</li>
+    <li><strong><code>HowdahSilent</code>:</strong> the <a href="/recipes/heartbeat/">heartbeat</a> has not worked for 20 minutes.</li>
+    <li><strong><code>HowdahLogGap</code>:</strong> the log was cut, deleted or edited.</li>
+  </ul>
+  <Fold title="The other four alerts">
+    <ul class="facts">
+      <li><strong><code>HowdahUnknownRule</code>:</strong> a rule name the script does not know. You updated Howdah, or somebody writes invented lines.</li>
+      <li><strong><code>HowdahLogBehind</code>:</strong> the script has not caught up with the log for 5 minutes.</li>
+      <li><strong><code>HowdahBurst</code>:</strong> more than 100 events in 5 minutes. Set the number to fit your traffic.</li>
+      <li><strong><code>HowdahMetricsStale</code>:</strong> the numbers are more than 10 minutes old, or missing.</li>
+    </ul>
+  </Fold>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <p>No visitor. It only reads the log. Its limits:</p>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>Code that runs as the PHP user can still hide things.</strong> It can stop Howdah from writing, or change old text to other text of the same length. The script notices missing or moved text, not every edit.</li>
+      <li><strong>If you have a decoy page made in PHP</strong>, list its path in <code>HOWDAH_DECOY_PATHS</code>. Otherwise any visitor can set off the most serious alert.</li>
+      <li><strong>Without <code>delaycompress</code> in logrotate</strong>, <code>HowdahLogGap</code> can fire although nobody touched the log.</li>
+      <li><strong>After a gap the log is read again from its start</strong>, so some events count twice.</li>
+    </ul>
+  </div>
+  <p>After a Howdah update that adds rules, update <code>howdah-events.jq</code> too. It holds the list of known rule names.</p>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Run <code>systemctl disable --now howdah-textfile.timer</code>, then delete <code>howdah.prom</code> and <code>/var/lib/howdah-monitor</code>. Remove the alerts from <code>rule_files</code> and the dashboard from Grafana.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>Alertmanager, which sends alerts on.</li>
+    <li>The timer under systemd, and Red Hat systems.</li>
+  </ul>
+  <p>The lab ran Prometheus 3.17.0, node_exporter 1.13.1 and Grafana 13.4.1. Three alerts fired in a running Prometheus: <code>HowdahAfterBreachEvent</code>, <code>HowdahBurst</code> and <code>HowdahLogGap</code>. The others are covered by Prometheus' own rule tests.</p>
+</Recipe>

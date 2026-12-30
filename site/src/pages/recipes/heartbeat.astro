@@ -1,0 +1,59 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+import LogReader from '../../components/LogReader.astro';
+---
+<Recipe slug="heartbeat">
+  <p slot="lede">An empty log can mean that nothing happened. It can also mean that an upgrade dropped the extension, or that the disk is full. So send a harmless test request every five minutes, and look for its line.</p>
+  <Flow slot="flow" label="One heartbeat" steps={[
+    { mark: 'slow', title: 'Every five minutes', text: 'A timer starts the test.' },
+    { mark: 'site', title: 'Through your web server', text: 'One request with Howdah\'s harmless test marker.' },
+    { mark: 'worker', title: 'Howdah answers', text: 'With a request ID.' },
+    { mark: 'line', title: 'Is that ID in the log?', text: 'Then the whole way works: web server, PHP, Howdah, file.' },
+  ]} />
+  <li slot="use">Always, if you can. The other recipes depend on a log that works.</li>
+  <li slot="avoid">Howdah logs to syslog. The script reads a file.</li>
+
+  <h2 id="need">What you need</h2>
+  <p><code>jq</code> (reads JSON), <code>curl</code>, <a href="/docs/scan/"><code>howdah-check</code></a> and systemd for the timer. Prometheus is optional.</p>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>A user that may read the log</h3><LogReader /></li>
+    <li><h3>A page that does nothing</h3>
+      <FileList files={[{ path: 'prometheus/howdah-check.php', note: 'to your document root' }]} />
+      <p>The default address is <code>http://127.0.0.1/howdah-check.php</code>. If <code>127.0.0.1</code> leads to another site, change it in the unit file. If you use the <a href="/docs/configuration/#body-gate">body gate</a>, add <code>"/howdah-check.php"</code> to <code>multipart_paths</code>.</p></li>
+    <li><h3>Install the script and its timer</h3>
+      <GuideCode guide="monitoring" has="prometheus/howdah-heartbeat tools/howdah-check" />
+      <p>The unit also writes numbers for Prometheus into <code>/var/lib/prometheus/node-exporter</code>, the directory of Debian's package. Without Prometheus, change <code>HOWDAH_TEXTFILE_DIR</code> and <code>ReadWritePaths</code> in the unit to a directory that exists and that <code>howdah-monitor</code> may write to.</p></li>
+  </ol>
+  <RepoFile path="prometheus/howdah-heartbeat.service" hint="The unit file, with the address to change" />
+
+  <h2 id="see">What you will see</h2>
+  <p>Three cases from our lab: all is well, the page does not reach PHP, and Howdah works but its log cannot be written.</p>
+  <GuideCode guide="monitoring" has="heartbeat ok: request" />
+  <p>When it fails, the unit is marked as failed. With the <a href="/recipes/prometheus-grafana/">Prometheus recipe</a>, the alert <code>HowdahSilent</code> comes after 20 minutes without a good heartbeat.</p>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note"><p><strong>Do not put a plain <code>howdah-check web</code> in a timer.</strong> It also sends a request that goes over a limit on purpose, and Howdah logs that as a refusal. Three of those within ten minutes, and the <a href="/docs/integrations/#fail2ban">basic fail2ban jail</a> bans the sender. The heartbeat sends an ordinary request instead.</p></div>
+  <ul class="facts">
+    <li><strong>It speaks for one PHP pool.</strong> If you have several pools or PHP versions, each needs its own heartbeat. A check page in a pool of its own, as in <a href="/recipes/shields-up/">shields up</a>, says nothing about the pool of your site.</li>
+    <li><strong>It proves that the chain works.</strong> It does not prove that nobody touched the log. Code that runs as the PHP user can delete other lines and leave these in. A <a href="/recipes/vector/">copy on another host</a> helps against that.</li>
+  </ul>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>Run <code>systemctl disable --now howdah-heartbeat.timer</code>, then remove the unit files, the script and the page. Keep the page if you use shields up.</p>
+
+  <h2 id="tested">What was not tested</h2>
+  <ul class="facts">
+    <li>The timer under systemd. The unit files were checked with <code>systemd-analyze verify</code>, and the lab starts the script itself.</li>
+    <li>Red Hat systems, where the PHP user, the group <code>adm</code>, the directories and SELinux differ.</li>
+  </ul>
+  <p>What was tested: the script on Debian 12 with Howdah 1.11.0 on PHP 8.3.</p>
+</Recipe>

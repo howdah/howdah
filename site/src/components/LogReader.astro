@@ -1,0 +1,7 @@
+---
+// The user and the directory that the monitoring recipes share.
+import GuideCode from './GuideCode.astro';
+---
+<p>The PHP user can write the event log, so the program that watches it runs as somebody else. Create that user once, and let the group <code>adm</code> read the log:</p>
+<GuideCode guide="monitoring" has="useradd -r -G adm howdah-monitor" />
+<p>An event file that already exists keeps its old group, so run <code>sudo chgrp adm</code> on it once. In logrotate, use <code>create 0640 www-data adm</code> and <code>delaycompress</code>.</p>

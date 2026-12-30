@@ -1,0 +1,105 @@
+---
+import Recipe from '../../layouts/Recipe.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
+import GuideCode from '../../components/GuideCode.astro';
+import FileList from '../../components/FileList.astro';
+import RepoFile from '../../components/RepoFile.astro';
+import GetFiles from '../../components/GetFiles.astro';
+---
+<Recipe slug="slow-lane">
+  <p slot="lede">Howdah notices odd input and lets it through. fail2ban counts who sent it. After ten times, nginx serves that address slowly and keeps it away from your login page.</p>
+  <Flow slot="flow" label="From odd input to the slow lane" steps={[
+    { mark: 'worker', title: 'Howdah notices', text: 'Text that looks like SQL, a path trick or a command. The request goes through.' },
+    { mark: 'line', title: 'fail2ban counts', text: 'Ten lines from one address in ten minutes.' },
+    { mark: 'file', title: 'nginx gets a list', text: 'The address stays on it for 30 minutes.' },
+    { mark: 'slow', title: 'The slow lane', text: '20 PHP requests a minute. Login and upload answer 403.' },
+  ]} />
+  <li slot="use">Howdah runs in log mode and you want some reaction to what it notices.</li>
+  <li slot="use">You want a reaction that you can be wrong about.</li>
+  <li slot="use">You plan to use the <a href="/recipes/decoy-page/">decoy page</a> or <a href="/recipes/different-findings/">different findings</a>. Both use this lane.</li>
+  <li slot="avoid">Your site runs on Apache. The lane is made of nginx settings.</li>
+  <li slot="avoid">You are behind a proxy or CDN and have not <a href="/docs/integrations/#client-address">restored the visitor's address</a>. You would slow down everybody at once.</li>
+
+  <h2 id="need">What you need</h2>
+  <ul class="facts">
+    <li>Howdah writing to a file. The recipe expects <code>/var/log/howdah/events.log</code>.</li>
+    <li>fail2ban, which reads logs and reacts to addresses that appear too often.</li>
+    <li>nginx in front of PHP on the same server.</li>
+  </ul>
+  <GetFiles />
+
+  <h2 id="steps">Set it up</h2>
+  <ol class="steps">
+    <li><h3>Copy the files</h3>
+      <FileList files={[
+        { path: 'fail2ban/filter.d/howdah-finding.conf', to: '/etc/fail2ban/filter.d/' },
+        { path: 'fail2ban/action.d/howdah-nginx-geo.conf', to: '/etc/fail2ban/action.d/' },
+        { path: 'fail2ban/jail.d/howdah-suspect.conf', to: '/etc/fail2ban/jail.d/' },
+        { path: 'nginx/howdah-geo.sh', to: '/usr/local/sbin/howdah-geo', note: 'owner root, mode 0755' },
+        { path: 'nginx/howdah-suspect.conf', to: '/etc/nginx/conf.d/' },
+        { path: 'nginx/howdah-suspect-limit.conf', to: '/etc/nginx/snippets/' },
+        { path: 'nginx/howdah-suspect-refuse.conf', to: '/etc/nginx/snippets/' },
+      ]} />
+    </li>
+    <li><h3>Put your own addresses on the ignore list</h3>
+      <p>In <code>howdah-suspect.conf</code> of fail2ban, add your office, your monitoring and every proxy to <code>ignoreip</code>. That line replaces the one in your <code>[DEFAULT]</code> section, so repeat those entries.</p></li>
+    <li><h3>Choose what is slow and what is closed</h3>
+      <p>In the server block of your site:</p>
+      <GuideCode guide="smarter-bans" has="howdah-suspect-refuse.conf;" /></li>
+    <li><h3>Create the list, test, start</h3>
+      <p>nginx needs the list before it starts, so the first command makes an empty one. The third shows which lines of your own log would count.</p>
+      <GuideCode guide="smarter-bans" has="sudo howdah-geo flush howdah-suspect" /></li>
+  </ol>
+  <RepoFile path="fail2ban/jail.d/howdah-suspect.conf" hint="How many lines, in how much time, and for how long" />
+  <RepoFile path="nginx/howdah-suspect.conf" hint="The rate limit that only listed addresses feel" />
+
+  <h2 id="see">What you will see</h2>
+  <p>Put a test address on the list yourself, look at the list, and take the address off again:</p>
+  <GuideCode guide="smarter-bans" has="banip 203.0.113.5" />
+  <div class="slip"><p class="slip-say">In our lab two addresses each sent 14 quick requests. The one that was not listed got <b>14 answers</b>. The listed one got <b>11</b>, and three times <b>429</b>, "too many requests". On the login page they got <b>200</b> and <b>403</b>.</p></div>
+
+  <h2 id="hurt">Who it can hurt</h2>
+  <div class="note">
+    <ul class="facts">
+      <li><strong>Everyone behind the same address.</strong> An office, a school or a mobile carrier can share one.</li>
+      <li><strong>Somebody who writes about SQL</strong> ten times in ten minutes.</li>
+      <li><strong>A visitor of another website.</strong> A page there can make the visitor's browser send ten odd requests to your site.</li>
+    </ul>
+    <p>They can still read your site, but slowly, and they cannot log in for half an hour. <a href="/recipes/#before">Read this before you connect anything</a>.</p>
+  </div>
+
+  <h2 id="limits">Limits</h2>
+  <ul class="facts">
+    <li><strong>Code that runs as the PHP user can write the log</strong>, and so get any address listed. The script accepts only one plain IPv4 or IPv6 address, and nginx tests each new list before it replaces the old one.</li>
+    <li><strong>An IPv6 address is listed as its whole <code>/64</code> network</strong>, because one visitor usually has one. fail2ban counts each address alone, so somebody who changes the address for every request stays under the limit.</li>
+    <li><strong>A list holds at most 2000 addresses.</strong> After that, new ones are refused and fail2ban logs an error. Somebody with many networks can fill a list.</li>
+  </ul>
+  <Fold title="How the lists behave" hint="Two lists, reloads, restarts and mistakes in the nginx configuration">
+    <ul class="facts">
+      <li>Each jail (fail2ban's word for one rule with one reaction) has its own list. An address on two lists stays slow until both let go.</li>
+      <li>Changes within a second share one nginx reload.</li>
+      <li>If your nginx configuration has a mistake, the reload fails, nginx keeps the old lists, and the message is in <code>/etc/nginx/howdah/reload.err</code>. The next change after your repair loads everything.</li>
+      <li>When fail2ban stops, the lists are emptied. When it starts, running bans come back.</li>
+      <li>Every reload starts new nginx workers. Long connections, such as WebSocket, keep the old ones alive for a while.</li>
+    </ul>
+  </Fold>
+
+  <h2 id="undo">How to undo it</h2>
+  <p>To let one address go, use the <code>unbanip</code> command above. To remove the recipe, keep this order, so that nginx can start at every moment:</p>
+  <ol class="steps">
+    <li>Remove the jails that use the list (<code>howdah-suspect</code>, and <code>howdah-trap</code> and <code>howdah-mix</code> if you have them) and run <code>fail2ban-client reload</code>.</li>
+    <li>Take the two <code>include</code> lines out of your server block.</li>
+    <li>Remove <code>/etc/nginx/conf.d/howdah-suspect.conf</code>.</li>
+    <li>Run <code>nginx -t</code>, then reload nginx.</li>
+    <li>Only now remove <code>/etc/nginx/howdah/</code>, the snippets and <code>/usr/local/sbin/howdah-geo</code>.</li>
+  </ol>
+
+  <h2 id="tested">What was not tested</h2>
+  <p>We ran it with Howdah 1.11.0 on PHP 8.3 with php-fpm, nginx 1.26 and fail2ban 1.1.0. We did not test:</p>
+  <ul class="facts">
+    <li>Red Hat systems. Paths differ, and SELinux may stop fail2ban from running the script or writing under <code>/etc/nginx</code>.</li>
+    <li>Counting IPv6 visitors in this jail. The list and nginx were tested with IPv6.</li>
+    <li>Long lists, the syslog form of the event log, fail2ban's systemd backend, and <code>systemctl</code>.</li>
+  </ul>
+</Recipe>

@@ -28,14 +28,14 @@ const stops: { id: string; mark: SpotName; h: string; p: string }[] = [
         <p class="lede">Howdah is a free security extension that sees each request the way PHP does. It works on every version from 5.4 to 8.6, including the ones that no longer get fixes.</p>
         <p class="cta"><a class="btn sun" href="/install/">Install Howdah {short}</a><a class="btn line" href="/how-it-works/">How it works</a></p>
       </div>
-      <figure><Elephant /><figcaption>A howdah is the covered seat on an elephant's back. PHP's mascot is an elephant.</figcaption></figure>
+      <figure><Elephant /><figcaption id="howdah-word">A howdah is the covered seat on an elephant's back. PHP's mascot is an elephant.</figcaption></figure>
     </div>
   </div>
   <div class="cloth" aria-hidden="true"></div>
 
   <section id="how">
     <div class="wrap">
-      <h2>Four places to stop trouble</h2>
+      <h2 id="why">Four places to stop trouble</h2>
       <p>Every request to your site travels the same road through PHP. Howdah stands at four points along it.</p>
       <ol class="road">
         {stops.map((s) => (

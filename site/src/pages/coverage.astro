@@ -104,7 +104,7 @@ function cell(sapi: any) {
                 <li class={`run ${ok ? 'run-ok' : 'run-no'}`}>
                   <div class="run-head">
                     <span class={`pill ${ok ? 'ok' : 'no'}`}>{ok ? 'passed' : 'failed'}</span>
-                    <h4>{r.runtime}</h4>
+                    <h3>{r.runtime}</h3>
                   </div>
                   <dl class="run-meta">
                     <div><dt>CPU</dt><dd>{r.arch}</dd></div>
@@ -207,7 +207,7 @@ function cell(sapi: any) {
   .run { background: var(--surface); border: 1px solid var(--rule); border-radius: 4px 18px 4px 18px; padding: 1rem 1.1rem; min-width: 0; }
   .run-head { display: flex; gap: .6rem; align-items: baseline; }
   .run-head .pill { flex: none; }
-  .run-head h4 { margin: 0; font: 600 1rem/1.35 var(--sans); letter-spacing: 0; overflow-wrap: anywhere; }
+  .run-head h3 { margin: 0; font: 600 1rem/1.35 var(--sans); letter-spacing: 0; overflow-wrap: anywhere; }
   .run-meta { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: .8rem 0 0; font-size: .88rem; }
   .run-meta > div { display: contents; }
   .run-meta dt { color: var(--muted); }

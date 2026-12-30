@@ -224,6 +224,7 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: .55r
 .foldbox > summary b { font-weight: 600; } .foldbox > summary:hover b { text-decoration: underline; text-underline-offset: .2em; }
 .foldbox > summary small { display: block; font-weight: 400; font-size: .92rem; color: var(--muted); max-width: 42rem; }
 .foldbox-in { padding: .25rem 0 1.5rem 1.6rem; min-width: 0; }
+.wrap > * + h2 { margin-top: 3rem; } .wrap > * + h3 { margin-top: 2.25rem; }
 .foldbox-in > :first-child { margin-top: 0; }
 .foldbox + :is(p, h3, .tablewrap, pre) { margin-top: 1.75rem; }
 :is(.tablewrap, .fitwrap, pre, .flowfig, .checks, .facts, .bars) + .foldbox, .duo + .foldbox { margin-top: 1.5rem; }
@@ -294,3 +295,8 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: .55r
 .pill.ok { background: var(--ok-bg); color: var(--ok); }
 .pill.no { background: var(--no-bg); color: var(--no); }
 .pill.na { background: var(--bg-2); color: var(--muted); }
+.tablewrap { position: relative; }
+.night .crumbs a { padding: .65rem .2rem; margin: -.3rem -.2rem; }
+.links a { display: inline-block; padding: .7rem 0; } .links li { padding: .2rem 0 .75rem; } .links p { margin-top: -.3rem; }
+.alone a { display: inline-block; padding: .6rem 0; }
+section.alt { --spot-bg: var(--surface); }

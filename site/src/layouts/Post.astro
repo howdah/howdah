@@ -22,7 +22,7 @@ const version = path.match(/howdah-(\d+(?:-\d+)+)/)?.[1].replaceAll('-', '.');
   <nav class="wrap turns" aria-label="Other posts">
     {older && <p>Older: <a href={older.href}>{older.title}</a></p>}
     {newer && <p>Newer: <a href={newer.href}>{newer.title}</a></p>}
-    <p><a href="/blog/">All posts</a></p>
+    <p class="alone"><a href="/blog/">All posts</a></p>
   </nav>
 </Layout>
 <style>

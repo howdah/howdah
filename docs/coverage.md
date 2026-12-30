@@ -80,7 +80,7 @@ configuration) so PHP's multipart callback fires on every version.
 | 8.3.36 | Blocked, 403 (cli-server, php-fpm, Apache mod_php) | Blocked, 403 (cli-server, php-fpm, Apache mod_php) | Run on cli-server, php-fpm, Apache mod_php |
 | 8.4.27 | Blocked, 403 (cli-server, php-fpm, Apache mod_php) | Blocked, 403 (cli-server, php-fpm, Apache mod_php) | Run on cli-server, php-fpm, Apache mod_php |
 | 8.5.12 | Blocked, 403 (cli-server, php-fpm, Apache mod_php) | Blocked, 403 (cli-server, php-fpm, Apache mod_php) | Run on cli-server, php-fpm, Apache mod_php |
-| 8.6 | Not run | Not run | New in 1.7.1. Built NTS from source: the official php:8.6 image is ZTS and Howdah is NTS-only. Not in the multipart matrix above; the 1.7.1 per-CVE lab scripts include PHP 8.6.0 (see the 2026-11-19 CVE table). |
+| 8.6 | Not run | Not run | New in 1.7.1. Built NTS from source: the official php:8.6 image is ZTS and Howdah is NTS-only. Not in the multipart matrix above; the 1.7.1 per-CVE lab scripts include PHP 8.6.0 (see the 2026-11-19 CVE list). |
 
 ## Table 2: test results by SAPI
 

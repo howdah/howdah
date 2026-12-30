@@ -1,0 +1,33 @@
+# OWASP ZAP automation plan: crawl one application of YOUR OWN and send it SQL
+# injection probes. Only scan systems you own.
+env:
+  contexts:
+    - name: app
+      urls: ["http://app:8000/"]
+      includePaths: ["http://app:8000/.*"]
+  parameters:
+    failOnError: true
+    progressToStdout: true
+jobs:
+  - type: spider
+    parameters:
+      context: app
+      maxDuration: 1
+  - type: activeScan
+    parameters:
+      context: app
+      maxScanDurationInMins: 3
+    policyDefinition:
+      defaultThreshold: "off"
+      rules:
+        - id: 40018          # SQL injection
+          strength: medium
+          threshold: medium
+        - id: 40019          # SQL injection for MySQL; use the rule of your database
+          strength: medium
+          threshold: medium
+  - type: report             # read this too: ZAP and Howdah find different things
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: zap-report.json

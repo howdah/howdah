@@ -1,0 +1,174 @@
+#!/bin/sh
+# Switch php-fpm to a prepared, stricter howdah.toml for a set time, then back.
+#
+#   howdah-shields up 30m [--from-alert] [--no-check]    s, m or h; at most 24h
+#   howdah-shields down                     switch back now
+#   howdah-shields status
+#   howdah-shields tick                     run by cron every minute; switches back
+#
+# Run as root. Settings: /etc/howdah/shields.conf. See incident-response.md.
+# --from-alert: for a monitoring system. It never extends a running period, and
+# it does nothing until COOLDOWN_MIN minutes after the last one ended.
+# --no-check: switch even if the check page gives no answer now.
+# Exit: 0 done, 1 not done, 3 done but the check page gave no answer.
+set -u
+umask 077
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+SETTINGS=/etc/howdah/shields.conf
+STATE=/var/lib/howdah-shields
+COOLDOWN_MIN=120
+CHECK_PARTS=600
+MAX=86400
+
+say() { echo "howdah-shields: $*"; command -v logger >/dev/null && logger -t howdah-shields -- "$*" 2>/dev/null; :; }
+die() { say "$*" >&2; exit 1; }
+now() { date +%s; }
+# Write a state file in full or not at all: a full disk must not leave it empty.
+put() {
+  printf '%s\n' "$2" 2>/dev/null > "$STATE/$1.new" && [ "$(cat "$STATE/$1.new")" = "$2" ] &&
+    mv -f "$STATE/$1.new" "$STATE/$1" && return 0
+  rm -f "${STATE:?}/${1:?}.new"; return 1
+}
+# The time in a state file; 0 if it is missing, empty, damaged or too far ahead.
+# So a damaged end time counts as "over", and cron switches back.
+time_in() {
+  v=$(head -c 20 "$STATE/$1" 2>/dev/null)
+  case "$v" in ''|0*|*[!0-9]*|???????????*) v=0 ;; esac
+  [ "$v" -le $(($(now) + MAX + 60)) ] || v=0
+  echo "$v"
+}
+# a regular file, owned by root, that nobody else can write
+trusted() { [ -n "$(find "$1" -prune -type f -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]; }
+sum() { sha256sum < "$1" | cut -d' ' -f1; }
+# Would the installed php-fpm accept this file? An unknown key, for example one from
+# a newer Howdah, makes Howdah ignore the whole file, so ask before switching.
+accepted() {
+  a=$("$FPM" -d "howdah.config=$1" -i 2>/dev/null | grep '^Config status =>')
+  [ "$a" = 'Config status => ok' ] || { say "php-fpm does not accept $1: ${a:-Howdah is not loaded}"; return 1; }
+}
+# Same directory and then rename, so php-fpm never sees half a file.
+install_file() {
+  cp -p "$1" "$LIVE.new.$$" && cmp -s "$1" "$LIVE.new.$$" && mv -f "$LIVE.new.$$" "$LIVE" && return 0
+  rm -f "${LIVE:?}.new.$$"; return 1
+}
+reload() { "$FPM" -t >/dev/null 2>&1 && sh -c "$RELOAD" 9>&-; }
+
+# Which config is live? Send CHECK_PARTS empty form fields. The strict file refuses
+# that many (max_parts below CHECK_PARTS), the normal file does not. Prints strict,
+# normal, wrong (an answer without Howdah) or none (no answer, or a 5xx: overload).
+live() {
+  p=$(HOWDAH_CHECK_PARTS=$CHECK_PARTS timeout 10 howdah-check web "$CHECK_URL" 2>&1 9>&-)
+  case "$p" in
+    *'over-limit parts:  BLOCKED '*) echo strict ;;
+    *'selftest marker:   flagged '*'over-limit parts:  not blocked (HTTP '[1-4]*) echo normal ;;
+    *'NO RESPONSE'*|*'(HTTP 5'*|*'(HTTP 000'*) echo none ;;
+    *'over-limit parts:  '*) echo wrong ;;
+    *) echo none ;;
+  esac
+}
+# After a reload, php-fpm waits up to process_control_timeout for running requests
+# before it starts again with the new file. Allow for that, plus 15 seconds.
+wait_for() {
+  t=$("$FPM" -tt 2>&1 | sed -n 's/.*process_control_timeout = \([0-9]*\)s*$/\1/p' | head -n 1)
+  end=$(($(now) + ${t:-0} + 15))
+  while :; do
+    got=$(live); [ "$got" != "$1" ] || return 0
+    [ "$(now)" -lt "$end" ] || return 1
+    sleep 1
+  done
+}
+
+# ON_UP ran; run ON_DOWN. The marker stays if it fails, and cron tries again.
+resume() {
+  [ -f "$STATE/paused" ] || return 0
+  if sh -c "$ON_DOWN" >/dev/null 2>&1 9>&-; then rm -f "${STATE:?}/paused"
+  else say 'ON_DOWN failed (is your ban tool still paused?); cron tries again' >&2; return 1; fi
+}
+
+down() {
+  [ -f "$STATE/until" ] || { say 'shields are not up'; resume; return; }
+  if [ "$(sum "$LIVE")" != "$(cat "$STATE/strict.sum")" ] && ! cmp -s "$LIVE" "$STATE/normal.toml"; then
+    mv "$STATE/until" "$STATE/until.abandoned"
+    say "$LIVE was edited while shields were up. Not touched; your old file is $STATE/normal.toml. Decide by hand." >&2
+    resume; return 1
+  fi
+  accepted "$STATE/normal.toml" || { say 'staying strict' >&2; return 1; }
+  cmp -s "$LIVE" "$STATE/normal.toml" || install_file "$STATE/normal.toml" || { say "cannot write $LIVE" >&2; return 1; }
+  reload || { say 'reload failed; will try again' >&2; return 1; }
+  rm -f "${STATE:?}/until"; put last-down "$(now)" || say "cannot write $STATE" >&2
+  rc=0
+  if wait_for normal; then say 'shields down, normal config is live'
+  elif [ "$got" = none ]; then rc=3; say "shields down, but $CHECK_URL gave no answer, so this is not confirmed" >&2
+  else rc=1; say "the normal file is back, but the check of $CHECK_URL says: $got" >&2; fi
+  resume || rc=1
+  return $rc
+}
+
+up() {
+  case "${1:-}" in *[!0-9smh]*|'') die 'usage: howdah-shields up 30m [--from-alert] [--no-check]' ;; esac
+  n=${1%[smh]}; case "$n" in ''|0*|*[!0-9]*|??????*) die "bad duration: $1" ;; esac
+  case "$1" in *s) ;; *m) n=$((n * 60)) ;; *h) n=$((n * 3600)) ;; *) die 'say 30m, not 30' ;; esac
+  [ "$n" -le $MAX ] || die 'at most 24h'
+  shift; alert=0; check=1
+  for o in "$@"; do
+    case "$o" in --from-alert) alert=1 ;; --no-check) check=0 ;; *) die "unknown option: $o" ;; esac
+  done
+  if [ -f "$STATE/until" ]; then
+    [ $alert = 0 ] || { say 'already up; an alert does not extend it'; return 0; }
+    put until $(($(now) + n)) || die "cannot write $STATE; the end time is as before"
+    say "already up; now until $(date -d "@$(time_in until)")"; return 0
+  fi
+  if [ $alert = 1 ] && [ $(($(now) - $(time_in last-down))) -lt $((COOLDOWN_MIN * 60)) ]; then
+    say "ignored an alert: less than $COOLDOWN_MIN minutes since the last time"; return 0
+  fi
+  [ $(($(now) - $(time_in last-tick))) -lt 180 ] ||
+    die 'the cron job has not run in the last 3 minutes, so nothing would switch back. Not switching.'
+  [ ! -L "$LIVE" ] || die "$LIVE is a symlink; point LIVE at the real file"
+  trusted "$STRICT" || die "$STRICT must be a regular file owned by root and not writable by others"
+  "$FPM" -i 2>/dev/null | grep -Fxq "Rules file (howdah.config) => $LIVE" || die "php-fpm does not read $LIVE"
+  accepted "$LIVE" || die 'fix the live file first'
+  accepted "$STRICT" || die 'nothing was changed'
+  got=$(live)
+  case "$got$check" in
+    normal?|none0) ;;
+    none1) die "$CHECK_URL gives no answer (overload?). Not switching. Give it its own php-fpm pool, or use --no-check." ;;
+    *) die "the check of $CHECK_URL must show Howdah and no block before the switch, but says: $got. Not switching." ;;
+  esac
+
+  cp -p "$LIVE" "$STATE/normal.toml" && cmp -s "$LIVE" "$STATE/normal.toml" &&
+    put strict.sum "$(sum "$STRICT")" || die 'cannot save the state'
+  # Written before the switch: if this script dies half way, the cron job undoes it.
+  put until $(($(now) + n)) || die 'cannot save the state'
+  if [ -n "$ON_UP" ]; then
+    put paused 1 && sh -c "$ON_UP" >/dev/null 2>&1 9>&- ||
+      { rm -f "${STATE:?}/until"; resume; die 'ON_UP failed, see shields.conf. Not switching.'; }
+  fi
+  if install_file "$STRICT" && reload; then
+    wait_for strict && { say "shields up until $(date -d "@$(time_in until)")"; return 0; }
+    # No answer is not a wrong answer: php-fpm accepted the file and reloaded.
+    [ "$got" != none ] || {
+      say "shields up until $(date -d "@$(time_in until)"), but $CHECK_URL gave no answer, so this is not confirmed" >&2
+      return 3
+    }
+  fi
+  say 'the strict config did not become live; switching back' >&2; down; return 1
+}
+
+[ "$(id -u)" = 0 ] || die 'run as root'
+trusted "$SETTINGS" || die "$SETTINGS must exist, owned by root and not writable by others"
+. "$SETTINGS"
+: "${LIVE:?}" "${STRICT:?}" "${FPM:?}" "${RELOAD:?}" "${CHECK_URL:?}" "${ON_UP?}" "${ON_DOWN?}"
+mkdir -p "$STATE" || exit 1
+exec 9> "$STATE/lock"
+case "${1:-}" in
+  up) flock -w 30 9 || die 'busy'; shift; up "$@" ;;
+  down) flock -w 30 9 || die 'busy'; down ;;
+  tick) flock -n 9 || exit 0
+    put last-tick "$(now)" || say "cannot write $STATE" >&2
+    if [ -f "$STATE/until" ]; then [ "$(now)" -lt "$(time_in until)" ] || down
+    else resume; fi ;;
+  status) if [ ! -f "$STATE/until" ]; then echo down
+    elif [ "$(time_in until)" = 0 ]; then echo 'up, the end time is damaged: cron switches back within a minute'
+    else echo "up until $(date -d "@$(time_in until)")"; fi ;;
+  *) sed -n '4,7p' "$0" >&2; exit 2 ;;
+esac

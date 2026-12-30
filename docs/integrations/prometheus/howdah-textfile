@@ -1,0 +1,92 @@
+#!/bin/sh
+# Count Howdah's events for node_exporter's textfile collector.
+#
+# Reads the lines added since the last run (howdah-newlines), adds them to the
+# counters in its state file, and writes howdah.prom. The counters survive log
+# rotation, a reboot and a restart of anything, because they live in the state
+# file and not in the log. No label holds an address, a path or a reason.
+#
+# HOWDAH_DECOY_PATHS: the exact "uri" values of your decoy pages, separated by
+# spaces. Their upload_exec lines are counted with layer="decoy".
+#
+# Needs jq. Run it as a user that can read the log, never as the PHP user.
+set -eu
+umask 077
+LOG=${HOWDAH_LOG:-/var/log/howdah/events.log}
+STATE_DIR=${HOWDAH_STATE_DIR:-/var/lib/howdah-monitor}
+TEXTFILE_DIR=${HOWDAH_TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
+NEWLINES=${HOWDAH_NEWLINES:-howdah-newlines}
+LIB=${HOWDAH_LIB:-/usr/local/share/howdah-monitor}
+
+state="$STATE_DIR/textfile.json"
+new="$STATE_DIR/textfile.new-lines"
+prom="$TEXTFILE_DIR/howdah.prom"
+trap 'rm -f "$new" "$state.tmp" "$prom.tmp"' EXIT
+[ -s "$state" ] || echo '{"pos":""}' > "$state"
+
+# One part of the log at a time. Each part is saved before the next one, so
+# work is never done twice. After 25 seconds the rest waits for the next run.
+start=$(date +%s)
+while :; do
+  res=$("$NEWLINES" "$LOG" "$(jq -r .pos "$state")" "$new")
+  read -r pos gap short unread <<END
+$res
+END
+  jq -nR -L "$LIB" --slurpfile old "$state" --arg pos "$pos" --argjson gap "$gap" --argjson short "$short" \
+    --argjson unread "$unread" --arg decoys "${HOWDAH_DECOY_PATHS:-}" 'include "howdah-events";
+    (now | floor) as $now | ($decoys | split(" ") | map(select(. != ""))) as $decoys
+    | { series: {}, bad: 0, gaps: 0, last_gap: 0,
+        layers: ([ ("1", "2", "3", "4", "decoy") as $l | ("log", "block", "proposed", "excepted") as $a
+                   | { key: "\($l) \($a)", value: 0 } ] | from_entries) } * $old[0]
+    | .pos = $pos | .run = $now | .unread = $unread | .bad += $short
+    | if $gap == 1 then .gaps += 1 | .last_gap = $now else . end
+    | reduce inputs as $line (.;
+        ($line | event($now; $decoys)) as $e
+        | if $e == null then .bad += 1
+          else
+            "\($e.rule) \($e.action) \($e.layer)" as $k
+            | .series[$k].n += 1
+            | .series[$k].ts = ([.series[$k].ts // 0, $e.ts] | max)
+            | .series[$k].seen = $now
+            | if $e.rule == "self_test" then . else .layers["\($e.layer) \($e.action)"] += 1 end
+          end)
+  ' "$new" > "$state.tmp"
+  mv "$state.tmp" "$state"
+  [ "$unread" -gt 0 ] && [ $(($(date +%s) - start)) -lt 25 ] || break
+done
+
+jq -r '
+  def rows(f): .series | to_entries | sort_by(.key)[]
+    | (.key | split(" ")) as $k
+    | "{rule=\"\($k[0])\",action=\"\($k[1])\",layer=\"\($k[2])\"} \(.value | f)";
+  "# HELP howdah_events_total Howdah events by rule, action and layer.",
+  "# TYPE howdah_events_total counter",
+  "howdah_events_total" + rows(.n),
+  "# HELP howdah_last_event_timestamp_seconds Time of the newest event, by rule, action and layer.",
+  "# TYPE howdah_last_event_timestamp_seconds gauge",
+  "howdah_last_event_timestamp_seconds" + rows(.ts),
+  "# HELP howdah_last_seen_timestamp_seconds Time this exporter last read an event, by rule, action and layer.",
+  "# TYPE howdah_last_seen_timestamp_seconds gauge",
+  "howdah_last_seen_timestamp_seconds" + rows(.seen),
+  "# HELP howdah_layer_events_total Howdah events by layer and action, without self_test. Exists from zero.",
+  "# TYPE howdah_layer_events_total counter",
+  (.layers | to_entries[] | (.key | split(" ")) as $k
+    | "howdah_layer_events_total{layer=\"\($k[0])\",action=\"\($k[1])\"} \(.value)"),
+  "# HELP howdah_log_unreadable_lines_total Lines in the log that are not Howdah events.",
+  "# TYPE howdah_log_unreadable_lines_total counter",
+  "howdah_log_unreadable_lines_total \(.bad)",
+  "# HELP howdah_log_gaps_total Times the log was cut, deleted or edited, so events may be missing.",
+  "# TYPE howdah_log_gaps_total counter",
+  "howdah_log_gaps_total \(.gaps)",
+  "# HELP howdah_log_last_gap_timestamp_seconds When that last happened, 0 for never.",
+  "# TYPE howdah_log_last_gap_timestamp_seconds gauge",
+  "howdah_log_last_gap_timestamp_seconds \(.last_gap)",
+  "# HELP howdah_log_unread_bytes Bytes of the log this exporter has not read yet.",
+  "# TYPE howdah_log_unread_bytes gauge",
+  "howdah_log_unread_bytes \(.unread)",
+  "# HELP howdah_textfile_last_run_timestamp_seconds Time these numbers were last updated.",
+  "# TYPE howdah_textfile_last_run_timestamp_seconds gauge",
+  "howdah_textfile_last_run_timestamp_seconds \(.run)"
+' "$state" > "$prom.tmp"
+chmod 0644 "$prom.tmp"   # node_exporter runs as another user
+mv "$prom.tmp" "$prom"

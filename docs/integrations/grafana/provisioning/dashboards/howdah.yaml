@@ -1,0 +1,7 @@
+# /etc/grafana/provisioning/dashboards/howdah.yaml
+apiVersion: 1
+providers:
+  - name: howdah
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards/howdah   # put howdah-dashboard.json here

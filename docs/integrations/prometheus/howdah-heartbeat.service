@@ -1,0 +1,19 @@
+[Unit]
+Description=Howdah heartbeat
+
+[Service]
+Type=oneshot
+User=howdah-monitor
+StateDirectory=howdah-monitor
+StateDirectoryMode=0700
+Environment=HOWDAH_LOG=/var/log/howdah/events.log
+Environment=HOWDAH_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
+# howdah-check.php, reached on this host.
+Environment=HOWDAH_HEARTBEAT_URL=http://127.0.0.1/howdah-check.php
+ExecStart=/usr/local/bin/howdah-heartbeat
+TimeoutStartSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/prometheus/node-exporter

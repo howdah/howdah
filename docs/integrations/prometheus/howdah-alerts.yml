@@ -1,0 +1,110 @@
+# Prometheus alert rules for the metrics of howdah-textfile and
+# howdah-heartbeat. Tests: howdah-alerts.test.yml (promtool test rules).
+groups:
+  - name: howdah
+    rules:
+      # Any Layer 4 line, one alert per rule, for one hour. It uses the time the
+      # exporter read the line. Not increase(), which misses the first event of
+      # a new series. Not the time of the event, which can be long ago if the
+      # exporter was down. Decoy pages have layer="decoy" and do not count.
+      - alert: HowdahAfterBreachEvent
+        expr: |
+          time() - max by (instance, rule, action) (
+            howdah_last_seen_timestamp_seconds{layer="4", action!="excepted"}
+          ) < 3600
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.rule }} ({{ $labels.action }}) on {{ $labels.instance }}: PHP did something that is normal only after a breach"
+          description: "Look at the layer 4 lines in the event log: which script, and did you put it there?"
+
+      # A rule with an event in the last hour that had none in the 7 days
+      # before. It needs one hour of data, not 7 days, because the exporter
+      # keeps the time of the last line.
+      - alert: HowdahRuleFirstInDays
+        expr: |
+          (
+            time() - max by (instance, rule, layer) (
+              howdah_last_seen_timestamp_seconds{action!="excepted", rule!="self_test"}
+            ) < 3600
+          )
+          unless on (instance, rule, layer)
+          (
+            max by (instance, rule, layer) (
+              howdah_last_seen_timestamp_seconds{action!="excepted"} offset 1h
+            ) > time() - 7 * 86400
+          )
+          and on (instance)
+          (howdah_textfile_last_run_timestamp_seconds offset 1h)
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.rule }} (layer {{ $labels.layer }}) fired on {{ $labels.instance }} for the first time in 7 days"
+
+      # A rule name this exporter does not know: a newer Howdah than its list
+      # (howdah-events.jq), or somebody writes invented lines into the log.
+      - alert: HowdahUnknownRule
+        expr: |
+          time() - max by (instance, layer) (
+            howdah_last_seen_timestamp_seconds{rule="unknown", action!="excepted"}
+          ) < 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: "Events with an unknown rule name (layer {{ $labels.layer }}) on {{ $labels.instance }}"
+
+      # The log was cut, deleted or edited. A wrong logrotate setup (no
+      # "delaycompress") causes it too. Otherwise somebody removed lines.
+      - alert: HowdahLogGap
+        expr: time() - howdah_log_last_gap_timestamp_seconds < 3600
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Howdah log on {{ $labels.instance }} was cut, deleted or edited"
+
+      # The exporter cannot keep up, so the numbers and alerts are late.
+      - alert: HowdahLogBehind
+        expr: howdah_log_unread_bytes > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Howdah log on {{ $labels.instance }} grows faster than it can be read"
+
+      # More than 100 events in 5 minutes. Change 100 to fit your traffic.
+      - alert: HowdahBurst
+        expr: |
+          sum by (instance) (
+            increase(howdah_layer_events_total{action=~"log|block"}[5m])
+          ) > 100
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} Howdah events in 5 minutes on {{ $labels.instance }}"
+
+      # The heartbeat has not worked for 20 minutes (it runs every 5). A
+      # heartbeat that never worked reports 0, so this also catches that.
+      - alert: HowdahSilent
+        expr: time() - howdah_heartbeat_last_success_timestamp_seconds > 1200
+        labels:
+          severity: critical
+        annotations:
+          summary: "Howdah on {{ $labels.instance }} has gone silent"
+          description: "No self-test line for {{ $value | humanizeDuration }}. If howdah_heartbeat_web_ok is 0, Howdah does not see requests. If it is 1 and howdah_heartbeat_log_ok is 0, the log is broken."
+
+      # The metrics themselves are old or gone: the timers stopped, or the
+      # exporter cannot read the log.
+      - alert: HowdahMetricsStale
+        expr: |
+          time() - howdah_textfile_last_run_timestamp_seconds > 600
+          or
+          last_over_time(howdah_textfile_last_run_timestamp_seconds[1d])
+            unless howdah_textfile_last_run_timestamp_seconds
+          or
+          last_over_time(howdah_heartbeat_last_success_timestamp_seconds[1d])
+            unless howdah_heartbeat_last_success_timestamp_seconds
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Howdah metrics from {{ $labels.instance }} are old or missing"

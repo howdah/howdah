@@ -1,0 +1,20 @@
+[Unit]
+Description=Count Howdah events for Prometheus
+
+[Service]
+Type=oneshot
+User=howdah-monitor
+StateDirectory=howdah-monitor
+StateDirectoryMode=0700
+Environment=HOWDAH_LOG=/var/log/howdah/events.log
+Environment=HOWDAH_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
+# The exact "uri" values of your decoy pages, separated by spaces:
+#Environment="HOWDAH_DECOY_PATHS=/old-admin/login.php"
+ExecStart=/usr/local/bin/howdah-textfile
+TimeoutStartSec=100
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/prometheus/node-exporter
+PrivateNetwork=yes

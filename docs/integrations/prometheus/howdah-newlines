@@ -1,0 +1,113 @@
+#!/bin/sh
+# howdah-newlines LOG POSITION OUTFILE
+#
+# Copies the lines added to LOG since POSITION into OUTFILE, at most
+# HOWDAH_MAX_BYTES (4 MiB) of them, and prints four fields:
+#
+#   POSITION  the new position. This script keeps no state: the caller stores
+#             it together with its own results, in one atomic write, so that no
+#             line is counted twice.
+#   GAP       1: the text before POSITION is gone or was changed (the log was
+#             cut, deleted or edited), so lines may be missing. The log is
+#             then read again from its start.
+#   SHORT     lines left out because they are too short to be an event
+#   UNREAD    bytes still waiting: call again if this is not 0
+#
+#   POSITION ""     start at the beginning of LOG
+#   POSITION "end"  skip what is there now
+#
+# A position is "<offset>:<id>". The id is made of checksums of the file's first
+# line and of the last 1024 bytes before the offset. So it follows the text
+# through a rename (logrotate's default) and through copytruncate, and it
+# notices an edit. After a rename, the rest of the old file (LOG.1 or
+# LOG-20261230) is read first. It must still be uncompressed: use
+# "delaycompress".
+set -eu
+LC_ALL=C; export LC_ALL
+[ $# -eq 3 ] || { echo "usage: howdah-newlines LOG POSITION OUTFILE" >&2; exit 2; }
+log=$1 pos=$2 out=$3
+max=${HOWDAH_MAX_BYTES:-4194304}
+part="$out.part"
+trap 'rm -f "$part" "$out.short"' EXIT
+: > "$out"; short=0
+
+size_of() { wc -c < "$1" | tr -d ' '; }
+# bytes FILE START COUNT, without reading what comes before START
+bytes() { dd if="$1" bs=65536 skip=$(($2 / 65536)) count=$(($3 / 65536 + 2)) 2>/dev/null | tail -c +$(($2 % 65536 + 1)) | head -c "$3"; }
+sum() { cksum | tr ' ' '-' | tr -d '\n'; }
+# id_of FILE OFFSET
+id_of() {
+  _n=1024; [ "$2" -ge 1024 ] || _n=$2
+  printf '%s,%s' "$(head -c 8192 "$1" | head -n 1 | sum)" "$(bytes "$1" $(($2 - _n)) "$_n" | sum)"
+}
+readable() { case $1 in *.gz|*.xz|*.bz2|*.zst) return 1 ;; esac; [ -f "$1" ] && [ -r "$1" ]; }
+# newest_rotated: sets newest to the newest uncompressed rotated file, or ""
+newest_rotated() {
+  newest=
+  for r in "$log".[0-9]* "$log"-[0-9]*; do
+    readable "$r" || continue
+    if [ -z "$newest" ] || [ "$r" -nt "$newest" ]; then newest=$r; fi
+  done
+}
+
+# read_part FILE: append FILE's whole lines after $off to $out, move $off, set
+# rest to the bytes left in FILE.
+read_part() {
+  bytes "$1" "$off" "$max" > "$part"
+  got=$(size_of "$part") keep=$got
+  if [ "$got" -gt 0 ] && [ "$(tail -c 1 "$part" | od -An -tx1 | tr -d ' ')" != 0a ]; then
+    keep=$((got - $(tail -n 1 "$part" | wc -c)))
+    # one line longer than the limit is not an event: step over it
+    if [ "$keep" -eq 0 ] && [ "$got" -ge "$max" ]; then off=$((off + got)); keep=0; fi
+  fi
+  if [ "$keep" -gt 0 ]; then
+    # The names of the fields alone take 90 bytes. Without this, a log full of
+    # empty lines would keep the caller's JSON parser busy for minutes.
+    head -c "$keep" "$part" | tr -d "\000" | awk -v f="$out.short" 'length($0) >= 90 { print; next } { n++ } END { print n + 0 > f }' >> "$out"
+    short=$((short + $(cat "$out.short")))
+    off=$((off + keep))
+  fi
+  rest=0
+  if [ "$got" -ge "$max" ]; then rest=$(($(size_of "$1") - off)); fi
+}
+
+if [ -e "$log" ] && ! readable "$log"; then echo "howdah-newlines: cannot read $log" >&2; exit 1; fi
+
+gap=0 off=0 id= rest=0
+case $pos in
+  "") ;;
+  end) if [ -f "$log" ]; then off=$(size_of "$log"); fi ;;
+  *:*) off=${pos%%:*} id=${pos#*:}
+       case $off in *[!0-9]*|"") echo "howdah-newlines: bad position" >&2; exit 2 ;; esac ;;
+  *) echo "howdah-newlines: bad position" >&2; exit 2 ;;
+esac
+
+src=$log
+if [ "$pos" != end ]; then
+  if [ "$off" -gt 0 ]; then
+    src=
+    for f in "$log" "$log".[0-9]* "$log"-[0-9]*; do
+      readable "$f" || continue
+      if [ "$(size_of "$f")" -ge "$off" ] && [ "$(id_of "$f" "$off")" = "$id" ]; then src=$f; break; fi
+    done
+    if [ -z "$src" ]; then gap=1 off=0 src=$log; fi
+  elif [ -n "$pos" ]; then
+    # LOG was empty or missing last time. A rotated file that was not there
+    # then holds lines nobody has read.
+    newest_rotated
+    if [ -n "$newest" ] && [ "$(id_of "$newest" 0)" != "$id" ]; then src=$newest; fi
+  fi
+  if [ "$src" = "$log" ]; then
+    if [ -f "$log" ]; then read_part "$log"; fi
+  else
+    read_part "$src"
+    if [ "$rest" -eq 0 ]; then
+      src=$log off=0
+      if [ -f "$log" ]; then rest=$(size_of "$log"); fi
+    fi
+  fi
+fi
+
+if [ "$off" -gt 0 ]; then id=$(id_of "$src" "$off")
+else newest_rotated; id=; [ -z "$newest" ] || id=$(id_of "$newest" 0); fi
+printf '%s:%s %s %s %s\n' "$off" "$id" "$gap" "$short" "$rest"

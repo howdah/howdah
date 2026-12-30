@@ -1,0 +1,116 @@
+# /etc/vector/howdah.yaml - send Howdah's event log to three places.
+#
+#   archive     every line, unchanged: the copy the PHP user cannot edit
+#   alerts      Layer 3 and 4 and rules it does not know, at most 10 a minute per group
+#   statistics  every event, without the address: client_ip becomes a keyed
+#               hash, and path, reason and request id are left out
+#
+# "group" is the rule, or "decoy", or "unknown" for a rule name not in the list.
+#
+# Change the three uri values. The hash key is read from a file:
+#   install -d -m 0700 -o vector /etc/vector/secrets
+#   openssl rand -hex 32 > /etc/vector/secrets/howdah_ip_key   (owner vector, mode 0400)
+data_dir: /var/lib/vector
+
+secret:
+  files:
+    type: directory
+    path: /etc/vector/secrets
+    remove_trailing_whitespace: true
+
+sources:
+  howdah_log:
+    type: file
+    include: [/var/log/howdah/events.log]
+    # The position is kept in data_dir, and rename-based rotation is followed.
+    read_from: beginning
+    max_line_bytes: 65536
+
+transforms:
+  events:
+    type: remap
+    inputs: [howdah_log]
+    # A line that is not a Howdah event leaves here. The archive still gets it.
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      . = object!(parse_json!(string!(.message)))
+      if !is_string(.rule) || !is_string(.action) || !is_integer(.layer) { abort }
+      # The rule names of docs/log-schema.md. Anything else shares one group, so
+      # invented names cannot get around the limit below.
+      known = [
+        "max_parts", "max_files", "max_part_headers", "max_part_header_bytes", "max_field_name_len",
+        "max_filename_len", "parse_memory_budget", "malformed_multipart", "upload_progress_abuse",
+        "self_test", "max_input_vars", "max_input_nesting_depth", "max_input_key_bytes",
+        "max_request_headers", "max_request_header_bytes", "out_of_memory", "startup_fatal",
+        "fatal_recycle", "fastcgi_smuggle", "post_too_large", "nesting_budget",
+        "parse_memory_estimate", "nested_request", "aborted_include", "multipart_not_allowed",
+        "sql_injection", "path_traversal", "command_injection", "cgi_arg_injection",
+        "status_injection", "input_encoding",
+        "command_exec", "include", "eval", "unserialize", "phar", "ssrf", "include_wrapper",
+        "file_open", "input_reaches_sink", "sql_injection_at_query", "tls_scheme_case",
+        "phar_signature", "soap_request", "mysql_escape", "mail_injection", "preg_eval",
+        "create_function", "assert_string", "dangerous_callback", "xxe", "tls_verify",
+        "upload_exec", "unexpected_binary", "unexpected_egress", "php_write", "file_delete",
+        "secret_read", "risky_env"
+      ]
+      # The exact "uri" values of your decoy pages, if you have any. Anybody can
+      # cause their upload_exec lines, so they get a group of their own.
+      decoys = []
+      .group = "unknown"
+      if includes(known, .rule) { .group = .rule }
+      if .rule == "upload_exec" && includes(decoys, .uri) { .group = "decoy" }
+
+  serious:
+    type: filter
+    inputs: [events]
+    condition: ((int(.layer) ?? 0) >= 3 || .group == "unknown") && .action != "excepted"
+
+  serious_limited:
+    type: throttle
+    inputs: [serious]
+    key_field: "{{ group }}"
+    threshold: 10
+    window_secs: 60
+
+  no_address:
+    type: remap
+    inputs: [events]
+    source: |
+      # A plain hash of an IPv4 address can be undone by trying all of them.
+      # A keyed hash cannot, while the key stays here.
+      client = ""
+      if is_string(.client_ip) && .client_ip != "" {
+        client = encode_base16(hmac(string!(.client_ip), "SECRET[files.howdah_ip_key]"))
+      }
+      . = {"ts": .ts, "layer": .layer, "rule": .group, "action": .action, "version": .version, "client": client}
+
+sinks:
+  archive:
+    type: http
+    inputs: [howdah_log]
+    uri: https://logs.example.com/howdah/archive
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    compression: gzip
+    # Keep lines on disk while the archive is down, and move the read position
+    # only after the archive has answered.
+    acknowledgements: {enabled: true}
+    buffer: {type: disk, max_size: 536870912, when_full: block}
+
+  alerts:
+    type: http
+    inputs: [serious_limited]
+    uri: https://alerts.example.com/howdah
+    encoding: {codec: json}
+    framing: {method: newline_delimited}
+    batch: {timeout_secs: 1}
+    buffer: {type: memory, max_events: 500, when_full: drop_newest}
+
+  statistics:
+    type: http
+    inputs: [no_address]
+    uri: https://stats.example.com/howdah
+    encoding: {codec: json}
+    framing: {method: newline_delimited}
+    buffer: {type: memory, max_events: 5000, when_full: drop_newest}

@@ -18,7 +18,7 @@ const version = latest.title.match(/^Howdah ([\d.]+)/)?.[1];
   <section>
     <div class="wrap">
       <div class="latest">
-        <Drawing name="milestone" text={version} framed />
+        <Drawing name={latest.drawing ?? 'milestone'} text={version} framed />
         <div>
           <h2><a href={latest.href}>{latest.title}</a></h2>
           <p class="date"><time datetime={latest.date}>{fmt(latest.date)}</time></p>

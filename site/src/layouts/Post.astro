@@ -3,18 +3,19 @@
 // to the older and newer post. The page passes the text as the default slot.
 import Layout from './Layout.astro';
 import PageHead from '../components/PageHead.astro';
+import type { DrawingName } from '../components/Drawing.astro';
 import { posts, fmtDate } from '../data/posts';
-interface Props { title: string; description: string; path: string; heading: string; crumb: string; date: string }
-const { title, description, path, heading, crumb, date } = Astro.props;
+interface Props { title: string; description: string; path: string; heading: string; crumb: string; date: string; drawing?: DrawingName }
+const { title, description, path, heading, crumb, date, drawing } = Astro.props;
 const at = posts.findIndex((p) => p.href === path);
 const newer = at > 0 ? posts[at - 1] : undefined;
 const older = at >= 0 ? posts[at + 1] : undefined;
-// The milestone shows the version; the PHP2Shell explainer gets its own drawing.
+// The milestone shows the version. Other posts name a drawing, or get the jar.
 const version = path.match(/howdah-(\d+(?:-\d+)+)/)?.[1].replaceAll('-', '.');
 ---
 <Layout title={title} description={description} path={path}>
   <article class="post">
-    <PageHead title={heading} here={crumb} crumbs={[['Blog', '/blog/']]} drawing={version ? 'milestone' : 'jar'} text={version}>
+    <PageHead title={heading} here={crumb} crumbs={[['Blog', '/blog/']]} drawing={drawing ?? (version ? 'milestone' : 'jar')} text={version}>
       <p><time datetime={date}>{fmtDate(date)}</time></p>
     </PageHead>
     <div class="wrap prose"><slot /></div>

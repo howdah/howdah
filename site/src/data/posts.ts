@@ -1,7 +1,10 @@
 // Every blog post, newest first. The blog index and the older/newer links under
 // a post (layouts/Post.astro) read this list.
-export interface Post { href: string; title: string; date: string; summary: string }
+import type { DrawingName } from '../components/Drawing.astro';
+// `drawing` is for a post that is not about a release (those show the version).
+export interface Post { href: string; title: string; date: string; summary: string; drawing?: DrawingName }
 export const posts: Post[] = [
+  { href: '/blog/howdah-with-other-tools/', title: 'What can you do with a notebook? Howdah with fail2ban and other tools', date: '2026-12-30', drawing: 'ledger', summary: 'In log mode, Howdah notices things and does nothing about them. Other tools can. A walk through fourteen tested recipes, from a slow lane for scanners to a gate in your build, and what our own first versions got wrong.' },
   { href: '/blog/howdah-1-11/', title: 'Howdah 1.11: closing a way from PHP to root', date: '2026-12-30', summary: 'An opt-in setting stops programs that PHP starts from gaining rights through setuid; it also stops sudo and most local mail programs. PHP code that sets risky environment variables is logged. Versions since 1.4.0 could log a password in unexpected_binary lines: 1.11 fixes that, and the post says how to check your logs.' },
   { href: '/blog/howdah-1-10/', title: 'Howdah 1.10: choosing where PHP accepts uploads', date: '2026-12-24', summary: 'Refuse multipart bodies on every path you did not list, before PHP parses them (off by default). On Apache mod_php, two guards end a worker before damaged memory is used again (CVE-2026-151113, CVE-2026-150630). Broken text in requests is logged. The post says what can break on upgrade and what is not covered.' },
   { href: '/blog/howdah-1-9-1/', title: 'Howdah 1.9.1: correcting MySQL escaping on gb18030', date: '2026-12-23', summary: 'On a gb18030 connection, unpatched PHP can let a correctly escaped value end its SQL string (CVE-2026-151070). 1.9.1 corrects the escaping inside PHP, on by default, back to PHP 5.6.' },

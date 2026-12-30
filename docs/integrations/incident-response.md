@@ -139,20 +139,34 @@ earlier, reloads php-fpm, checks that it works, and puts the normal one back by 
 | File | Copy to |
 |---|---|
 | [`incident/howdah-shields`](incident/howdah-shields) | `/usr/local/sbin/howdah-shields`, mode 0755 |
-| [`incident/shields.conf`](incident/shields.conf) | `/etc/howdah/shields.conf`, mode 0600. Set the paths, the reload command and `CHECK_URL` |
+| [`incident/shields.conf`](incident/shields.conf) | `/etc/howdah/shields.conf`, mode 0600. Set the paths and the reload command |
 | [`incident/howdah.strict.toml`](incident/howdah.strict.toml) | `/etc/howdah/howdah.strict.toml`, mode 0644. An example to change |
 | [`incident/howdah-check-pool.conf`](incident/howdah-check-pool.conf) | the `pool.d` directory of php-fpm. A small pool for the check page |
-| [`incident/howdah-check-nginx.conf`](incident/howdah-check-nginx.conf) | the server block of the site in nginx |
+| [`incident/howdah-check-nginx.conf`](incident/howdah-check-nginx.conf) | `/etc/nginx/conf.d/`. A server on `127.0.0.1:8099`, only for the check page. Set the docroot |
 | [`incident/shields.cron`](incident/shields.cron) | `/etc/cron.d/howdah-shields`, mode 0644. Switches back |
 
-All owned by root, and so is `/etc/howdah` itself. Also put a small page at `CHECK_URL`,
-`/howdah-check.php` in the docroot, with `<?php echo "check";`. The heartbeat of the
-monitoring recipes uses the same page. `howdah-check` must be installed.
+All owned by root, and so is `/etc/howdah` itself; the script refuses to run if others can
+write there. Copy [`howdah-check.php`](prometheus/howdah-check.php), a page that does nothing,
+into your docroot. `howdah-check` must be installed. In the pool file, use the PHP user of your
+site: this pool writes to the same event log.
+
+Load the new parts, php-fpm first, and check the page:
+
+```sh
+sudo php-fpm8.3 -t && sudo systemctl reload php8.3-fpm
+sudo nginx -t && sudo systemctl reload nginx
+HOWDAH_CHECK_PARTS=1 howdah-check web http://127.0.0.1:8099/howdah-check.php   # flagged
+sudo howdah-shields status                                                    # down
+```
 
 **Why a pool of its own?** You will need this script when the site is overloaded. If the
 check page shares the workers of the site, it gives no answer then. In the lab, with all
 workers of the site busy, the check through its own pool still worked. It sees the same
 Howdah config, because php-fpm reads that once for all pools.
+
+**Leave the heartbeat on the site itself.** The [heartbeat](monitoring.md) of the monitoring
+recipes asks for the same page through the site, `http://127.0.0.1/howdah-check.php`, and so
+through the pool of the site. Aimed at port 8099 it would prove nothing about that pool.
 
 ### Prepare the strict file
 
@@ -182,6 +196,7 @@ So `shields.conf` pauses that jail before the switch and resumes it afterwards:
 ```sh
 fail2ban-client set howdah addignoreip 0.0.0.0/0     # and ::/0
 fail2ban-client set howdah delignoreip 0.0.0.0/0     # and ::/0, after switching back
+fail2ban-client get howdah ignoreip                  # neither of them may be left
 ```
 
 Lines from the pause are not counted later. Your own `ignoreip` entries stay, and so does
@@ -192,8 +207,14 @@ ban without the pause, and to none with it.
 
 - If you do not use that jail, set `ON_UP` and `ON_DOWN` to `''`. If you use another tool
   or jail that counts `block` lines, put its commands there. The script does not switch if
-  `ON_UP` fails. If `ON_DOWN` fails, cron tries again every minute.
-- A restart of fail2ban while shields are up ends the pause.
+  `ON_UP` fails. Each command may take 30 seconds.
+- If `ON_DOWN` fails, cron tries again every minute until it works. That also happens while
+  you have stopped fail2ban on purpose: start it again, or remove
+  `/var/lib/howdah-shields/paused` if you no longer use it.
+- **A restart or reload of fail2ban, or a reboot, ends the pause.** Cron runs `ON_UP` again
+  every minute while shields are up, so there is a gap of up to a minute in which a visitor can
+  be banned. If fail2ban's database is missing too, it reads the last ten minutes of the log
+  again when it starts, and can ban for lines from the pause.
 - Bans from before the pause stay.
 - CrowdSec with the scenario of the README has the same problem. Pausing it is not
   tested here.
@@ -204,9 +225,10 @@ ban without the pause, and to none with it.
 howdah-shields up 30m      # s, m or h; at most 24h
 howdah-shields status
 howdah-shields down        # earlier than planned
+howdah-shields accept      # only if somebody edited howdah.toml meanwhile: keep the edit
 ```
 
-The exit code is 0 when it is done and checked, 1 when it was not done, and 3 when it was
+The exit code is 0 when it is done and checked, 1 when it was not done or needs you, and 3 when it was
 done but the check page gave no answer.
 
 ```
@@ -238,11 +260,17 @@ that your installed Howdah is too old to know. So:
   script says `not confirmed`, and the exit code is 3. Cron still ends it on time.
 - **Switching back does not depend on the script still running.** The end time is in
   `/var/lib/howdah-shields`, and cron looks every minute. An empty or damaged end time
-  counts as over. If the disk is full, `up` refuses. If the cron job has not run in the
+  counts as over, and a lost file in that directory does not end the period.
+  If the disk is full, `up` refuses. If the cron job has not run in the
   last 3 minutes, `up` refuses. It can take up to a minute longer than you asked.
+- **Your normal file is kept twice**, in `/var/lib/howdah-shields/normal.toml` and as
+  `/etc/howdah/howdah.toml.before-shields`, with its digest. The script restores only a copy
+  that is complete. If neither is, it stays strict and says so every minute. Then put your
+  file back by hand and run `howdah-shields accept`.
 - **If somebody edits `howdah.toml` meanwhile**, for example a deploy or a config management
-  tool, the script does not overwrite it. It says so, stops, and leaves the decision to
-  you. The strict settings can then stay, so read cron's mail.
+  tool, the script does not overwrite it. The edited file stays, and the ban tool stays paused,
+  until you decide. Cron reports it every minute, so read cron's mail. Put your normal file
+  back, or keep the edit, then run `howdah-shields accept`.
 
 **A reload has a cost.** By default php-fpm drops requests that are running when it
 reloads. In our test, a slow page got a 502. With `process_control_timeout = 10s` in the
@@ -286,12 +314,18 @@ runs as the PHP user, which must not be able to change Howdah's config.
   `/etc/php-fpm.d`, user `apache`), and SELinux may stop php-fpm from reading a new file or
   socket.
 
-**Undo:** `howdah-shields down`, then remove the files from the table (first take
-the nginx part out and reload nginx), the check page and `/var/lib/howdah-shields`. Keep
-the check page and its pool if the heartbeat uses them.
+**Undo,** in this order:
+
+1. `howdah-shields down`, then `howdah-shields status` must say `down`.
+2. `fail2ban-client get howdah ignoreip` must not list `0.0.0.0` or `::`.
+3. Remove `/etc/cron.d/howdah-shields`, `/usr/local/sbin/howdah-shields`, `shields.conf`,
+   `howdah.strict.toml` and `/var/lib/howdah-shields`.
+4. Remove `howdah-check-nginx.conf`, run `nginx -t` and reload nginx.
+5. Remove `howdah-check-pool.conf`, run `php-fpm8.3 -t` and reload php-fpm.
+6. Remove `howdah-check.php` too, unless the heartbeat uses it.
 
 ## Test these recipes
 
 `lab/integration/incident_recipes.sh` runs all three with Howdah 1.11.0, php-fpm 8.3,
-nginx, cron and fail2ban in throwaway containers, also with all php-fpm workers busy and
-with a full disk. It needs Docker.
+nginx, cron and fail2ban in throwaway containers, also with all php-fpm workers busy, with a
+full disk, with damaged state files, and with a fail2ban that is frozen or restarted. It needs Docker.

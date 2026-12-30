@@ -265,6 +265,11 @@ decoy jail counts as one kind of finding too. The list action comes from recipe 
 - Three different texts in one form can still do it, for example on a forum about
   security. That is why the reaction is the slow lane.
 
+**Undo it.** Remove `jail.d/howdah-mix.conf` and run `fail2ban-client reload`. That ends the
+four jails and empties their nginx list. Then remove `filter.d/howdah-mix.conf` and
+`/etc/nginx/howdah/howdah-mix.list`. If you left out `howdah-suspect`, you may want it back. To
+remove the slow lane as well, continue with the undo of recipe 1.
+
 ## 5. CrowdSec: captcha for a suspicion, ban for a proof
 
 These use the parser and acquisition from [README.md](README.md#crowdsec).
@@ -313,8 +318,16 @@ What the lab's agent decided:
 - An attacker whose value matches no input pattern (`1 OR 1=1`) is not seen by
   `howdah-probe-then-sink`. Recipe 2 sees that one.
 
-**Undo it.** Remove the scenarios and reload CrowdSec, then remove the profiles. `cscli decisions delete --ip 203.0.113.5`
-lets one address go.
+**Undo it.** Keep this order, so that no mild alert meets the default profile:
+
+1. Remove the three scenarios, `parsers/s01-parse/howdah-decoy.yaml` and
+   `acquis.d/howdah-decoy.yaml`, then reload CrowdSec.
+2. Remove `/etc/crowdsec/profiles.yaml.local`, or only the two `howdah_` documents if you had
+   that file before, and reload CrowdSec again.
+3. `cscli allowlists delete howdah-safe`, unless something else uses it.
+
+The parser and acquisition from the README stay for the basic setup. Decisions run until they
+end; `cscli decisions delete --ip 203.0.113.5` lets one address go.
 
 ## Who was not touched in the lab
 

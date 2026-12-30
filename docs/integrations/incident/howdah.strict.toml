@@ -10,7 +10,7 @@ max_parts = 500                 # must be below CHECK_PARTS (600) of howdah-shie
 
 [body_gate]
 mode = "block"                  # no uploads while shields are up
-multipart_paths = ["/howdah-check.php"]   # the page that howdah-shields and the heartbeat use
+multipart_paths = ["/howdah-check.php"]   # the path that howdah-shields and the heartbeat use
 
 [inspect]
 mode = "block"                  # refuses text that looks like SQL and so on, also from honest visitors:

@@ -41,7 +41,8 @@ quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # 1. The events. jq only says which lines match; awk copies them byte for byte, also
 # when they are not valid UTF-8. Both read one snapshot, because the log grows. Values
 # go to jq as data (--arg).
-tmp=$(mktemp -d); trap 'rm -rf "${tmp:?}"' EXIT
+tmp=$(mktemp -d "$out.tmp.XXXXXX")   # beside --out: /tmp is often a small RAM disk
+trap 'rm -rf "${tmp:?}"' EXIT; trap 'exit 130' INT TERM HUP
 awk 1 "$@" > "$tmp/all"      # awk 1 also ends a last line that has no newline
 pick() { # pick FILTER [JQ ARGS]: the lines whose event passes the filter
   filter=$1; shift
@@ -73,7 +74,10 @@ echo "Scan: $(jq -r '.summary | "\(.findings) finding(s) in \(.files) file(s)"' 
 # 3. The file of the event: the scan finding with the same digest.
 jq --argjson s "$shas" '[.findings[] | select(.sha256 as $d | $s | index($d)) | select(.check == "php-in-upload-dir") | .path] | unique' \
   "$out/scan.json" > "$out/match.json"
-finish() { (cd "$out" && sha256sum -- *.json* *.txt 2>/dev/null > SHA256SUMS); echo "Evidence: $out"; exit "$1"; }
+finish() {
+  (cd "$out"; set -- *.json*; [ ! -f dry-run.txt ] || set -- "$@" dry-run.txt; sha256sum -- "$@" > SHA256SUMS)
+  echo "Evidence: $out"; exit "$1"
+}
 n=$(jq length "$out/match.json")
 if [ "$n" = 0 ]; then
   echo "No PHP file in the upload directory has the digest of the event."

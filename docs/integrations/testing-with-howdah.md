@@ -119,17 +119,18 @@ sees the call. Its events fall in two groups:
 [OWASP ZAP](https://www.zaproxy.org/): crawl the site, then send SQL injection probes. The
 ZAP *baseline* scan is not enough here, because it only looks and sends no probes. Put
 the application and ZAP in a network that has no way out, so that a wrong address in the
-plan cannot reach anybody else:
+plan cannot reach anybody else. Copy the plan and [`ci/reached.php`](ci/reached.php) to
+`ci/howdah/` in your repository, and run this from the top of it:
 
 ```sh
 docker network create --internal scan-net
-# your application, with howdah-ci.toml and its log on a volume, as "app" port 8000
-docker run -d --name app --network scan-net ... your-test-image
-mkdir -p out && chmod 777 out
-docker run --rm --network scan-net -v "$PWD/zap-plan.yaml:/zap/zap-plan.yaml:ro" \
+mkdir -p out events && chmod 777 out events
+# your application as "app", port 8000, with howdah-ci.toml and howdah.log = /events/events.log
+docker run -d --name app --network scan-net -v "$PWD/events:/events" ... your-test-image
+docker run --rm --network scan-net -v "$PWD/ci/howdah/zap-plan.yaml:/zap/zap-plan.yaml:ro" \
   -v "$PWD/out:/zap/wrk" ghcr.io/zaproxy/zaproxy:2.17.1 \
   zap.sh -cmd -silent -autorun /zap/zap-plan.yaml
-php reached.php events.log
+php ci/howdah/reached.php events/events.log
 ```
 
 The lab application has two pages that do the same thing. `careless.php` puts `?id=` into

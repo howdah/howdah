@@ -3,6 +3,7 @@
 #
 #   howdah-shields up 30m [--from-alert] [--no-check]    s, m or h; at most 24h
 #   howdah-shields down                     switch back now
+#   howdah-shields accept                   the live file was edited: keep it, forget the old one
 #   howdah-shields status
 #   howdah-shields tick                     run by cron every minute; switches back
 #
@@ -10,7 +11,7 @@
 # --from-alert: for a monitoring system. It never extends a running period, and
 # it does nothing until COOLDOWN_MIN minutes after the last one ended.
 # --no-check: switch even if the check page gives no answer now.
-# Exit: 0 done, 1 not done, 3 done but the check page gave no answer.
+# Exit: 0 done, 1 not done or a person is needed, 3 done but the check page gave no answer.
 set -u
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH
@@ -19,14 +20,17 @@ STATE=/var/lib/howdah-shields
 COOLDOWN_MIN=120
 CHECK_PARTS=600
 MAX=86400
+HOOK_MAX=30
 
 say() { echo "howdah-shields: $*"; command -v logger >/dev/null && logger -t howdah-shields -- "$*" 2>/dev/null; :; }
-die() { say "$*" >&2; exit 1; }
+warn() { say "$*" >&2; }
+die() { warn "$*"; exit 1; }
 now() { date +%s; }
+to_disk() { sync "$@" 2>/dev/null || sync; }
 # Write a state file in full or not at all: a full disk must not leave it empty.
 put() {
   printf '%s\n' "$2" 2>/dev/null > "$STATE/$1.new" && [ "$(cat "$STATE/$1.new")" = "$2" ] &&
-    mv -f "$STATE/$1.new" "$STATE/$1" && return 0
+    to_disk "$STATE/$1.new" && mv -f "$STATE/$1.new" "$STATE/$1" && return 0
   rm -f "${STATE:?}/${1:?}.new"; return 1
 }
 # The time in a state file; 0 if it is missing, empty, damaged or too far ahead.
@@ -37,9 +41,28 @@ time_in() {
   [ "$v" -le $(($(now) + MAX + 60)) ] || v=0
   echo "$v"
 }
-# a regular file, owned by root, that nobody else can write
-trusted() { [ -n "$(find "$1" -prune -type f -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]; }
+# owned by root, and nobody else can write: a file (f) or a directory (d)
+trusted() { [ -n "$(find "$2" -prune -type "$1" -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
+# FILE has the digest stored in state file NAME; false if NAME is missing or damaged
+has_sum() { w=$(head -c 65 "$STATE/$2" 2>/dev/null); [ ${#w} = 64 ] && [ -f "$1" ] && [ "$(sum "$1")" = "$w" ]; }
+
+# A period is on record while any of these files is there. One lost file is no end.
+on_record() { [ -e "$STATE/until" ] || [ -e "$STATE/strict.sum" ] || [ -e "$STATE/normal.sum" ]; }
+live_is_strict() { cmp -s "$LIVE" "$STRICT" || has_sum "$LIVE" strict.sum; }
+live_is_normal() { c=$(good_copy) && cmp -s "$LIVE" "$c"; }
+# Print the name of a copy of the normal file that is certainly complete.
+good_copy() {
+  for c in "$STATE/normal.toml" "$COPY2"; do
+    ! has_sum "$c" normal.sum || { echo "$c"; return 0; }
+  done
+  # the digest itself is damaged: two equal copies on two paths will do
+  w=$(head -c 65 "$STATE/normal.sum" 2>/dev/null)
+  case "$w" in *[!0-9a-f]*) w='' ;; esac
+  [ ${#w} != 64 ] && [ -s "$COPY2" ] && cmp -s "$STATE/normal.toml" "$COPY2" && echo "$COPY2"
+}
+forget() { rm -f "${STATE:?}/until" "${STATE:?}/strict.sum" "${STATE:?}/normal.sum" "${COPY2:?}"; }
+
 # Would the installed php-fpm accept this file? An unknown key, for example one from
 # a newer Howdah, makes Howdah ignore the whole file, so ask before switching.
 accepted() {
@@ -48,10 +71,19 @@ accepted() {
 }
 # Same directory and then rename, so php-fpm never sees half a file.
 install_file() {
-  cp -p "$1" "$LIVE.new.$$" && cmp -s "$1" "$LIVE.new.$$" && mv -f "$LIVE.new.$$" "$LIVE" && return 0
+  cp -p "$1" "$LIVE.new.$$" && cmp -s "$1" "$LIVE.new.$$" && to_disk "$LIVE.new.$$" &&
+    mv -f "$LIVE.new.$$" "$LIVE" && return 0
   rm -f "${LIVE:?}.new.$$"; return 1
 }
-reload() { "$FPM" -t >/dev/null 2>&1 && sh -c "$RELOAD" 9>&-; }
+# A command from shields.conf, with a time limit: a frozen program must not hold the lock.
+run() { timeout -k 5 "$1" sh -c "$2" >/dev/null 2>&1 9>&-; }
+# After a reload, php-fpm waits up to process_control_timeout for running requests
+# before it starts again with the new file.
+drain() {
+  t=$("$FPM" -tt 2>&1 | sed -n 's/.*process_control_timeout = \([0-9]*\)s*$/\1/p' | head -n 1)
+  echo "${t:-0}"
+}
+reload() { "$FPM" -t >/dev/null 2>&1 && run $(($(drain) + 30)) "$RELOAD"; }
 
 # Which config is live? Send CHECK_PARTS empty form fields. The strict file refuses
 # that many (max_parts below CHECK_PARTS), the normal file does not. Prints strict,
@@ -66,11 +98,8 @@ live() {
     *) echo none ;;
   esac
 }
-# After a reload, php-fpm waits up to process_control_timeout for running requests
-# before it starts again with the new file. Allow for that, plus 15 seconds.
 wait_for() {
-  t=$("$FPM" -tt 2>&1 | sed -n 's/.*process_control_timeout = \([0-9]*\)s*$/\1/p' | head -n 1)
-  end=$(($(now) + ${t:-0} + 15))
+  end=$(($(now) + $(drain) + 15))
   while :; do
     got=$(live); [ "$got" != "$1" ] || return 0
     [ "$(now)" -lt "$end" ] || return 1
@@ -81,27 +110,54 @@ wait_for() {
 # ON_UP ran; run ON_DOWN. The marker stays if it fails, and cron tries again.
 resume() {
   [ -f "$STATE/paused" ] || return 0
-  if sh -c "$ON_DOWN" >/dev/null 2>&1 9>&-; then rm -f "${STATE:?}/paused"
-  else say 'ON_DOWN failed (is your ban tool still paused?); cron tries again' >&2; return 1; fi
+  if live_is_strict; then warn 'the strict file is live, so ON_DOWN has to wait'; return 1; fi
+  if run $HOOK_MAX "$ON_DOWN"; then rm -f "${STATE:?}/paused"
+  else warn 'ON_DOWN failed (is your ban tool stopped, or still paused?); cron tries again'; return 1; fi
+}
+# A restart or reload of fail2ban ends the pause, so cron repeats ON_UP while shields are up.
+pause_again() {
+  [ ! -f "$STATE/paused" ] || [ -z "$ON_UP" ] || run $HOOK_MAX "$ON_UP" ||
+    { warn 'ON_UP failed; cron tries again'; return 1; }
 }
 
 down() {
-  [ -f "$STATE/until" ] || { say 'shields are not up'; resume; return; }
-  if [ "$(sum "$LIVE")" != "$(cat "$STATE/strict.sum")" ] && ! cmp -s "$LIVE" "$STATE/normal.toml"; then
-    mv "$STATE/until" "$STATE/until.abandoned"
-    say "$LIVE was edited while shields were up. Not touched; your old file is $STATE/normal.toml. Decide by hand." >&2
-    resume; return 1
+  if ! on_record; then
+    if live_is_strict; then
+      warn "$LIVE is the strict file, but no switch is on record. Put your normal file back by hand, then reload php-fpm."
+      return 1
+    fi
+    say 'shields are not up'; resume; return
   fi
-  accepted "$STATE/normal.toml" || { say 'staying strict' >&2; return 1; }
-  cmp -s "$LIVE" "$STATE/normal.toml" || install_file "$STATE/normal.toml" || { say "cannot write $LIVE" >&2; return 1; }
-  reload || { say 'reload failed; will try again' >&2; return 1; }
-  rm -f "${STATE:?}/until"; put last-down "$(now)" || say "cannot write $STATE" >&2
+  if ! live_is_normal; then
+    if ! live_is_strict; then
+      warn "$LIVE was edited while shields were up. Not touched, and your ban tool stays paused. Copies of your old file: $STATE/normal.toml, $COPY2. Decide by hand; to keep the live file, run: howdah-shields accept"
+      return 1
+    fi
+    good=$(good_copy) || {
+      warn "STAYING STRICT: no copy of your normal file is complete ($STATE/normal.toml, $COPY2). Put your normal file at $LIVE by hand, then run: howdah-shields accept"
+      return 1
+    }
+    accepted "$good" || { warn 'staying strict'; return 1; }
+    install_file "$good" || { warn "cannot write $LIVE; staying strict"; return 1; }
+  fi
+  reload || { warn 'reload failed; will try again'; return 1; }
   rc=0
   if wait_for normal; then say 'shields down, normal config is live'
-  elif [ "$got" = none ]; then rc=3; say "shields down, but $CHECK_URL gave no answer, so this is not confirmed" >&2
-  else rc=1; say "the normal file is back, but the check of $CHECK_URL says: $got" >&2; fi
+  elif [ "$got" = none ]; then rc=3; warn "shields down, but $CHECK_URL gave no answer, so this is not confirmed"
+  elif [ "$got" = strict ]; then warn "the normal file is back, but $CHECK_URL still shows the strict one; cron tries again"; return 1
+  else rc=1; warn "the normal file is back, but the check of $CHECK_URL says: $got"; fi
+  forget; put last-down "$(now)" || warn "cannot write $STATE"
   resume || rc=1
   return $rc
+}
+
+accept() {
+  on_record || die 'nothing to accept: no switch is on record'
+  ! live_is_strict || die "$LIVE is still the strict file. Not accepted."
+  accepted "$LIVE" || die 'not accepted'
+  reload || die 'reload failed. Not accepted.'
+  forget; put last-down "$(now)" || warn "cannot write $STATE"
+  say "shields are over; $LIVE stays as it is now"; resume
 }
 
 up() {
@@ -113,8 +169,9 @@ up() {
   for o in "$@"; do
     case "$o" in --from-alert) alert=1 ;; --no-check) check=0 ;; *) die "unknown option: $o" ;; esac
   done
-  if [ -f "$STATE/until" ]; then
+  if on_record; then
     [ $alert = 0 ] || { say 'already up; an alert does not extend it'; return 0; }
+    live_is_strict || die 'a switch is on record, but the strict file is not live. Run: howdah-shields down'
     put until $(($(now) + n)) || die "cannot write $STATE; the end time is as before"
     say "already up; now until $(date -d "@$(time_in until)")"; return 0
   fi
@@ -124,7 +181,8 @@ up() {
   [ $(($(now) - $(time_in last-tick))) -lt 180 ] ||
     die 'the cron job has not run in the last 3 minutes, so nothing would switch back. Not switching.'
   [ ! -L "$LIVE" ] || die "$LIVE is a symlink; point LIVE at the real file"
-  trusted "$STRICT" || die "$STRICT must be a regular file owned by root and not writable by others"
+  trusted f "$STRICT" || die "$STRICT must be a regular file owned by root and not writable by others"
+  ! live_is_strict || die "$LIVE is already the strict file. Nothing to switch."
   "$FPM" -i 2>/dev/null | grep -Fxq "Rules file (howdah.config) => $LIVE" || die "php-fpm does not read $LIVE"
   accepted "$LIVE" || die 'fix the live file first'
   accepted "$STRICT" || die 'nothing was changed'
@@ -135,40 +193,66 @@ up() {
     *) die "the check of $CHECK_URL must show Howdah and no block before the switch, but says: $got. Not switching." ;;
   esac
 
-  cp -p "$LIVE" "$STATE/normal.toml" && cmp -s "$LIVE" "$STATE/normal.toml" &&
-    put strict.sum "$(sum "$STRICT")" || die 'cannot save the state'
-  # Written before the switch: if this script dies half way, the cron job undoes it.
-  put until $(($(now) + n)) || die 'cannot save the state'
+  # Two copies of the normal file, in two directories, on disk before the switch. The
+  # end time too: if this script dies half way, the cron job undoes it.
+  { cp -p "$LIVE" "$STATE/normal.toml" && cp -p "$LIVE" "$COPY2" && put normal.sum "$(sum "$LIVE")" &&
+    has_sum "$STATE/normal.toml" normal.sum && has_sum "$COPY2" normal.sum &&
+    to_disk "$STATE/normal.toml" "$COPY2" && put strict.sum "$(sum "$STRICT")" &&
+    put until $(($(now) + n)) && to_disk "$STATE" "${LIVE%/*}"; } 2>/dev/null ||
+    { forget; die 'cannot save the state. Not switching.'; }
   if [ -n "$ON_UP" ]; then
-    put paused 1 && sh -c "$ON_UP" >/dev/null 2>&1 9>&- ||
-      { rm -f "${STATE:?}/until"; resume; die 'ON_UP failed, see shields.conf. Not switching.'; }
+    put paused 1 && run $HOOK_MAX "$ON_UP" || { forget; resume; die 'ON_UP failed, see shields.conf. Not switching.'; }
   fi
   if install_file "$STRICT" && reload; then
     wait_for strict && { say "shields up until $(date -d "@$(time_in until)")"; return 0; }
     # No answer is not a wrong answer: php-fpm accepted the file and reloaded.
     [ "$got" != none ] || {
-      say "shields up until $(date -d "@$(time_in until)"), but $CHECK_URL gave no answer, so this is not confirmed" >&2
+      warn "shields up until $(date -d "@$(time_in until)"), but $CHECK_URL gave no answer, so this is not confirmed"
       return 3
     }
   fi
-  say 'the strict config did not become live; switching back' >&2; down; return 1
+  warn 'the strict config did not become live; switching back'; down; return 1
+}
+
+status() {
+  if ! on_record; then
+    if live_is_strict; then echo "no switch is on record, but $LIVE is the strict file: put your normal file back"; return 1; fi
+    [ ! -f "$STATE/paused" ] || { echo 'down, but ON_DOWN has not worked yet: your ban tool may still be paused'; return 1; }
+    echo down; return
+  fi
+  if live_is_strict; then
+    if [ "$(time_in until)" -gt "$(now)" ]; then echo "up until $(date -d "@$(time_in until)")"
+    else echo 'up, the end time is over or damaged: cron switches back within a minute'; fi
+    good_copy >/dev/null || { echo "NO GOOD COPY of your normal file: it cannot switch back by itself"; return 1; }
+  elif live_is_normal; then echo 'switching back is not finished: cron tries again'; return 1
+  else echo "unclear: $LIVE was edited while shields were up. Run down for details, or accept to keep it"; return 1; fi
+}
+
+tick() {
+  put last-tick "$(now)" || warn "cannot write $STATE"
+  if on_record; then
+    if [ "$(now)" -lt "$(time_in until)" ] && live_is_strict; then
+      good_copy >/dev/null || warn 'no copy of your normal file is complete; see howdah-shields status'
+      pause_again
+    else down; fi
+  elif live_is_strict; then down
+  else resume; fi
 }
 
 [ "$(id -u)" = 0 ] || die 'run as root'
-trusted "$SETTINGS" || die "$SETTINGS must exist, owned by root and not writable by others"
+trusted d "${SETTINGS%/*}" || die "${SETTINGS%/*} must be owned by root and not writable by others"
+trusted f "$SETTINGS" || die "$SETTINGS must exist, owned by root and not writable by others"
 . "$SETTINGS"
 : "${LIVE:?}" "${STRICT:?}" "${FPM:?}" "${RELOAD:?}" "${CHECK_URL:?}" "${ON_UP?}" "${ON_DOWN?}"
+trusted d "${LIVE%/*}" || die "${LIVE%/*} must be owned by root and not writable by others"
+COPY2=$LIVE.before-shields
 mkdir -p "$STATE" || exit 1
 exec 9> "$STATE/lock"
 case "${1:-}" in
   up) flock -w 30 9 || die 'busy'; shift; up "$@" ;;
   down) flock -w 30 9 || die 'busy'; down ;;
-  tick) flock -n 9 || exit 0
-    put last-tick "$(now)" || say "cannot write $STATE" >&2
-    if [ -f "$STATE/until" ]; then [ "$(now)" -lt "$(time_in until)" ] || down
-    else resume; fi ;;
-  status) if [ ! -f "$STATE/until" ]; then echo down
-    elif [ "$(time_in until)" = 0 ]; then echo 'up, the end time is damaged: cron switches back within a minute'
-    else echo "up until $(date -d "@$(time_in until)")"; fi ;;
-  *) sed -n '4,7p' "$0" >&2; exit 2 ;;
+  accept) flock -w 30 9 || die 'busy'; accept ;;
+  tick) flock -n 9 || exit 0; tick ;;
+  status) status ;;
+  *) sed -n '4,8p' "$0" >&2; exit 2 ;;
 esac

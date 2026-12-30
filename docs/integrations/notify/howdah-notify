@@ -3,20 +3,23 @@
 #
 # Run it every minute. The first event is sent at the next run. After that, at
 # most one message per HOWDAH_NOTIFY_INTERVAL seconds goes out, and everything
-# in between is added up in it. Only a Layer 4 event does not wait behind a
-# message about something else, so noise cannot hold it back: at most two
-# messages per interval in all. A failed send is tried again at the next run.
+# in between is added up in it. Only a Layer 4 event or a problem with the log
+# does not wait behind a message about something else, so noise cannot hold it
+# back: at most two messages per interval in all. A failed send is tried again
+# at the next run.
 #
-# Counted: every "block", Layer 3 "log", and every Layer 4 line, proposals
-# included. Not counted: "excepted", Layer 1 and 2 "log", Layer 3 proposals.
+# Counted: every "block", Layer 3 "log", every Layer 4 line with proposals, and
+# decoy pages (HOWDAH_DECOY_PATHS, as in howdah-textfile) as a group of their
+# own. Not counted: "excepted", Layer 1 and 2 "log", Layer 3 proposals.
 #
-# Needs jq, curl and howdah-newlines. Run it as a user that can read the log,
-# never as the PHP user and not from [log] exec.
+# Needs jq, curl, howdah-newlines and howdah-events.jq. Run it as a user that
+# can read the log, never as the PHP user and not from [log] exec.
 set -eu
 umask 077
 LOG=${HOWDAH_LOG:-/var/log/howdah/events.log}
 STATE_DIR=${HOWDAH_NOTIFY_STATE_DIR:-/var/lib/howdah-notify}
 NEWLINES=${HOWDAH_NEWLINES:-howdah-newlines}
+LIB=${HOWDAH_LIB:-/usr/local/share/howdah-monitor}
 FORMAT=${HOWDAH_NOTIFY_FORMAT:?set HOWDAH_NOTIFY_FORMAT to ntfy or webhook}
 URL=${HOWDAH_NOTIFY_URL:?set HOWDAH_NOTIFY_URL}
 TOPIC=${HOWDAH_NOTIFY_TOPIC:-}
@@ -35,55 +38,85 @@ body="$STATE_DIR/body.json"
 trap 'rm -f "$new" "$state.tmp" "$body"' EXIT
 
 # First run: start at the end of the log, do not report old events.
-[ -s "$state" ] || echo '{"pos":"end","sent":0,"sent4":0,"groups":{}}' > "$state"
-res=$("$NEWLINES" "$LOG" "$(jq -r .pos "$state")" "$new")
+[ -s "$state" ] || echo '{"pos":"end","sent":0,"sent4":0,"unreadable_sent":0,"groups":{},"problems":{},"seen":{}}' > "$state"
 
-# Add the new lines to the waiting groups, and store them with the position.
-jq -nR --slurpfile old "$state" --arg pos "${res% *}" '
-  $old[0] | .pos = $pos
-  | reduce inputs as $line (.;
-      ($line | sub("\\A[^{]*"; "") | (fromjson? // null)) as $e
-      | if ($e | type) != "object" then . else
-          (if ($e.rule | type == "string" and test("\\A[a-z][a-z0-9_]{0,63}\\z")) then $e.rule else "invalid" end) as $rule
-          | (if ($e.layer | type == "number" and . >= 1 and . <= 9 and . == floor) then $e.layer else 0 end) as $layer
-          | ($e.reason | type == "string" and startswith("proposed: ")) as $proposed
-          | if $e.action == "block"
-               or ($e.action == "log" and ($layer >= 4 or ($layer == 3 and ($proposed | not))))
-            then
-              "\($rule) \($e.action) \($layer)" as $k
-              | (if .groups[$k] or (.groups | length) < 100 then $k else "other \($e.action) \($layer)" end) as $k
-              | .groups[$k].n += 1
-              | (.groups[$k].path) |= (. // ($e.uri | if type == "string" then .[0:200] else "" end))
-              | if (.groups[$k].ips | length) < 1000 and ($e.client_ip | type) == "string"
-                then .groups[$k].ips[$e.client_ip[0:64]] = 1 else . end
-            else . end
-        end)
-' "$new" > "$state.tmp"
-mv "$state.tmp" "$state"
+# Add the new lines to the waiting groups and store them with the position,
+# one part of the log at a time (see howdah-textfile).
+start=$(date +%s)
+while :; do
+  if ! res=$("$NEWLINES" "$LOG" "$(jq -r .pos "$state")" "$new"); then
+    # tell it at once, then once an hour for as long as it lasts
+    jq --argjson now "$start" 'if $now - .unreadable_sent >= 3600 then .problems.unreadable = 1 else . end' "$state" > "$state.tmp"
+    mv "$state.tmp" "$state"
+    break
+  fi
+  read -r pos gap short unread <<END
+$res
+END
+  jq -nR -L "$LIB" --slurpfile old "$state" --arg pos "$pos" --argjson gap "$gap" --argjson unread "$unread" \
+    --arg decoys "${HOWDAH_DECOY_PATHS:-}" 'include "howdah-events";
+    (now | floor) as $now | ($decoys | split(" ") | map(select(. != ""))) as $decoys
+    | $old[0] | .pos = $pos
+    | if $gap == 1 then .problems.gap += 1 else . end
+    | if $unread > 0 then .problems.behind = 1 else del(.problems.behind) end
+    | reduce inputs as $line (.;
+        ($line | event($now; $decoys)) as $e
+        | if $e != null and ($e.action == "block" or ($e.action != "excepted" and ($e.layer == "decoy" or $e.rule == "unknown"))
+            or ($e.layer >= "4" and $e.layer <= "9" and $e.action != "excepted")
+            or ($e.layer == "3" and $e.action == "log"))
+          then
+            "\($e.rule) \($e.action) \($e.layer)" as $k
+            | "\($e.uri)\t\($e.file)" as $where
+            | .groups[$k].n += 1
+            | if .groups[$k].where[$where] or (.groups[$k].where | length) < 200
+              then .groups[$k].where[$where] += 1 else .groups[$k].elsewhere += 1 end
+            | if (.groups[$k].ips | length) < 1000 then .groups[$k].ips[$e.ip] = 1 else . end
+          else . end)
+  ' "$new" > "$state.tmp"
+  mv "$state.tmp" "$state"
+  [ "$unread" -gt 0 ] && [ $(($(date +%s) - start)) -lt 25 ] || break
+done
 
 now=$(date +%s)
-jq -e --argjson now "$now" --argjson every "$INTERVAL" \
-  'def due($t): $now - $t >= $every or $t > $now;
-   (.groups | length) > 0 and (due(.sent) or (due(.sent4) and any(.groups | keys[]; test(" [4-9]$"))))' "$state" >/dev/null || exit 0
+urgent='((.problems | length) > 0 or any(.groups | keys[]; test(" [4-9]\\z")))'
+jq -e --argjson now "$now" --argjson every "$INTERVAL" "
+  def due(\$t): \$now - \$t >= \$every or \$t > \$now;
+  ((.groups | length) > 0 or (.problems | length) > 0) and (due(.sent) or (due(.sent4) and $urgent))
+" "$state" >/dev/null || exit 0
 
 # Build the message. A path is text an attacker chose: only plain characters
 # stay, everything else becomes "?". That leaves no markup, no mention, no
-# "http://" link and no line break. Addresses are counted, not sent.
+# "http://" link and no line break. Addresses are counted, not sent. Places
+# (a path and the start of the script's SHA-256) of Layer 4 and decoy lines that
+# no message has counted before come first and are marked "new".
 jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" '
   def plain: gsub("[^A-Za-z0-9/_.-]"; "?") | if length > 80 then .[0:80] + "..." else . end;
-  (.groups | to_entries | map((.key | split(" ")) as $k
-     | { rule: $k[0], action: $k[1], layer: ($k[2] | tonumber),
-         n: .value.n, ips: (.value.ips // {} | length), path: (.value.path | plain) })
-   | sort_by(-.layer, -.n)) as $g
-  | "Howdah on \($host): \($g | map(.n) | add) events" as $title
+  .seen as $seen
   | (if $format == "webhook" then "`" else "" end) as $q
-  | ([ $g[:10][]
-       | "\(.rule) (layer \(.layer), \(.action)): \(.n)x from \(.ips)\(if .ips >= 1000 then "+" else "" end) address(es), first path \($q)\(.path)\($q)" ]
+  | (.groups | to_entries | map(.key as $key | ($key | split(" ")) as $k
+     | { rule: $k[0], action: $k[1], layer: $k[2], rank: ($k[2] | tonumber? // 0),
+         n: .value.n, ips: (.value.ips | length),
+         where: ([ .value.where | to_entries[] | (.key | split("\t")) as $w
+                   | { path: ($w[0] | plain), file: $w[1], n: .value, new: (($k[2] | test("\\A([4-9]|decoy)\\z")) and ($seen["\($key) \(.key)"] | not)) } ]
+                 | sort_by((if .new then 0 else 1 end), -.n)),
+         more: (.value.elsewhere // 0) })
+   | sort_by(-.rank, -.n)) as $g
+  | ([ (.problems.gap // empty | "LOG PROBLEM: the event log was cut, deleted or edited. Events may be missing."),
+       (.problems.unreadable // empty | "LOG PROBLEM: the event log cannot be read."),
+       (.problems.behind // empty | "LOG PROBLEM: the event log grows faster than it can be read. This summary is not complete.") ]) as $bad
+  | ("Howdah on \($host): \($g | map(.n) | add // 0) events" + (if $bad != [] then ", log problem" else "" end)) as $title
+  | ($bad
+     + [ $g[:10][]
+       | "\(.rule) (layer \(.layer), \(.action)): \(.n)x from \(.ips)\(if .ips >= 1000 then "+" else "" end) address(es)",
+         (.where[:4][] | "  \($q)\(.path)\($q) \(.n)x\(if .file != "" then ", file \(.file)" else "" end)\(if .new then ", new" else "" end)"),
+         (if (.where | length) > 4 or .more > 0
+          then "  and \(.n - ([.where[:4][].n] | add)) on \((.where | length) - 4)\(if .more > 0 then "+" else "" end) other places"
+          else empty end) ]
      + (if ($g | length) > 10 then ["and \(($g | length) - 10) more rules"] else [] end)
      | join("\n")) as $text
   | if $format == "ntfy"
     then { topic: $topic, title: $title, message: $text,
-           priority: (if $g[0].layer >= 4 then 4 else 3 end), tags: ["shield"] }
+           priority: (if $bad != [] or ($g[0].rank // 0) >= 4 then 4 else 3 end), tags: ["shield"] }
     else { text: ($title + "\n" + $text) } end
 ' "$state" > "$body"
 
@@ -94,7 +127,11 @@ jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" '
 } | curl -K - -sS -f -m 10 -o /dev/null -H 'Content-Type: application/json' --data-binary @"$body" \
   || { echo "howdah-notify: send failed, will try again" >&2; exit 1; }
 
-jq --argjson now "$now" '
-  (if any(.groups | keys[]; test(" [4-9]$")) then .sent4 = $now else . end) | .sent = $now | .groups = {}' "$state" > "$state.tmp"
+jq --argjson now "$now" "
+  (if $urgent then .sent4 = \$now else . end)
+  | (if .problems.unreadable then .unreadable_sent = \$now else . end)
+  | reduce (.groups | to_entries[] | select(.key | test(\" ([4-9]|decoy)\\\\z\")) | .key as \$k | .value.where | keys[] | \"\\(\$k) \\(.)\") as \$p (.;
+      if (.seen | length) < 2000 then .seen[\$p] = 1 else . end)
+  | .sent = \$now | .groups = {} | .problems = {}" "$state" > "$state.tmp"
 mv "$state.tmp" "$state"
 echo "howdah-notify: sent"

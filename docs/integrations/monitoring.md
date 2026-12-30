@@ -22,7 +22,9 @@ with lines that Howdah 1.11.0 (PHP 8.3) wrote: Prometheus 3.17.0,
 node_exporter 1.13.1, Grafana 13.4.1, ntfy 2.41.0 and Vector 0.64.0. The
 scripts ran on Debian 12 (dash, jq 1.6); the counter script also on Alpine 3.21
 (busybox). The systemd units were only checked with `systemd-analyze verify`:
-the lab starts the scripts itself.
+the lab starts the scripts itself. Vector runs from its Debian package, with the
+command and environment file of its unit, but not under systemd. Not tested: RHEL and
+its relatives, where the PHP user, the group `adm`, the directories and SELinux differ.
 
 ## Before you start: a user that may read the log
 
@@ -45,7 +47,7 @@ The scripts need `jq` and `curl`. They read a file, so use
 
 ## Prometheus: counters and alerts
 
-Files, in [`prometheus/`](prometheus/): `howdah-newlines`, `howdah-textfile`,
+Files, in [`prometheus/`](prometheus/): `howdah-newlines`, `howdah-events.jq`, `howdah-textfile`,
 `howdah-alerts.yml`, its tests, and the systemd units.
 
 Once a minute, `howdah-textfile` reads the new lines, adds them to counters it
@@ -64,6 +66,7 @@ tool for a look by hand.
 ```sh
 cd docs/integrations/prometheus
 sudo install -m 0755 howdah-newlines howdah-textfile /usr/local/bin/
+sudo install -D -m 0644 howdah-events.jq /usr/local/share/howdah-monitor/howdah-events.jq
 sudo chgrp howdah-monitor /var/lib/prometheus/node-exporter
 sudo chmod g+w /var/lib/prometheus/node-exporter
 sudo cp howdah-textfile.service howdah-textfile.timer /etc/systemd/system/
@@ -88,8 +91,10 @@ promtool test rules howdah-alerts.test.yml
 |---|---|---|
 | `howdah_events_total` | `rule`, `action`, `layer` | events since the exporter was installed |
 | `howdah_last_event_timestamp_seconds` | `rule`, `action`, `layer` | time of the newest event |
+| `howdah_last_seen_timestamp_seconds` | `rule`, `action`, `layer` | when the exporter last read such an event |
 | `howdah_layer_events_total` | `layer`, `action` | the same events without `self_test`; every series exists from zero |
-| `howdah_log_gaps_total` | | times the reader lost its place, so events may be missing |
+| `howdah_log_gaps_total`, `howdah_log_last_gap_timestamp_seconds` | | how often, and when last, the log was cut, deleted or edited |
+| `howdah_log_unread_bytes` | | what one run could not finish; normally 0 |
 | `howdah_log_unreadable_lines_total` | | lines that are not Howdah events |
 | `howdah_textfile_last_run_timestamp_seconds` | | when these numbers were updated |
 
@@ -108,16 +113,37 @@ howdah_events_total{rule="unexpected_binary",action="log",layer="4"} 3
   series per visitor, and it is personal data.
 - Two counters, because `increase()` does not see the first event of a series
   that did not exist before. Use the layer counter for rates and sums.
-- The PHP user can write what it likes into the log. A rule name must look
-  like one, the other labels come from a fixed list, there are at most 301
-  series, and a time in the future becomes the present.
+- The PHP user can write what it likes into the log. So the exporter knows the rule
+  names of [log-schema.md](../log-schema.md) and their layers. Any other name
+  becomes `rule="unknown"` and keeps its action and layer. After a Howdah update
+  that adds rules, update `howdah-events.jq` too. A time in the future becomes the
+  present.
+- `layer` is `1` to `4`, or `decoy` (below).
+
+### Decoy pages
+
+A [decoy page](smarter-bans.md#3-a-decoy-page) writes a Layer 4 `upload_exec` line
+for every visitor, so anybody could set off the most serious alert, or bury a
+real one under it. Tell the scripts the exact `uri` values of your decoys, with
+spaces between them, in `howdah-textfile.service` and in `notify.env`:
+
+```
+Environment="HOWDAH_DECOY_PATHS=/old-admin/login.php"
+```
+
+Those lines then count as `layer="decoy"`. Only `upload_exec` at exactly that
+path does: if an intruder replaces the decoy with a real shell, what the shell does
+is still Layer 4.
 
 ### The alerts
 
 | Alert | Fires when |
 |---|---|
-| `HowdahAfterBreachEvent` | there is any Layer 4 line, also in log-only mode, for 15 minutes. One alert per rule |
+| `HowdahAfterBreachEvent` | the exporter read any Layer 4 line in the last hour, also in log-only mode. One alert per rule |
 | `HowdahRuleFirstInDays` | a rule had an event in the last hour and none in the 7 days before |
+| `HowdahUnknownRule` | there was a rule name the exporter does not know: a newer Howdah, or invented lines |
+| `HowdahLogGap` | the log was cut, deleted or edited |
+| `HowdahLogBehind` | the exporter has not caught up with the log for 5 minutes |
 | `HowdahBurst` | there were more than 100 events in 5 minutes. Set the number to fit your traffic |
 | `HowdahSilent` | the heartbeat has not worked for 20 minutes |
 | `HowdahMetricsStale` | the numbers are more than 10 minutes old, or a host that had them has them no longer |
@@ -130,16 +156,25 @@ Layer 4 is quiet until you configure it. Set at least
 `deny_exec_dirs` to your upload directories
 ([config.md](../config.md#behavior--layer-4-after-breach-behaviour-log-only-by-default-plus-two-enforced-file-guards)).
 
-The lab saw `HowdahAfterBreachEvent` and `HowdahBurst` fire in a running
-Prometheus. The other three are covered by the `promtool` tests. Sending the
+The Layer 4 alert depends on when the line was read, not on when it was written, so
+it also comes when the exporter was down for a while. If Prometheus itself was down
+for more than an hour, look at the dashboard.
+
+The lab saw `HowdahAfterBreachEvent`, `HowdahBurst` and `HowdahLogGap` fire in a
+running Prometheus. The others are covered by the `promtool` tests. Sending the
 alerts on (Alertmanager) is not tested here.
 
 ### Limits
 
-- If the log is rotated more than once between two runs, or the old file is
-  compressed at once, lines are missed. The second case usually raises
-  `howdah_log_gaps_total`.
-- One run reads at most 32 MiB; the rest waits for the next run.
+- If the log is rotated more than once between two runs, lines are missed. If the old
+  file is compressed at once (no `delaycompress`), `HowdahLogGap` can fire although
+  nobody touched the log.
+- After a gap the log is read again from its start, so some events count twice.
+- Code that runs as the PHP user can still hide things: it can stop Howdah from
+  writing, or change old text to other text of the same length. The exporter
+  notices missing or moved text, not every edit.
+- The log is read in parts of 4 MiB, and each part is saved. One run stops after about
+  25 seconds and the next goes on. In the lab, 32 MiB of junk lines took one run.
 - Undo: `systemctl disable --now howdah-textfile.timer`, then delete
   `howdah.prom` and `/var/lib/howdah-monitor`. Deleting the state sets the
   counters back to what is in the log now.
@@ -159,11 +194,17 @@ sudo install -m 0755 docs/integrations/prometheus/howdah-heartbeat tools/howdah-
 sudo cp docs/integrations/prometheus/howdah-heartbeat.service \
         docs/integrations/prometheus/howdah-heartbeat.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl edit --full howdah-heartbeat.service    # set HOWDAH_HEARTBEAT_URL
+sudo systemctl edit --full howdah-heartbeat.service    # if your URL is another one
 sudo systemctl enable --now howdah-heartbeat.timer
 ```
 
-The URL must be a page on this host that PHP answers. If you use other PHP
+Copy [`howdah-check.php`](prometheus/howdah-check.php), a page that does nothing, into
+your document root. The default URL is `http://127.0.0.1/howdah-check.php`. If
+`127.0.0.1` leads to another site, change the URL. If you use the
+[body gate](../config.md#body_gate--which-paths-may-receive-uploads-off-by-default),
+add `"/howdah-check.php"` to `multipart_paths`: the self-test marker is a multipart
+form, and the gate refuses it anywhere else. The
+[strict settings for an incident](incident-response.md) already list it. If you use other PHP
 pools or versions on the host, each needs its own heartbeat: this one speaks
 only for the pool that answered.
 
@@ -229,18 +270,30 @@ and sends a summary to [ntfy](https://ntfy.sh) or to a chat webhook that takes
 `{"text": "..."}`. The lab tested a real ntfy server and a local stand-in for
 the webhook, not a commercial chat service.
 
-It counts every `block`, Layer 3 `log` lines and every Layer 4 line. It ignores
+It counts every `block`, Layer 3 `log` lines, every Layer 4 line, rule names it does
+not know, and visits to [decoy pages](#decoy-pages) as a group of their own. It ignores
 Layer 1 and 2 `log` lines, Layer 3 proposals and `excepted` lines.
 
 After the first message it sends at most one per ten minutes
 (`HOWDAH_NOTIFY_INTERVAL`) and adds up what happens in between. A Layer 4 event
-does not wait behind a message about something else, so nobody can hold it back
-with noise. That makes two messages per ten minutes the maximum, whatever an
-attacker sends. A failed send is tried again.
+or a problem with the log does not wait behind a message about something else. So
+there are at most two messages in ten minutes. A failed send is tried again.
+
+That rule has a limit: right after a message with a Layer 4 event, a second Layer 4
+event waits up to ten minutes too. A decoy page that you did not list in
+`HOWDAH_DECOY_PATHS` lets any visitor cause that wait. In the next message, a path or a
+script that no message has counted before comes first and is marked "new", so it is
+not lost among repeats.
+
+You also get a message when the log was cut, deleted or edited, when it cannot be
+read (at once, then every hour), and when it grows faster than it can be read. If the
+timer itself stops, there is no message: only the Prometheus alerts and the
+[heartbeat](#heartbeat-proof-that-silence-is-real) notice that.
 
 ```sh
 cd docs/integrations
 sudo install -m 0755 prometheus/howdah-newlines notify/howdah-notify /usr/local/bin/
+sudo install -D -m 0644 prometheus/howdah-events.jq /usr/local/share/howdah-monitor/howdah-events.jq
 sudo install -D -m 0600 notify/howdah-notify.env /etc/howdah/notify.env
 sudoedit /etc/howdah/notify.env
 sudo cp notify/howdah-notify.service notify/howdah-notify.timer /etc/systemd/system/
@@ -252,14 +305,26 @@ The first run sends nothing: it starts at the end of the log. A message from
 the lab:
 
 ```
-Howdah on web1: 13 events
-upload_exec (layer 4, log): 3x from 2 address(es), first path `/uploads/??channel????here???b?.php`
-unexpected_binary (layer 4, log): 3x from 2 address(es), first path `/uploads/??channel????here???b?.php`
-command_exec (layer 3, log): 4x from 3 address(es), first path `/report.php`
-max_input_vars (layer 1, block): 3x from 1 address(es), first path `/index.php`
+Howdah on web1: 16 events
+upload_exec (layer 4, log): 3x from 2 address(es)
+  `/uploads/x.php` 2x, file d1fb24ad, new
+  `/uploads/??channel????here???b?.php` 1x, file d1fb24ad, new
+unexpected_binary (layer 4, log): 3x from 2 address(es)
+  `/uploads/x.php` 2x, file d1fb24ad, new
+  `/uploads/??channel????here???b?.php` 1x, file d1fb24ad, new
+command_exec (layer 3, log): 4x from 3 address(es)
+  `/uploads/x.php` 2x
+  `/report.php` 1x
+  `/uploads/??channel????here???b?.php` 1x
+max_input_vars (layer 1, block): 3x from 1 address(es)
+  `/index.php` 3x
+multipart_not_allowed (layer 1, block): 2x from 1 address(es)
+  `/index.php` 2x
+upload_exec (layer decoy, log): 1x from 1 address(es)
+  `/old-admin/login.php` 1x, file 00aba392, new
 ```
 
-The strange path is on purpose. The lab uploaded a file whose name contains
+`file` is the start of the script's SHA-256. The strange path is on purpose. The lab uploaded a file whose name contains
 `<!channel>` and `@here`, which in some chat tools would call everybody. An attacker
 chooses such names. Only letters, digits and `/ _ . -` are kept, and everything
 else becomes `?`. Addresses are counted, not sent, because the
@@ -287,8 +352,8 @@ server is allowed to delete lines there, the copy proves nothing.
 | Destination | Gets | If it is down |
 |---|---|---|
 | `archive` | every line, unchanged, also lines that are not valid events | lines wait on disk, up to 512 MB; after that Vector stops reading, for all three, until it is back |
-| `alerts` | Layer 3 and 4 without `excepted`, at most 10 a minute per rule | up to 500 events wait in memory, newer ones are dropped |
-| `statistics` | every event, only `ts`, `layer`, `rule`, `action`, `version` and a hash of the address | up to 5000 events wait in memory, newer ones are dropped |
+| `alerts` | Layer 3 and 4 and unknown rules, without `excepted`, at most 10 a minute per group | up to 500 events wait in memory, newer ones are dropped |
+| `statistics` | every event, only `ts`, `layer`, `rule` (or `unknown`, or `decoy`), `action`, `version` and a hash of the address | up to 5000 events wait in memory, newer ones are dropped |
 
 A line in `statistics`:
 
@@ -303,15 +368,29 @@ pseudonymous data, not anonymous data. Change the key from time to time. To
 drop the address completely, remove `"client": client` from the `no_address`
 step. The path and the reason are left out because a path can hold personal data.
 
-Install Vector, copy the file to `/etc/vector/`, change the three `uri` values,
-and create the key as the first lines of the file say. Vector's user must be
-able to read the log (`sudo usermod -aG adm vector`). Then:
+A group is the rule. All rule names that are not in the list in the file share one
+group, so invented names cannot get around the limit, and decoy visits have a group
+too: put their `uri` values into `decoys = []`. Lines over the limit are only in the
+archive.
+
+Install Vector and copy the file to `/etc/vector/howdah.yaml`. Change the three `uri`
+values and create the key as the first lines of the file say. The Debian package puts
+the user `vector` into the group `adm`, so it can read the log.
+
+The packaged service reads only `/etc/vector/vector.yaml`. Tell it to read this
+file instead (if you already have a `vector.yaml` of your own, list both, with a comma
+between them; that form was only checked with `vector validate`):
 
 ```sh
+echo VECTOR_CONFIG=/etc/vector/howdah.yaml | sudo tee -a /etc/default/vector
 sudo -u vector vector validate /etc/vector/howdah.yaml
+sudo systemctl restart vector
 ```
 
-The lab changes only the three addresses. It checks that the archive has
+Then make sure that a line arrives. Run `howdah-heartbeat`, or
+`howdah-check web` with your URL, and look for the `self_test` line in the archive.
+
+The lab changes only the three addresses and the decoy list. It checks that the archive has
 exactly the lines of the log, across a logrotate run and across a few seconds
 in which the archive answers with errors. TLS and logins at the destinations
 are not tested. Vector may send a batch twice after a failure, so an archive

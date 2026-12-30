@@ -5,6 +5,10 @@
 # takes the request id from the answer, and looks for the line with that id in
 # the event log. Writes the result for node_exporter's textfile collector.
 #
+# Give it a page of its own, howdah-check.php, that does nothing. If you use
+# Howdah's body gate, that page must be in multipart_paths, because the marker is
+# a multipart form.
+#
 # HOWDAH_CHECK_PARTS=1 turns howdah-check's second request (one part over the
 # limit) into an ordinary one. With its default, every beat would add a
 # max_parts block line, and a few of those can get the sender banned by a tool
@@ -13,8 +17,8 @@
 # Exit status: 0 both steps worked, 1 not. Needs curl. Run it as a user that
 # can read the log, never as the PHP user.
 set -eu
-umask 022
-URL=${HOWDAH_HEARTBEAT_URL:?set HOWDAH_HEARTBEAT_URL to a page PHP answers}
+umask 077
+URL=${HOWDAH_HEARTBEAT_URL:-http://127.0.0.1/howdah-check.php}
 LOG=${HOWDAH_LOG:-/var/log/howdah/events.log}
 STATE_DIR=${HOWDAH_STATE_DIR:-/var/lib/howdah-monitor}
 TEXTFILE_DIR=${HOWDAH_TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
@@ -54,6 +58,7 @@ howdah_heartbeat_log_ok $log
 # TYPE howdah_heartbeat_last_success_timestamp_seconds gauge
 howdah_heartbeat_last_success_timestamp_seconds $ok_at
 END
+chmod 0644 "$prom.tmp"   # node_exporter runs as another user
 mv "$prom.tmp" "$prom"
 
 if [ "$log" -eq 1 ]; then echo "heartbeat ok: request $id is in the log"; exit 0; fi

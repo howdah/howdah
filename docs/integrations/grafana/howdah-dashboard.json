@@ -302,7 +302,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Events per minute, by layer",
-      "description": "Without heartbeats and accepted exceptions.",
+      "description": "Without heartbeats and accepted exceptions. decoy: visits to your decoy pages.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -394,6 +394,21 @@
                 "value": {
                   "mode": "fixed",
                   "fixedColor": "#d28e05"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "layer decoy"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8c8c8c"
                 }
               }
             ]

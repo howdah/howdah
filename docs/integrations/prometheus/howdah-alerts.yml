@@ -3,14 +3,15 @@
 groups:
   - name: howdah
     rules:
-      # Any Layer 4 line, one alert per rule. It uses the time of the last
-      # event and not increase(): increase() misses the first event of a new
-      # series, and here the first event is the one that matters.
+      # Any Layer 4 line, one alert per rule, for one hour. It uses the time the
+      # exporter read the line. Not increase(), which misses the first event of
+      # a new series. Not the time of the event, which can be long ago if the
+      # exporter was down. Decoy pages have layer="decoy" and do not count.
       - alert: HowdahAfterBreachEvent
         expr: |
           time() - max by (instance, rule, action) (
-            howdah_last_event_timestamp_seconds{layer="4", action!="excepted"}
-          ) < 900
+            howdah_last_seen_timestamp_seconds{layer="4", action!="excepted"}
+          ) < 3600
         labels:
           severity: critical
         annotations:
@@ -19,18 +20,18 @@ groups:
 
       # A rule with an event in the last hour that had none in the 7 days
       # before. It needs one hour of data, not 7 days, because the exporter
-      # keeps the time of the last event.
+      # keeps the time of the last line.
       - alert: HowdahRuleFirstInDays
         expr: |
           (
             time() - max by (instance, rule, layer) (
-              howdah_last_event_timestamp_seconds{action!="excepted", rule!="self_test"}
+              howdah_last_seen_timestamp_seconds{action!="excepted", rule!="self_test"}
             ) < 3600
           )
-          unless on (instance, rule)
+          unless on (instance, rule, layer)
           (
-            max by (instance, rule) (
-              howdah_last_event_timestamp_seconds{action!="excepted"} offset 1h
+            max by (instance, rule, layer) (
+              howdah_last_seen_timestamp_seconds{action!="excepted"} offset 1h
             ) > time() - 7 * 86400
           )
           and on (instance)
@@ -39,6 +40,36 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.rule }} (layer {{ $labels.layer }}) fired on {{ $labels.instance }} for the first time in 7 days"
+
+      # A rule name this exporter does not know: a newer Howdah than its list
+      # (howdah-events.jq), or somebody writes invented lines into the log.
+      - alert: HowdahUnknownRule
+        expr: |
+          time() - max by (instance, layer) (
+            howdah_last_seen_timestamp_seconds{rule="unknown", action!="excepted"}
+          ) < 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: "Events with an unknown rule name (layer {{ $labels.layer }}) on {{ $labels.instance }}"
+
+      # The log was cut, deleted or edited. A wrong logrotate setup (no
+      # "delaycompress") causes it too. Otherwise somebody removed lines.
+      - alert: HowdahLogGap
+        expr: time() - howdah_log_last_gap_timestamp_seconds < 3600
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Howdah log on {{ $labels.instance }} was cut, deleted or edited"
+
+      # The exporter cannot keep up, so the numbers and alerts are late.
+      - alert: HowdahLogBehind
+        expr: howdah_log_unread_bytes > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Howdah log on {{ $labels.instance }} grows faster than it can be read"
 
       # More than 100 events in 5 minutes. Change 100 to fit your traffic.
       - alert: HowdahBurst

@@ -19,7 +19,7 @@ NGINX_IMAGE=nginx:1.27-alpine
 PROM_IMAGE=prom/prometheus:v3.17.0
 NODE_IMAGE=prom/node-exporter:v1.13.1
 GRAFANA_IMAGE=grafana/grafana:13.4.1
-VECTOR_IMAGE=timberio/vector:0.64.0-alpine
+VECTOR_DEB=https://github.com/vectordotdev/vector/releases/download/v0.64.0/vector_0.64.0-1_amd64.deb
 NTFY_IMAGE=binwiederhier/ntfy:v2.41.0
 N=howdah-recipe-monitoring
 OUT=${HOWDAH_RECIPE_OUT:-$(mktemp -d)}; mkdir -p "$OUT"
@@ -34,7 +34,7 @@ wait_for() { _n=$1; shift; while ! "$@" >/dev/null 2>&1; do _n=$((_n - 1)); [ "$
 
 cleanup() {
   for c in $(docker ps -aq --filter "name=^$N-"); do docker rm -f -v "$c" >/dev/null 2>&1; done
-  for v in log state text recv vec; do docker volume rm "$N-$v" >/dev/null 2>&1; done
+  for v in log state text recv; do docker volume rm "$N-$v" >/dev/null 2>&1; done
   docker network rm "$N-net" >/dev/null 2>&1
 }
 cleanup
@@ -50,6 +50,14 @@ docker build -q -t "$N-tools-alpine" - >/dev/null <<'DF' || exit 1
 FROM alpine:3.21
 RUN apk add -q --no-cache jq curl
 DF
+# Vector as the Debian package installs it, set up as monitoring.md says
+docker build -q -t "$N-vector" - >/dev/null <<DF || exit 1
+FROM debian:12
+ADD $VECTOR_DEB /vector.deb
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends /vector.deb >/dev/null \
+ && echo VECTOR_CONFIG=/etc/vector/howdah.yaml >> /etc/default/vector \
+ && install -d -m 0700 -o vector /etc/vector/secrets
+DF
 docker network create "$N-net" >/dev/null
 
 # ---- start everything ----------------------------------------------------
@@ -61,6 +69,11 @@ cat > "$OUT/app/report.php" <<'P'
 <?php @system('true'); echo "ok\n";
 P
 cp "$OUT/app/report.php" "$OUT/app/uploads/x.php"
+cp "$INT/prometheus/howdah-check.php" "$OUT/app/"
+# a decoy page: it includes a file from a directory PHP must not run from
+mkdir "$OUT/app/old-admin"
+echo "<?php" > "$OUT/app/uploads/touched.php"
+echo "<?php http_response_code(404); include '/app/uploads/touched.php';" > "$OUT/app/old-admin/login.php"
 # a file name as an uploader could choose it
 cp "$OUT/app/report.php" "$OUT/app/uploads/<!channel> \`@here\` *b*.php"
 cat > "$OUT/cfg/howdah.toml" <<'T'
@@ -68,6 +81,9 @@ cat > "$OUT/cfg/howdah.toml" <<'T'
 path = "/var/log/howdah/events.log"
 [limits]
 max_input_vars = 50
+[body_gate]
+mode = "block"
+multipart_paths = ["/howdah-check.php"]
 [behavior]
 deny_exec_dirs = ["/app/uploads"]
 T
@@ -80,9 +96,10 @@ scrape_configs:
   - job_name: node
     static_configs: [{targets: ["node:9100"]}]
 T
-# the shipped Vector file, with only the three addresses changed
+# the shipped Vector file, with only the three addresses and the decoy changed
 sed -e 's#https://logs.example.com/howdah/#http://receiver:8000/#' -e 's#https://alerts.example.com/howdah#http://receiver:8000/alerts#' \
-    -e 's#https://stats.example.com/howdah#http://receiver:8000/statistics#' "$INT/vector/howdah.yaml" > "$OUT/cfg/vector.yaml"
+    -e 's#https://stats.example.com/howdah#http://receiver:8000/statistics#' \
+    -e 's#decoys = \[\]#decoys = ["/old-admin/login.php"]#' "$INT/vector/howdah.yaml" > "$OUT/cfg/vector.yaml"
 
 run() { _c=$1; shift; docker run -d --name "$N-$_c" --network "$N-net" --network-alias "$_c" "$@" >/dev/null || fail "start $_c"; }
 run web -v "$OUT/app":/app:ro -v "$OUT/cfg":/cfg:ro -v "$N-log":/var/log/howdah "$HOWDAH_IMAGE" \
@@ -94,8 +111,9 @@ run tools -v "$N-log":/var/log/howdah -v "$N-state":/var/lib/howdah-monitor -v "
   -v "$INT/prometheus/howdah-textfile":/usr/local/bin/howdah-textfile:ro \
   -v "$INT/prometheus/howdah-heartbeat":/usr/local/bin/howdah-heartbeat:ro \
   -v "$INT/notify/howdah-notify":/usr/local/bin/howdah-notify:ro \
+  -v "$INT/prometheus/howdah-events.jq":/usr/local/share/howdah-monitor/howdah-events.jq:ro \
   -v "$ROOT/tools/howdah-check":/usr/local/bin/howdah-check:ro \
-  -e HOWDAH_TEXTFILE_DIR=/text -e HOWDAH_HEARTBEAT_URL=http://nginx/index.php "$N-tools" sleep infinity
+  -e HOWDAH_TEXTFILE_DIR=/text -e HOWDAH_HEARTBEAT_URL=http://nginx/howdah-check.php -e HOWDAH_DECOY_PATHS=/old-admin/login.php "$N-tools" sleep infinity
 run node -v "$N-text":/text:ro "$NODE_IMAGE" --collector.disable-defaults --collector.textfile --collector.textfile.directory=/text
 run prometheus -p 127.0.0.1::9090 -v "$OUT/cfg/prometheus.yml":/etc/prometheus/prometheus.yml:ro \
   -v "$INT/prometheus/howdah-alerts.yml":/etc/prometheus/howdah-alerts.yml:ro "$PROM_IMAGE"
@@ -103,8 +121,10 @@ run grafana -p 127.0.0.1::3000 -v "$INT/grafana/provisioning/datasources":/etc/g
   -v "$INT/grafana/provisioning/dashboards":/etc/grafana/provisioning/dashboards:ro \
   -v "$INT/grafana/howdah-dashboard.json":/var/lib/grafana/dashboards/howdah/howdah-dashboard.json:ro "$GRAFANA_IMAGE"
 run ntfy "$NTFY_IMAGE" serve
-run vector -v "$OUT/cfg/vector.yaml":/etc/vector/howdah.yaml:ro -v "$OUT/cfg/secrets":/etc/vector/secrets:ro \
-  -v "$N-log":/var/log/howdah:ro -v "$N-vec":/var/lib/vector "$VECTOR_IMAGE" --config /etc/vector/howdah.yaml
+# the ExecStartPre and ExecStart of the packaged unit, with its environment file and user
+run vector -v "$OUT/cfg/vector.yaml":/etc/vector/howdah.yaml:ro -v "$OUT/cfg/secrets/howdah_ip_key":/key:ro \
+  -v "$N-log":/var/log/howdah:ro "$N-vector" sh -c 'install -m 0400 -o vector /key /etc/vector/secrets/howdah_ip_key
+  set -a; . /etc/default/vector; exec setpriv --reuid vector --regid vector --init-groups sh -c "vector validate && exec vector"'
 
 # as the monitoring user, like the systemd units
 T() { docker exec -u howdah-monitor "$N-tools" "$@"; }
@@ -121,15 +141,26 @@ docker run --rm -v "$INT/prometheus":/r:ro -w /r --entrypoint sh "$PROM_IMAGE" -
   'promtool check rules howdah-alerts.yml && promtool test rules howdah-alerts.test.yml' > "$OUT/promtool.txt" 2>&1 &
 promtool=$!
 
+# the rule lists in howdah-events.jq and in howdah.yaml, against the documentation
+sed -n 's/^| \([1-4]\) |[^|]*|\(.*\)|$/\1 \2/p' "$ROOT/docs/log-schema.md" | while read -r l rest; do
+  printf '%s\n' "$rest" | grep -o '`[a-z_]*`' | tr -d '`' | grep -vx log | sed "s/\$/ $l/"; done | sort > "$OUT/rules-doc"
+jq -nr -L "$INT/prometheus" 'include "howdah-events"; known_rules | to_entries[] | "\(.key) \(.value)"' | sort > "$OUT/rules-jq"
+sed -n '/known = \[/,/\]/p' "$INT/vector/howdah.yaml" | grep -o '"[a-z_]*"' | tr -d '"' | sort > "$OUT/rules-vector"
+yes "rules in docs/log-schema.md" "$(wc -l < "$OUT/rules-doc" | tr -d ' ')"
+cmp -s "$OUT/rules-doc" "$OUT/rules-jq" && pass "howdah-events.jq has the same rules and layers" || fail "howdah-events.jq and docs/log-schema.md differ"
+cut -d" " -f1 "$OUT/rules-doc" | cmp -s - "$OUT/rules-vector" && pass "howdah.yaml has the same rules" || fail "howdah.yaml and docs/log-schema.md differ"
+
 # ---- first run on a quiet host --------------------------------------------------
 T howdah-textfile || fail "howdah-textfile on an empty host"
 T env HOWDAH_NOTIFY_FORMAT=webhook HOWDAH_NOTIFY_URL=http://receiver:8000/hook howdah-notify
 T env HOWDAH_NOTIFY_STATE_DIR=/var/lib/howdah-monitor HOWDAH_NOTIFY_FORMAT=ntfy HOWDAH_NOTIFY_URL=http://ntfy \
   HOWDAH_NOTIFY_TOPIC=lab howdah-notify
 T howdah-heartbeat > "$OUT/heartbeat-ok.txt" 2>&1; check "heartbeat works" "$?" 0
+T env HOWDAH_STATE_DIR=/tmp HOWDAH_TEXTFILE_DIR=/tmp HOWDAH_HEARTBEAT_URL=http://nginx/index.php howdah-heartbeat >/dev/null 2>&1
+check "with the body gate on, a page that is not listed would fail" "$?" 1
 T cat /text/howdah_heartbeat.prom > "$OUT/heartbeat.prom"
-check "heartbeat writes one self_test line and no block line" \
-  "$(R jq -r '"\(.rule) \(.action)"' /var/log/howdah/events.log)" "self_test log"
+check "heartbeat writes one self_test line, and no block line on its own page" \
+  "$(R jq -r '"\(.rule) \(.action)"' /var/log/howdah/events.log | paste -sd " ")" "self_test log multipart_not_allowed block multipart_not_allowed block"
 scraped() { [ "$(pq 'howdah_layer_events_total{layer="4",action="log"}')" = 0 ]; }
 wait_for 40 scraped && pass "Prometheus has the zero series before the first event" || fail "Prometheus has no zero series"
 
@@ -140,6 +171,7 @@ R sh -c 'for i in $(seq 150); do echo "url = \"http://nginx/index.php?q=%27%20OR
 get 198.51.100.30 /report.php >> "$OUT/codes.txt"
 get 198.51.100.40 '/uploads/%3C!channel%3E%20%60@here%60%20*b*.php' >> "$OUT/codes.txt"
 get 198.51.100.41 /uploads/x.php >> "$OUT/codes.txt"
+get 198.51.100.25 /old-admin/login.php >> "$OUT/codes.txt"
 R cat /var/log/howdah/events.log > "$OUT/events.log"
 total=$(wc -l < "$OUT/events.log" | tr -d ' ')
 yes "real event lines" "$total"
@@ -149,7 +181,8 @@ for s in debian alpine; do
   img=$N-tools; [ "$s" = debian ] || img=$N-tools-alpine
   docker run --rm --name "$N-reader-$s" -v "$OUT/events.log":/in/events.log:ro -v "$LAB/monitoring_recipes_reader.sh":/reader.sh:ro \
     -v "$INT/prometheus/howdah-newlines":/usr/local/bin/howdah-newlines:ro \
-    -v "$INT/prometheus/howdah-textfile":/usr/local/bin/howdah-textfile:ro "$img" sh /reader.sh "$s" > "$OUT/reader-$s.txt" 2>&1 &
+    -v "$INT/prometheus/howdah-textfile":/usr/local/bin/howdah-textfile:ro \
+    -v "$INT/prometheus/howdah-events.jq":/usr/local/share/howdah-monitor/howdah-events.jq:ro "$img" sh /reader.sh "$s" > "$OUT/reader-$s.txt" 2>&1 &
 done
 
 # ---- textfile, with a real logrotate in the middle ----------------------------------
@@ -174,6 +207,7 @@ T cat /text/howdah.prom > "$OUT/howdah.prom"
 check "counters equal the lines in both files, across logrotate" "$(awk '/^howdah_events_total/ {n += $NF} END {print n}' "$OUT/howdah.prom")" "$total"
 check "and agree with howdah-check rules" "$(sed -n 's/^howdah_events_total{rule="sql_injection",action="log",layer="2"} //p' "$OUT/howdah.prom")" \
   "$("$ROOT/tools/howdah-check" rules --json "$OUT/events.log" | jq -r '.rules[] | select(.rule == "sql_injection") | .log // .counts.log')"
+check "the decoy visit is not Layer 4" "$(sed -n 's/^howdah_events_total{rule="upload_exec",action="log",layer="decoy"} //p' "$OUT/howdah.prom")" 1
 check "no address in the metrics" "$(grep -c '198\.51\.100' "$OUT/howdah.prom")" 0
 
 # ---- Prometheus alerts ------------------------------------------------------------
@@ -215,8 +249,14 @@ check "after the interval, the waiting event is sent" "$(R cat /recv/hook | jq -
 # noise first, then a Layer 4 event inside the same interval, then another one
 T mkdir /tmp/n4; four() { hook HOWDAH_NOTIFY_STATE_DIR=/tmp/n4 HOWDAH_NOTIFY_URL=http://receiver:8000/four >/dev/null; }; four
 get 198.51.100.9 /index.php -d "$vars" >> "$OUT/codes.txt"; four
+get 198.51.100.25 /old-admin/login.php >> "$OUT/codes.txt"; four
+check "a decoy visit waits behind noise" "$(R cat /recv/four | jq -s length)" 1
 for i in 1 2; do get 198.51.100.41 /uploads/x.php >> "$OUT/codes.txt"; four; done
 check "Layer 4 does not wait behind noise, and repeats do wait" "$(R cat /recv/four | jq -sr "[.[].text | contains(\"layer 4\")] | tostring")" "[false,true]"
+get 198.51.100.41 "/uploads/%3C!channel%3E%20%60@here%60%20*b*.php" >> "$OUT/codes.txt"
+hook HOWDAH_NOTIFY_STATE_DIR=/tmp/n4 HOWDAH_NOTIFY_URL=http://receiver:8000/four HOWDAH_NOTIFY_INTERVAL=0 >/dev/null
+R cat /recv/four | jq -sr ".[2].text" > "$OUT/webhook-new.txt"
+check "a place no message named before is marked and comes first" "$(sed -n 3,4p "$OUT/webhook-new.txt" | sed "s/.*, //" | cut -c1-4 | paste -sd " ")" "new file"
 T env HOWDAH_NOTIFY_STATE_DIR=/var/lib/howdah-monitor HOWDAH_NOTIFY_FORMAT=ntfy HOWDAH_NOTIFY_URL=http://ntfy \
   HOWDAH_NOTIFY_TOPIC=lab HOWDAH_NOTIFY_HOST=web1 howdah-notify >/dev/null
 R curl -s 'http://ntfy/lab/json?poll=1' > "$OUT/ntfy.jsonl"
@@ -238,6 +278,26 @@ check "one address, one hash" "$(jq -r 'select(.rule == "sql_injection") | .clie
 R touch /recv/fail; get 198.51.100.41 /uploads/x.php >> "$OUT/codes.txt"; sleep 3; R rm /recv/fail
 want=$((want + $(R cat /var/log/howdah/events.log | wc -l) - $(grep -c . "$OUT/events.log") + $(R cat /var/log/howdah/events.log.1 | wc -l)))
 wait_for 40 arrived && pass "archive down, then up: nothing lost" || fail "archive down, then up: lines missing"
+
+# without the VECTOR_CONFIG line, the packaged service reads another file
+check "the package on its own does not read howdah.yaml" "$(docker run --rm "$N-vector" sh -c 'vector validate 2>&1' | grep -c '"/etc/vector/vector.yaml"')" 1
+# invented rule names, straight into the log: one shared limit of 10 a minute
+R sh -c 'i=0; while [ "$i" -lt 60 ]; do echo "{\"action\":\"log\",\"client_ip\":\"192.0.2.1\",\"layer\":4,\"method\":\"\",\"reason\":\"\",\"request_id\":\"1\",\"rule\":\"fake_$i\",\"schema\":2,\"ts\":\"1798654772925\",\"uri\":\"/\"}"; i=$((i + 1)); done >> /var/log/howdah/events.log'
+want=$((want + 60)); wait_for 30 arrived; sleep 2; R cat /recv/alerts > "$OUT/vector-alerts.jsonl"
+check "Vector alerts: 60 invented rules, 10 lines" "$(grep -c '"rule":"fake_' "$OUT/vector-alerts.jsonl")" 10
+check "Vector alerts: the decoy has a group of its own" "$(jq -r 'select(.uri == "/old-admin/login.php" and .rule == "upload_exec") | .group' "$OUT/vector-alerts.jsonl" | sort -u)" decoy
+
+# ---- a cut, deleted or unreadable log ----------------------------------------------
+sick() { hook HOWDAH_NOTIFY_STATE_DIR=/tmp/n5 HOWDAH_NOTIFY_URL=http://receiver:8000/sick >/dev/null 2>&1; }
+T mkdir /tmp/n5; sick; T howdah-textfile
+R sh -c ': > /var/log/howdah/events.log'; sick; T howdah-textfile
+R cat /recv/sick | jq -r .text > "$OUT/webhook-gap.txt"
+check "log emptied: one message, without any new event" "$(grep -c 'LOG PROBLEM: the event log was cut, deleted or edited' "$OUT/webhook-gap.txt")" 1
+wait_for 30 firing HowdahLogGap && pass "live alert: HowdahLogGap" || fail "HowdahLogGap does not fire"
+get 198.51.100.41 /uploads/x.php >> "$OUT/codes.txt"; R chmod 000 /var/log/howdah/events.log
+T mkdir /tmp/n6; un() { hook HOWDAH_NOTIFY_STATE_DIR=/tmp/n6 HOWDAH_NOTIFY_URL=http://receiver:8000/unreadable HOWDAH_NOTIFY_INTERVAL=0 >/dev/null 2>&1; }; un; un; un
+check "log unreadable: one message in three runs" "$(R cat /recv/unreadable | jq -sr '"\(length) \(.[0].text | contains("cannot be read"))"')" "1 true"
+R chmod 640 /var/log/howdah/events.log
 
 # ---- heartbeat failures ------------------------------------------------------------
 T env HOWDAH_HEARTBEAT_URL=http://nginx/static howdah-heartbeat > "$OUT/heartbeat-web.txt" 2>&1; rc=$?

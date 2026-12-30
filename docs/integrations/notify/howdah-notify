@@ -95,12 +95,16 @@ jq -e --argjson now "$now" --argjson every "$INTERVAL" "
 #
 # ntfy refuses a message over 4096 bytes, so the text stops at a whole line
 # below 3500 bytes. The number of new places that did not fit stands at the top.
+# The rules of Layer 4 come first, then unknown rules, which anybody who can
+# write the log can invent, then the rest. If not everything fits, one line for
+# every Layer 4 rule comes before any path.
 jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" '
   def plain: gsub("[^A-Za-z0-9/_.-]"; "?") | if length > 80 then .[0:80] + "..." else . end;
   .seen as $seen
   | (if $format == "webhook" then "`" else "" end) as $q
   | (.groups | to_entries | map(.key as $key | ($key | split(" ")) as $k
      | { rule: $k[0], action: $k[1], layer: $k[2], rank: ($k[2] | tonumber? // 0),
+         order: (if $k[0] == "unknown" then 1 elif $k[2] == "4" then 0 else 2 end),
          n: .value.n, ips: (.value.ips | length),
          where: ([ .value.where | to_entries[]
                    | "\($key) \(.key)" as $id
@@ -109,22 +113,25 @@ jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" '
                        new: (($k[2] | test("\\A([4-9]|decoy)\\z")) and ($seen[$id] | not)) } ]
                  | sort_by((if .new then 0 else 1 end), -.n)),
          more: (.value.elsewhere // 0) })
-   | sort_by(-.rank, -.n)) as $g
+   | sort_by(.order, -.rank, -.n)) as $g
   | ([ (.problems.gap // empty | "LOG PROBLEM: the event log was cut, deleted or edited. Events may be missing."),
        (.problems.unreadable // empty | "LOG PROBLEM: the event log cannot be read."),
        (.problems.foreign // empty | "LOG PROBLEM: \(.) line(s) in the event log do not come from Howdah."),
        (.problems.behind // empty | "LOG PROBLEM: the event log grows faster than it can be read. This summary is not complete.") ]) as $bad
   | ("Howdah on \($host[0:100]): \($g | map(.n) | add // 0) events" + (if $bad != [] then ", log problem" else "" end)) as $title
+  | def head: { t: "\(.rule) (layer \(.layer), \(.action)): \(.n)x from \(.ips)\(if .ips >= 1000 then "+" else "" end) address(es)" };
   # each line with the id of the new place it names, if any
-  | ([ $g[:10][]
-       | { t: "\(.rule) (layer \(.layer), \(.action)): \(.n)x from \(.ips)\(if .ips >= 1000 then "+" else "" end) address(es)" },
+  def lines($short): [ $g[:10][]
+       | (if $short and .order == 0 then { t: "\(.rule) (layer 4, \(.action)), where:" } else head end),
          (.where[:4][] | { t: "  \($q)\(.path)\($q) \(.n)x\(if .file != "" then ", file \(.file)" else "" end)\(if .new then ", new" else "" end)",
                            id: (if .new then .id else null end) }),
          (if (.where | length) > 4 or .more > 0
           then { t: "  and \(.n - ([.where[:4][].n] | add)) on \((.where | length) - 4)\(if .more > 0 then "+" else "" end) other places" }
-          else empty end) ]
-     + (if ($g | length) > 10 then [{ t: "and \(($g | length) - 10) more rules" }] else [] end)) as $all
-  | (3500 - 300 - ([$title, $bad[]] | map(utf8bytelength + 1) | add)) as $room
+          else empty end) ];
+  (3500 - 300 - ([$title, $bad[]] | map(utf8bytelength + 1) | add)) as $room
+  | (if ($g | length) <= 10 and (lines(false) | map(.t | utf8bytelength + 1) | add // 0) <= $room then lines(false)
+     else [ $g[] | select(.order == 0) | head ] + lines(true)
+       + ([ $g[10:][] | select(.order > 0) ] | if . == [] then [] else [{ t: "and \(length) more rules" }] end) end) as $all
   | (reduce $all[] as $l ({ lines: [], left: $room, full: false };
        if .full or ($l.t | utf8bytelength + 1) > .left then .full = true
        else .lines += [$l] | .left -= ($l.t | utf8bytelength + 1) end)) as $fit
@@ -140,7 +147,7 @@ jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" '
   | { named: $named,
       payload: (if $format == "ntfy"
         then { topic: $topic, title: $title, message: $text,
-               priority: (if $bad != [] or ($g[0].rank // 0) >= 4 then 4 else 3 end), tags: ["shield"] }
+               priority: (if $bad != [] or any($g[]; .rank >= 4) then 4 else 3 end), tags: ["shield"] }
         else { text: ($title + "\n" + $text) } end) }
 ' "$state" > "$body.all"
 jq -c .payload "$body.all" > "$body"
@@ -160,11 +167,15 @@ case $code in
     echo "howdah-notify: send failed ($code), will try again" >&2; exit 1 ;;
   *)
     # The server does not want this message and will not want it later. Send a
-    # fixed one without any text from the log, so that it cannot block the next.
+    # fixed one with nothing from the log but two counts, so that it cannot
+    # block the next.
     echo "howdah-notify: message refused ($code), sending a short one" >&2
-    jq -nc --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" --arg code "$code" '
-      "Howdah on \($host[0:100]): new events. The summary was refused (HTTP \($code)). Look at the event log." as $t
-      | if $format == "ntfy" then { topic: $topic, message: $t, priority: 4 } else { text: $t } end' > "$body"
+    jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" --arg code "$code" '
+      ([ .groups[].n ] | add // 0) as $n
+      | ([ .groups | to_entries[] | select(.key | endswith(" 4")) | .value.n ] | add // 0) as $n4
+      | (if (.problems | length) > 0 then ", log problem" else "" end) as $bad
+      | "Howdah on \($host[0:100]): \($n) events, \($n4) of them Layer 4\($bad). The summary was refused (HTTP \($code)). Look at the event log." as $t
+      | if $format == "ntfy" then { topic: $topic, message: $t, priority: 4 } else { text: $t } end' "$state" > "$body"
     echo '{"named":[]}' > "$body.all"
     send
     # Refused too: the address, topic or token is wrong. Keep everything.

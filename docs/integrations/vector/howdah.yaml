@@ -1,0 +1,90 @@
+# /etc/vector/howdah.yaml - send Howdah's event log to three places.
+#
+#   archive     every line, unchanged: the copy the PHP user cannot edit
+#   alerts      Layer 3 and 4 only, at most 10 a minute per rule
+#   statistics  every event, without the address: client_ip becomes a keyed
+#               hash, and path, reason and request id are left out
+#
+# Change the three uri values. The hash key is read from a file:
+#   install -d -m 0700 -o vector /etc/vector/secrets
+#   openssl rand -hex 32 > /etc/vector/secrets/howdah_ip_key   (owner vector, mode 0400)
+data_dir: /var/lib/vector
+
+secret:
+  files:
+    type: directory
+    path: /etc/vector/secrets
+    remove_trailing_whitespace: true
+
+sources:
+  howdah_log:
+    type: file
+    include: [/var/log/howdah/events.log]
+    # The position is kept in data_dir, and rename-based rotation is followed.
+    read_from: beginning
+    max_line_bytes: 65536
+
+transforms:
+  events:
+    type: remap
+    inputs: [howdah_log]
+    # A line that is not a Howdah event leaves here. The archive still gets it.
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      . = object!(parse_json!(string!(.message)))
+      if !is_string(.rule) || !is_string(.action) || !is_integer(.layer) { abort }
+
+  serious:
+    type: filter
+    inputs: [events]
+    condition: (int(.layer) ?? 0) >= 3 && .action != "excepted"
+
+  serious_limited:
+    type: throttle
+    inputs: [serious]
+    key_field: "{{ rule }}"
+    threshold: 10
+    window_secs: 60
+
+  no_address:
+    type: remap
+    inputs: [events]
+    source: |
+      # A plain hash of an IPv4 address can be undone by trying all of them.
+      # A keyed hash cannot, while the key stays here.
+      client = ""
+      if is_string(.client_ip) && .client_ip != "" {
+        client = encode_base16(hmac(string!(.client_ip), "SECRET[files.howdah_ip_key]"))
+      }
+      . = {"ts": .ts, "layer": .layer, "rule": .rule, "action": .action, "version": .version, "client": client}
+
+sinks:
+  archive:
+    type: http
+    inputs: [howdah_log]
+    uri: https://logs.example.com/howdah/archive
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    compression: gzip
+    # Keep lines on disk while the archive is down, and move the read position
+    # only after the archive has answered.
+    acknowledgements: {enabled: true}
+    buffer: {type: disk, max_size: 536870912, when_full: block}
+
+  alerts:
+    type: http
+    inputs: [serious_limited]
+    uri: https://alerts.example.com/howdah
+    encoding: {codec: json}
+    framing: {method: newline_delimited}
+    batch: {timeout_secs: 1}
+    buffer: {type: memory, max_events: 500, when_full: drop_newest}
+
+  statistics:
+    type: http
+    inputs: [no_address]
+    uri: https://stats.example.com/howdah
+    encoding: {codec: json}
+    framing: {method: newline_delimited}
+    buffer: {type: memory, max_events: 5000, when_full: drop_newest}

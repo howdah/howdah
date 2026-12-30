@@ -1,0 +1,98 @@
+#!/bin/sh
+# howdah-newlines LOG POSITION OUTFILE
+#
+# Copies the lines added to LOG since POSITION into OUTFILE and prints the new
+# position and a gap flag: "<offset>:<id> <0|1>". It keeps no state: the caller
+# stores the position together with its own results, in one atomic write, so
+# that no line is counted twice.
+#
+#   POSITION ""     start at the beginning of LOG
+#   POSITION "end"  skip what is there now
+#
+# The id is a checksum of the file's first line. Howdah's first line holds a
+# time and a request id, so it tells one file from another. It works for a
+# rename (logrotate's default) and for copytruncate. After a rename, the rest
+# of the old file (LOG.1 or LOG-20261230) is read first. The old file must
+# still be uncompressed: use "delaycompress".
+#
+# Gap flag 1: the old file was not found, so some lines may be missing.
+# Reads at most HOWDAH_MAX_BYTES (default 32 MiB) per run; the rest waits for
+# the next run.
+set -eu
+LC_ALL=C; export LC_ALL
+[ $# -eq 3 ] || { echo "usage: howdah-newlines LOG POSITION OUTFILE" >&2; exit 2; }
+log=$1 pos=$2 out=$3
+left=${HOWDAH_MAX_BYTES:-33554432}
+part="$out.part"
+trap 'rm -f "$part"' EXIT
+: > "$out"
+
+size_of() { wc -c < "$1" | tr -d ' '; }
+id_of() { head -c 8192 "$1" | head -n 1 | cksum | tr ' ' '-' | tr -d '\n'; }
+# newest_rotated: sets newest to the newest uncompressed rotated file, or ""
+newest_rotated() {
+  newest=
+  for r in "$log".[0-9]* "$log"-[0-9]*; do
+    case $r in *.gz|*.xz|*.bz2|*.zst) continue ;; esac
+    [ -f "$r" ] && [ -r "$r" ] || continue
+    if [ -z "$newest" ] || [ "$r" -nt "$newest" ]; then newest=$r; fi
+  done
+}
+
+# read_rest FILE: append FILE's whole lines after $off to $out, move $off.
+# Sets full=0 when the byte limit stopped it.
+read_rest() {
+  full=1
+  tail -c +$((off + 1)) "$1" | head -c "$left" > "$part"
+  got=$(size_of "$part")
+  [ "$got" -gt 0 ] || return 0
+  [ "$got" -lt "$left" ] || full=0
+  keep=$got
+  if [ "$(tail -c 1 "$part" | od -An -tx1 | tr -d ' ')" != 0a ]; then
+    keep=$((got - $(tail -n 1 "$part" | wc -c)))
+    # one line longer than the whole limit: not an event, step over it
+    if [ "$keep" -eq 0 ] && [ "$full" -eq 0 ]; then off=$((off + got)); return 0; fi
+  fi
+  head -c "$keep" "$part" >> "$out"
+  off=$((off + keep)); left=$((left - keep))
+}
+
+if [ -e "$log" ] && { [ ! -f "$log" ] || [ ! -r "$log" ]; }; then
+  echo "howdah-newlines: cannot read $log" >&2; exit 1
+fi
+
+gap=0 off=0 id=
+case $pos in
+  "") ;;
+  end) if [ -f "$log" ]; then off=$(size_of "$log"); fi ;;
+  *:*) off=${pos%%:*} id=${pos#*:}
+       case $off in *[!0-9]*|"") echo "howdah-newlines: bad position" >&2; exit 2 ;; esac ;;
+  *) echo "howdah-newlines: bad position" >&2; exit 2 ;;
+esac
+
+src=$log
+if [ "$pos" != end ]; then
+  if [ "$off" -gt 0 ]; then
+    src=
+    for f in "$log" "$log".[0-9]* "$log"-[0-9]*; do
+      case $f in *.gz|*.xz|*.bz2|*.zst) continue ;; esac
+      [ -f "$f" ] && [ -r "$f" ] || continue
+      if [ "$(size_of "$f")" -ge "$off" ] && [ "$(id_of "$f")" = "$id" ]; then src=$f; break; fi
+    done
+    if [ -z "$src" ]; then gap=1 off=0 src=$log; fi
+  elif [ -n "$pos" ]; then
+    # LOG was empty or missing last time. A rotated file that was not there
+    # then holds lines nobody has read.
+    newest_rotated
+    if [ -n "$newest" ] && [ "$(id_of "$newest")" != "$id" ]; then src=$newest; fi
+  fi
+  if [ "$src" != "$log" ]; then
+    read_rest "$src"
+    if [ "$full" -eq 1 ]; then src=$log off=0; fi
+  fi
+  if [ "$src" = "$log" ] && [ -f "$log" ]; then read_rest "$log"; fi
+fi
+
+if [ "$off" -gt 0 ]; then id=$(id_of "$src")
+else newest_rotated; id=; [ -z "$newest" ] || id=$(id_of "$newest"); fi
+printf '%s:%s %s\n' "$off" "$id" "$gap"

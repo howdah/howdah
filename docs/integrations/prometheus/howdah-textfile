@@ -1,0 +1,83 @@
+#!/bin/sh
+# Count Howdah's events for node_exporter's textfile collector.
+#
+# Reads the lines added since the last run (howdah-newlines), adds them to the
+# counters in its state file, and writes howdah.prom. The counters survive log
+# rotation, a reboot and a restart of anything, because they live in the state
+# file and not in the log. No label holds an address, a path or a reason.
+#
+# Needs jq. Run it as a user that can read the log, never as the PHP user.
+set -eu
+umask 022
+LOG=${HOWDAH_LOG:-/var/log/howdah/events.log}
+STATE_DIR=${HOWDAH_STATE_DIR:-/var/lib/howdah-monitor}
+TEXTFILE_DIR=${HOWDAH_TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
+NEWLINES=${HOWDAH_NEWLINES:-howdah-newlines}
+
+state="$STATE_DIR/textfile.json"
+new="$STATE_DIR/textfile.new-lines"
+prom="$TEXTFILE_DIR/howdah.prom"
+trap 'rm -f "$new" "$state.tmp" "$state.tmp2" "$prom.tmp"' EXIT
+
+pos=
+[ ! -s "$state" ] || pos=$(jq -r '.pos' "$state")
+res=$("$NEWLINES" "$LOG" "$pos" "$new")
+
+# The PHP user can write anything into the log. So: a rule must look like a
+# rule name, every other label comes from a fixed set, there are at most 300
+# series, and a time in the future becomes "now".
+{ [ ! -s "$state" ] || cat "$state"; } | jq -s '.[0] // {}' > "$state.tmp"
+jq -nR --slurpfile old "$state.tmp" --arg pos "${res% *}" --argjson gap "${res##* }" '
+  def clean_rule: if type == "string" and test("\\A[a-z][a-z0-9_]{0,63}\\z") then . else "invalid" end;
+  def clean_action:
+    if .action == "log" and (.reason | type == "string" and startswith("proposed: ")) then "proposed"
+    elif .action == "log" or .action == "block" or .action == "excepted" then .action
+    else "other" end;
+  def clean_layer: if type == "number" and . >= 1 and . <= 9 and . == floor then tostring else "0" end;
+  (now | floor) as $now
+  | def clean_ts:
+      if type == "string" and test("\\A[0-9]{10,16}\\z")
+      then [(tonumber / 1000 | floor), $now] | min else $now end;
+  { series: {}, bad: 0, gaps: 0,
+    layers: ([ range(1; 5) as $l | ("log", "block", "proposed", "excepted") as $a
+               | { key: "\($l) \($a)", value: 0 } ] | from_entries) } * $old[0]
+  | .pos = $pos | .gaps += $gap | .run = $now
+  | reduce inputs as $line (.;
+      ($line | sub("\\A[^{]*"; "") | (fromjson? // null)) as $e
+      | if ($e | type) != "object" or ($e | has("rule") | not) then .bad += 1
+        else
+          ($e | clean_action) as $a | ($e.layer | clean_layer) as $l
+          | ($e.rule | clean_rule) as $r | "\($r) \($a) \($l)" as $k
+          | (if .series[$k] or (.series | length) < 300 then $k else "overflow other 0" end) as $k
+          | .series[$k].n += 1
+          | .series[$k].ts = ([.series[$k].ts // 0, ($e.ts | clean_ts)] | max)
+          | if $r == "self_test" then . else .layers["\($l) \($a)"] += 1 end
+        end)
+' "$new" > "$state.tmp2"
+mv "$state.tmp2" "$state"
+
+jq -r '
+  def rows(f): .series | to_entries | sort_by(.key)[]
+    | (.key | split(" ")) as $k
+    | "{rule=\"\($k[0])\",action=\"\($k[1])\",layer=\"\($k[2])\"} \(.value | f)";
+  "# HELP howdah_events_total Howdah events by rule, action and layer.",
+  "# TYPE howdah_events_total counter",
+  "howdah_events_total" + rows(.n),
+  "# HELP howdah_last_event_timestamp_seconds Time of the newest event, by rule, action and layer.",
+  "# TYPE howdah_last_event_timestamp_seconds gauge",
+  "howdah_last_event_timestamp_seconds" + rows(.ts),
+  "# HELP howdah_layer_events_total Howdah events by layer and action, without self_test. Exists from zero.",
+  "# TYPE howdah_layer_events_total counter",
+  (.layers | to_entries[] | (.key | split(" ")) as $k
+    | "howdah_layer_events_total{layer=\"\($k[0])\",action=\"\($k[1])\"} \(.value)"),
+  "# HELP howdah_log_unreadable_lines_total Lines in the log that are not Howdah events.",
+  "# TYPE howdah_log_unreadable_lines_total counter",
+  "howdah_log_unreadable_lines_total \(.bad)",
+  "# HELP howdah_log_gaps_total Times the reader lost its place, so events may be missing.",
+  "# TYPE howdah_log_gaps_total counter",
+  "howdah_log_gaps_total \(.gaps)",
+  "# HELP howdah_textfile_last_run_timestamp_seconds Time these numbers were last updated.",
+  "# TYPE howdah_textfile_last_run_timestamp_seconds gauge",
+  "howdah_textfile_last_run_timestamp_seconds \(.run)"
+' "$state" > "$prom.tmp"
+mv "$prom.tmp" "$prom"

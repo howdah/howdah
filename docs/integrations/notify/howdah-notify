@@ -1,0 +1,100 @@
+#!/bin/sh
+# Send a short summary of new Howdah events to ntfy or to a chat webhook.
+#
+# Run it every minute. The first event is sent at the next run. After that, at
+# most one message per HOWDAH_NOTIFY_INTERVAL seconds goes out, and everything
+# in between is added up in it. Only a Layer 4 event does not wait behind a
+# message about something else, so noise cannot hold it back: at most two
+# messages per interval in all. A failed send is tried again at the next run.
+#
+# Counted: every "block", Layer 3 "log", and every Layer 4 line, proposals
+# included. Not counted: "excepted", Layer 1 and 2 "log", Layer 3 proposals.
+#
+# Needs jq, curl and howdah-newlines. Run it as a user that can read the log,
+# never as the PHP user and not from [log] exec.
+set -eu
+umask 077
+LOG=${HOWDAH_LOG:-/var/log/howdah/events.log}
+STATE_DIR=${HOWDAH_NOTIFY_STATE_DIR:-/var/lib/howdah-notify}
+NEWLINES=${HOWDAH_NEWLINES:-howdah-newlines}
+FORMAT=${HOWDAH_NOTIFY_FORMAT:?set HOWDAH_NOTIFY_FORMAT to ntfy or webhook}
+URL=${HOWDAH_NOTIFY_URL:?set HOWDAH_NOTIFY_URL}
+TOPIC=${HOWDAH_NOTIFY_TOPIC:-}
+TOKEN=${HOWDAH_NOTIFY_TOKEN:-}
+INTERVAL=${HOWDAH_NOTIFY_INTERVAL:-600}
+HOST=${HOWDAH_NOTIFY_HOST:-$(uname -n)}
+case $FORMAT in
+  webhook) ;;
+  ntfy) [ -n "$TOPIC" ] || { echo "howdah-notify: ntfy needs HOWDAH_NOTIFY_TOPIC" >&2; exit 2; } ;;
+  *) echo "howdah-notify: HOWDAH_NOTIFY_FORMAT must be ntfy or webhook" >&2; exit 2 ;;
+esac
+
+state="$STATE_DIR/notify.json"
+new="$STATE_DIR/new-lines"
+body="$STATE_DIR/body.json"
+trap 'rm -f "$new" "$state.tmp" "$body"' EXIT
+
+# First run: start at the end of the log, do not report old events.
+[ -s "$state" ] || echo '{"pos":"end","sent":0,"sent4":0,"groups":{}}' > "$state"
+res=$("$NEWLINES" "$LOG" "$(jq -r .pos "$state")" "$new")
+
+# Add the new lines to the waiting groups, and store them with the position.
+jq -nR --slurpfile old "$state" --arg pos "${res% *}" '
+  $old[0] | .pos = $pos
+  | reduce inputs as $line (.;
+      ($line | sub("\\A[^{]*"; "") | (fromjson? // null)) as $e
+      | if ($e | type) != "object" then . else
+          (if ($e.rule | type == "string" and test("\\A[a-z][a-z0-9_]{0,63}\\z")) then $e.rule else "invalid" end) as $rule
+          | (if ($e.layer | type == "number" and . >= 1 and . <= 9 and . == floor) then $e.layer else 0 end) as $layer
+          | ($e.reason | type == "string" and startswith("proposed: ")) as $proposed
+          | if $e.action == "block"
+               or ($e.action == "log" and ($layer >= 4 or ($layer == 3 and ($proposed | not))))
+            then
+              "\($rule) \($e.action) \($layer)" as $k
+              | (if .groups[$k] or (.groups | length) < 100 then $k else "other \($e.action) \($layer)" end) as $k
+              | .groups[$k].n += 1
+              | (.groups[$k].path) |= (. // ($e.uri | if type == "string" then .[0:200] else "" end))
+              | if (.groups[$k].ips | length) < 1000 and ($e.client_ip | type) == "string"
+                then .groups[$k].ips[$e.client_ip[0:64]] = 1 else . end
+            else . end
+        end)
+' "$new" > "$state.tmp"
+mv "$state.tmp" "$state"
+
+now=$(date +%s)
+jq -e --argjson now "$now" --argjson every "$INTERVAL" \
+  'def due($t): $now - $t >= $every or $t > $now;
+   (.groups | length) > 0 and (due(.sent) or (due(.sent4) and any(.groups | keys[]; test(" [4-9]$"))))' "$state" >/dev/null || exit 0
+
+# Build the message. A path is text an attacker chose: only plain characters
+# stay, everything else becomes "?". That leaves no markup, no mention, no
+# "http://" link and no line break. Addresses are counted, not sent.
+jq -c --arg host "$HOST" --arg format "$FORMAT" --arg topic "$TOPIC" '
+  def plain: gsub("[^A-Za-z0-9/_.-]"; "?") | if length > 80 then .[0:80] + "..." else . end;
+  (.groups | to_entries | map((.key | split(" ")) as $k
+     | { rule: $k[0], action: $k[1], layer: ($k[2] | tonumber),
+         n: .value.n, ips: (.value.ips // {} | length), path: (.value.path | plain) })
+   | sort_by(-.layer, -.n)) as $g
+  | "Howdah on \($host): \($g | map(.n) | add) events" as $title
+  | (if $format == "webhook" then "`" else "" end) as $q
+  | ([ $g[:10][]
+       | "\(.rule) (layer \(.layer), \(.action)): \(.n)x from \(.ips)\(if .ips >= 1000 then "+" else "" end) address(es), first path \($q)\(.path)\($q)" ]
+     + (if ($g | length) > 10 then ["and \(($g | length) - 10) more rules"] else [] end)
+     | join("\n")) as $text
+  | if $format == "ntfy"
+    then { topic: $topic, title: $title, message: $text,
+           priority: (if $g[0].layer >= 4 then 4 else 3 end), tags: ["shield"] }
+    else { text: ($title + "\n" + $text) } end
+' "$state" > "$body"
+
+# The URL and the token go to curl on stdin, so "ps" does not show them.
+{
+  printf 'url = "%s"\n' "$URL"
+  [ -z "$TOKEN" ] || printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"
+} | curl -K - -sS -f -m 10 -o /dev/null -H 'Content-Type: application/json' --data-binary @"$body" \
+  || { echo "howdah-notify: send failed, will try again" >&2; exit 1; }
+
+jq --argjson now "$now" '
+  (if any(.groups | keys[]; test(" [4-9]$")) then .sent4 = $now else . end) | .sent = $now | .groups = {}' "$state" > "$state.tmp"
+mv "$state.tmp" "$state"
+echo "howdah-notify: sent"

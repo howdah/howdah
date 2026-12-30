@@ -1,0 +1,113 @@
+# promtool test rules howdah-alerts.test.yml
+# Test time starts at 0, so an event "at 7200" is one at minute 120.
+rule_files: [howdah-alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: a Layer 4 line alerts at once, even as the first event of its series
+    interval: 1m
+    input_series:
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="unexpected_binary",action="log",layer="4"}'
+        values: '_x120 7200x60'
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="php_write",action="excepted",layer="4"}'
+        values: '_x120 7200x60'
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="sql_injection",action="log",layer="2"}'
+        values: '_x120 7200x60'
+    alert_rule_test:
+      - {eval_time: 119m, alertname: HowdahAfterBreachEvent, exp_alerts: []}
+      - eval_time: 121m
+        alertname: HowdahAfterBreachEvent
+        exp_alerts:
+          - exp_labels: {instance: web1, rule: unexpected_binary, action: log, severity: critical}
+            exp_annotations:
+              summary: "unexpected_binary (log) on web1: PHP did something that is normal only after a breach"
+              description: "Look at the layer 4 lines in the event log: which script, and did you put it there?"
+      - {eval_time: 136m, alertname: HowdahAfterBreachEvent, exp_alerts: []}
+
+  - name: a rule that was quiet for days alerts, a rule that fires often does not
+    interval: 1m
+    input_series:
+      - series: 'howdah_textfile_last_run_timestamp_seconds{instance="web1"}'
+        values: '0+60x12000'
+      # never seen before minute 11000
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="xxe",action="block",layer="3"}'
+        values: '_x11000 660000x100'
+      # last seen at minute 10, then again at minute 11000: 7.6 days
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="ssrf",action="log",layer="3"}'
+        values: '600x10999 660000x100'
+      # an event every minute
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="sql_injection",action="log",layer="2"}'
+        values: '0+60x12000'
+      # the heartbeat does not count
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="self_test",action="log",layer="1"}'
+        values: '_x11000 660000x100'
+    alert_rule_test:
+      - {eval_time: 10999m, alertname: HowdahRuleFirstInDays, exp_alerts: []}
+      - eval_time: 11005m
+        alertname: HowdahRuleFirstInDays
+        exp_alerts:
+          - exp_labels: {instance: web1, rule: xxe, layer: "3", severity: warning}
+            exp_annotations: {summary: "xxe (layer 3) fired on web1 for the first time in 7 days"}
+          - exp_labels: {instance: web1, rule: ssrf, layer: "3", severity: warning}
+            exp_annotations: {summary: "ssrf (layer 3) fired on web1 for the first time in 7 days"}
+      - {eval_time: 11061m, alertname: HowdahRuleFirstInDays, exp_alerts: []}
+
+  - name: a new Prometheus does not report every rule in its first hour
+    interval: 1m
+    input_series:
+      - series: 'howdah_textfile_last_run_timestamp_seconds{instance="web1"}'
+        values: '0+60x120'
+      - series: 'howdah_last_event_timestamp_seconds{instance="web1",rule="xxe",action="block",layer="3"}'
+        values: '0x120'
+    alert_rule_test:
+      - {eval_time: 5m, alertname: HowdahRuleFirstInDays, exp_alerts: []}
+
+  - name: a burst alerts, the same count spread over a day does not
+    interval: 1m
+    input_series:
+      - series: 'howdah_layer_events_total{instance="web1",layer="2",action="log"}'
+        values: '0x60 500x60'
+      - series: 'howdah_layer_events_total{instance="web2",layer="2",action="log"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - {eval_time: 60m, alertname: HowdahBurst, exp_alerts: []}
+      - eval_time: 62m
+        alertname: HowdahBurst
+        exp_alerts:
+          - exp_labels: {instance: web1, severity: warning}
+            exp_annotations: {summary: "500 Howdah events in 5 minutes on web1"}
+      - {eval_time: 70m, alertname: HowdahBurst, exp_alerts: []}
+
+  - name: silence alerts, also when the heartbeat never worked
+    interval: 1m
+    input_series:
+      - series: 'howdah_heartbeat_last_success_timestamp_seconds{instance="web1"}'
+        values: '0+300x10 3000x60'
+      - series: 'howdah_heartbeat_last_success_timestamp_seconds{instance="web2"}'
+        values: '0x100'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HowdahSilent
+        exp_alerts:
+          - exp_labels: {instance: web2, severity: critical}
+            exp_annotations:
+              summary: "Howdah on web2 has gone silent"
+              description: "No self-test line for 25m 0s. If howdah_heartbeat_web_ok is 0, Howdah does not see requests. If it is 1 and howdah_heartbeat_log_ok is 0, the log is broken."
+
+  - name: old metrics and vanished metrics alert
+    interval: 1m
+    input_series:
+      - series: 'howdah_textfile_last_run_timestamp_seconds{instance="web1"}'
+        values: '0+60x30 1800x60'
+      - series: 'howdah_textfile_last_run_timestamp_seconds{instance="web2"}'
+        values: '0+60x30 stale'
+      - series: 'howdah_textfile_last_run_timestamp_seconds{instance="web3"}'
+        values: '0+60x90'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: HowdahMetricsStale, exp_alerts: []}
+      - eval_time: 50m
+        alertname: HowdahMetricsStale
+        exp_alerts:
+          - exp_labels: {instance: web1, severity: warning}
+            exp_annotations: {summary: "Howdah metrics from web1 are old or missing"}
+          - exp_labels: {instance: web2, severity: warning}
+            exp_annotations: {summary: "Howdah metrics from web2 are old or missing"}

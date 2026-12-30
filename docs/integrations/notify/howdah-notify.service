@@ -1,0 +1,15 @@
+[Unit]
+Description=Send new Howdah events to chat
+
+[Service]
+Type=oneshot
+User=howdah-monitor
+StateDirectory=howdah-notify
+EnvironmentFile=/etc/howdah/notify.env
+ExecStart=/usr/local/bin/howdah-notify
+TimeoutStartSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+

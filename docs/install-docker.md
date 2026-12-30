@@ -1,12 +1,11 @@
 # Install Howdah with Docker
 
-> **Status:** the 1.6.1 images are on GHCR: `-php5.6` to `-php8.5` for
-> amd64 and arm64, and `-php7.2-alpine` to `-php8.5-alpine` for amd64 — the
-> first release published automatically, when the `release` workflow for the
-> tag completed (docker run 40209382156, all 22 jobs green). The floating
-> `php<minor>` tags are published now too (see the tag table). The 1.4.0 and
-> 1.5.0 images are still on GHCR. You can always build the same image
-> yourself (see "Build the image yourself").
+> **Status:** use the 1.11.0 images on GHCR: `-php5.6` to `-php8.5` for amd64
+> and arm64, and `-php7.2-alpine` to `-php8.5-alpine` for amd64. The `release`
+> workflow for a tag starts the image build, so a new version's images appear a
+> while after the release itself. Images of older versions are still on GHCR,
+> but those versions are no longer supported (see [SECURITY.md](../SECURITY.md)).
+> You can always build the same image yourself (see "Build the image yourself").
 
 The image is the official `php:<minor>-fpm` image with the signed `howdah.so`
 from a GitHub release installed and enabled. Nothing is compiled when the
@@ -16,22 +15,24 @@ CPU, checks `SHA256SUMS` against the committed release key
 `1152 1035 C600 F638 31F8 2551 2087 B872 0997 807B`) and the tarball against
 `SHA256SUMS`, and fails if `php -m` or `php-fpm -m` does not then list howdah.
 
-Howdah ships in `detect` mode, as in every other package: the critical
-multipart limits still block, everything else only logs.
+Howdah ships in `detect` mode, as in every other package: most rules only log.
+The critical request limits still block, and so do the guards that have their own
+setting, such as `xxe` and `delete_guard` (see [config.md](config.md)).
 
 ## Tags
 
 | Tag | Base image | Platforms |
 |---|---|---|
-| `ghcr.io/howdah/howdah:<version>-php<minor>` | `php:<minor>-fpm` (Debian) | `linux/amd64`, and `linux/arm64` when the release has that minor's aarch64 tarball (1.6.1 has all of them) |
+| `ghcr.io/howdah/howdah:<version>-php<minor>` | `php:<minor>-fpm` (Debian) | `linux/amd64`, and `linux/arm64` when the release has that minor's aarch64 tarball |
 | `ghcr.io/howdah/howdah:<version>-php<minor>-alpine` | `php:<minor>-fpm-alpine` | `linux/amd64` only; PHP 7.2 to 8.5 only (see "Alpine"); from 1.5.0, the first release with `*-linux-x86_64-musl.tar.gz` tarballs |
-| `ghcr.io/howdah/howdah:php<minor>` and `php<minor>-alpine` | as above | moves to the newest release; pushed by the automatic release run, or a manual run with `floating: true`. Published from 1.6.1 on (the 1.4.0 and 1.5.0 images came from manual runs without it), so they currently point at 1.6.1 |
+| `ghcr.io/howdah/howdah:php<minor>` and `php<minor>-alpine` | as above | moves to the newest release; pushed by the automatic release run, or a manual run with `floating: true`. Published from 1.6.1 on |
 
 `<minor>` is one of 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0, 8.1, 8.2, 8.3, 8.4,
 8.5 (`-alpine`: 7.2 and later). There is no image for 5.4 or 5.5: `php:5.4-fpm` is a schema-1 manifest
 that current Docker refuses to pull ("no longer supported since containerd
 v2.1", seen with Docker 29.9), and `php:5.5-fpm`
-has a layer Docker Hub no longer serves. Use the tarball for those.
+has a layer Docker Hub no longer serves. There is no image for PHP 8.6 yet
+either. Use the tarball for those.
 
 Most of these bases are end of life and no longer rebuilt upstream, but they
 are still pulled. On Docker Hub, 24 October 2026:
@@ -75,7 +76,7 @@ at all, but it also means the rest of the image is as old as its base.
 ## Use the image
 
 ```dockerfile
-FROM ghcr.io/howdah/howdah:1.6.1-php8.3
+FROM ghcr.io/howdah/howdah:1.11.0-php8.3
 COPY . /var/www/html
 ```
 
@@ -91,7 +92,7 @@ minor and C library:
 
 ```dockerfile
 FROM php:8.3-apache
-COPY --from=ghcr.io/howdah/howdah:1.6.1-php8.3 /howdah/ /
+COPY --from=ghcr.io/howdah/howdah:1.11.0-php8.3 /howdah/ /
 ```
 
 That one line is the whole install, the way `docker-php-ext-enable` would do
@@ -141,9 +142,9 @@ config editor at https://howdah.org/config/ writes both files.
 ## Check that it works
 
 ```sh
-docker run --rm ghcr.io/howdah/howdah:1.6.1-php8.3 php --ri howdah
-# Howdah => enabled, Version => 1.6.1, Mode => detect ...
-docker run --rm --network <your network> ghcr.io/howdah/howdah:1.6.1-php8.3 \
+docker run --rm ghcr.io/howdah/howdah:1.11.0-php8.3 php --ri howdah
+# Howdah => enabled, Version => 1.11.0, Mode => detect ...
+docker run --rm --network <your network> ghcr.io/howdah/howdah:1.11.0-php8.3 \
   howdah-check web http://<your web container>/
 ```
 
@@ -163,7 +164,7 @@ The image keeps the tarball it was built from, and the signed `SHA256SUMS`,
 in `/howdah/usr/share/doc/howdah/`. On a machine with gpg:
 
 ```sh
-img=ghcr.io/howdah/howdah:1.6.1-php8.3
+img=ghcr.io/howdah/howdah:1.11.0-php8.3
 id=$(docker create "$img")
 docker cp "$id:/howdah/usr/share/doc/howdah" howdah-doc
 docker cp "$id:/howdah/usr/local/lib/php/extensions" howdah-ext
@@ -173,7 +174,7 @@ cat PROVENANCE                                    # tarball, sha256s, key finger
 gpg --import howdah-release-signing.asc           # check the fingerprint above
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS          # the tarball in the image
-tar -xOzf howdah-1.6.1-php8.3-*.tar.gz howdah-1.6.1-php8.3/howdah.so | cmp - ../howdah-ext/*/howdah.so && echo "same .so"
+tar -xOzf howdah-1.11.0-php8.3-*.tar.gz howdah-1.11.0-php8.3/howdah.so | cmp - ../howdah-ext/*/howdah.so && echo "same .so"
 ```
 
 Compare the key with the one in the repository rather than trusting the copy
@@ -184,9 +185,9 @@ attestations (`docker buildx imagetools inspect --format '{{json .Provenance}}' 
 
 ```sh
 docker buildx build -f docker/Dockerfile \
-  --build-arg HOWDAH_VERSION=1.6.1 --build-arg PHP_MINOR=8.3 \
-  -t howdah:1.6.1-php8.3 .
-sh docker/smoke.sh howdah:1.6.1-php8.3
+  --build-arg HOWDAH_VERSION=1.11.0 --build-arg PHP_MINOR=8.3 \
+  -t howdah:1.11.0-php8.3 .
+sh docker/smoke.sh howdah:1.11.0-php8.3
 ```
 
 Run it from the repository root (the build needs the committed key). Add
@@ -235,6 +236,9 @@ With the 1.5.0 release, after the fix for docker run 40140181320:
 | `-php8.3` | arm64, under QEMU | passed |
 | `-php7.2-alpine` to `-php8.5-alpine` (9 images) | amd64 | passed on all 9 |
 | `php:5.6`, `7.0`, `7.1` `-fpm-alpine` | amd64 | the module does not load (musl below 1.1.24, see "Alpine"); no image |
+
+Since then `docker.yml` has run the same smoke test on every image before it
+pushes it.
 
 The smoke test is one scenario (marker, over-limit, a normal form), not the
 lab matrix: the multipart, input-shape and benign-corpus results in

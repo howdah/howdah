@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO } from '../../lib/site';
 
 // Directive defaults — the source of truth is docs/config.md.
@@ -41,13 +42,9 @@ const logFields = [
   description="Configure Howdah: the php.ini settings, the TOML file, the rules of all four layers with their defaults and severity, scoped exceptions, and the JSON event log."
   path="/docs/configuration/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Configuration</span></p>
-      <h1>Configuration &amp; rules</h1>
-      <p class="lede">Howdah reads two or three <code>php.ini</code> settings and an optional TOML file. A missing or malformed config falls back to safe defaults and never takes PHP down.</p>
-    </div>
-  </div>
+  <PageHead title="Configuration & rules" here="Configuration" crumbs={[['Docs', '/docs/']]} drawing="keys">
+    <p>Howdah reads two or three <code>php.ini</code> settings and an optional TOML file. A missing or malformed config falls back to safe defaults and never takes PHP down.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

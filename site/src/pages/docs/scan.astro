@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO, RELEASES } from '../../lib/site';
 
 // Source of truth: docs/scan.md. Code blocks are raw strings so $, quotes and
@@ -35,13 +36,9 @@ howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1
   description="howdah-check scan is a read-only report of files worth a look after a compromise; howdah-check quarantine moves the ones you choose out of the document root, restorably. What each checks, and what neither can tell you."
   path="/docs/scan/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Scan and quarantine</span></p>
-      <h1>Scan and quarantine after a compromise</h1>
-      <p class="lede">The extension protects a running PHP. It does not tell you what an attacker already left on disk. Two <code>howdah-check</code> subcommands, new in 1.8, help with that.</p>
-    </div>
-  </div>
+  <PageHead title="Scan and quarantine after a compromise" here="Scan and quarantine" crumbs={[['Docs', '/docs/']]} drawing="footprints">
+    <p>The extension protects a running PHP. It does not tell you what an attacker already left on disk. Two <code>howdah-check</code> subcommands, new in 1.8, help with that.</p>
+  </PageHead>
 
   <section>
     <div class="wrap prose">

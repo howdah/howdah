@@ -1,5 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import PageHead from '../components/PageHead.astro';
 import { REPO } from '../lib/site';
 ---
 <Layout
@@ -7,13 +8,9 @@ import { REPO } from '../lib/site';
   description="Contribute to Howdah, read the code of conduct, and report security issues responsibly. Howdah is open source under MIT or Apache-2.0."
   path="/community/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <span aria-current="page">Community</span></p>
-      <h1>Community</h1>
-      <p class="lede">Howdah is an independent, open-source project. Bug reports, test cases, platform notes and code are all welcome.</p>
-    </div>
-  </div>
+  <PageHead title="Community" drawing="camp">
+    <p>Howdah is an independent, open-source project. Bug reports, test cases, platform notes and code are all welcome.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

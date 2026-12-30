@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import perf from '../../data/performance.json';
 import { REPO } from '../../lib/site';
 
@@ -78,13 +79,9 @@ const benign = C.totals.benign;
   description="Measured request latency with and without Howdah on PHP 5.6, 7.4 and 8.3 (php-fpm and Apache mod_php), the OPcache JIT result, and what Layer 2 flags of the GoTestWAF corpus."
   path="/docs/performance/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Performance</span></p>
-      <h1>Performance: what Howdah costs, and what Layer 2 flags</h1>
-      <p class="lede">Measured on {runDate} on one machine: request latency with and without Howdah, an OPcache JIT check, and a standard attack corpus against Layer 2. Every number on this page is read from the benchmark's result files, not typed by hand.</p>
-    </div>
-  </div>
+  <PageHead title="Performance: what Howdah costs, and what Layer 2 flags" here="Performance" crumbs={[['Docs', '/docs/']]} drawing="hourglass">
+    <p>Measured on {runDate} on one machine: request latency with and without Howdah, an OPcache JIT check, and a standard attack corpus against Layer 2. Every number on this page is read from the benchmark's result files, not typed by hand.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

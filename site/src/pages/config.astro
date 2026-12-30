@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Layout from '../layouts/Layout.astro';
+import PageHead from '../components/PageHead.astro';
 import { CFG, REPO, VERSION } from '../lib/site';
 
 // The wasm core, its JS glue and the schema/emitter are generated files that
@@ -47,13 +48,9 @@ const fmtDefault = (k: any) => Array.isArray(k.default) ? (k.default.length ? k.
   description="Build Howdah's php.ini settings and howdah.toml from a form, validated by the extension's own parser, then copy, download or fetch the file with curl."
   path="/config/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Config editor</span></p>
-      <h1>Build your Howdah config</h1>
-      <p class="lede">Pick what you want, read what each setting does, and take the files as copy, download or one <code>curl</code> command. The TOML is checked by the same parser the extension uses, compiled to WebAssembly: what this page calls valid, Howdah {coreVersion} accepts.</p>
-    </div>
-  </div>
+  <PageHead title="Build your Howdah config" here="Config editor" crumbs={[['Docs', '/docs/']]} drawing="loom">
+    <p>Pick what you want, read what each setting does, and take the files as copy, download or one <code>curl</code> command. The TOML is checked by the same parser the extension uses, compiled to WebAssembly: what this page calls valid, Howdah {coreVersion} accepts.</p>
+  </PageHead>
 
   <section>
     <div class="editor">

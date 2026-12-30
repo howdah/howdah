@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO } from '../../lib/site';
 // The files below are the ones in docs/integrations/ that
 // lab/integration/log_consumers.sh runs in the real tools; the page shows them
@@ -43,13 +44,9 @@ sudo cscli decisions list`;
   description="Turn requests Howdah refused into firewall bans with fail2ban or CrowdSec, alert on them in Wazuh or Loki, and log the real client address behind a proxy. Every file was run against real event lines."
   path="/docs/integrations/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Log integrations</span></p>
-      <h1>Use the event log with other tools</h1>
-      <p class="lede">Howdah writes one JSON line per event. fail2ban or CrowdSec can turn repeated refusals from one address into a firewall ban, and a SIEM can alert on them. Each file on this page was run against real event lines in the real tool.</p>
-    </div>
-  </div>
+  <PageHead title="Use the event log with other tools" here="Log integrations" crumbs={[['Docs', '/docs/']]} drawing="bell">
+    <p>Howdah writes one JSON line per event. fail2ban or CrowdSec can turn repeated refusals from one address into a firewall ban, and a SIEM can alert on them. Each file on this page was run against real event lines in the real tool.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

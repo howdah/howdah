@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO } from '../../lib/site';
 ---
 <Layout
@@ -7,13 +8,9 @@ import { REPO } from '../../lib/site';
   description="Common Howdah questions and fixes: loaded in CLI but not FPM, detect vs block, upgrading, uninstalling, thread safety, and performance."
   path="/docs/troubleshooting/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Troubleshooting</span></p>
-      <h1>Troubleshooting &amp; FAQ</h1>
-      <p class="lede">The questions that come up most, and how to settle them.</p>
-    </div>
-  </div>
+  <PageHead title="Troubleshooting & FAQ" here="Troubleshooting" crumbs={[['Docs', '/docs/']]} drawing="wheel">
+    <p>The questions that come up most, and how to settle them.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

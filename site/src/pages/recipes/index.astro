@@ -1,0 +1,19 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
+---
+<Layout
+  title="Howdah recipes"
+  description="Ways to use Howdah's event log together with other tools. This section is being written."
+  path="/recipes/"
+>
+  <PageHead title="Recipes" drawing="pot">
+    <p>Ways to put Howdah's notes to work in other tools. This section is being written.</p>
+  </PageHead>
+  <section>
+    <div class="wrap">
+      <h2>Ready today</h2>
+      <p>Howdah writes one line for each thing it notices, and other programs can read those lines. The <a href="/docs/integrations/">log integrations page</a> has tested setups for fail2ban, CrowdSec, Wazuh and Loki.</p>
+    </div>
+  </section>
+</Layout>

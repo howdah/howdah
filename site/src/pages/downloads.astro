@@ -1,5 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import PageHead from '../components/PageHead.astro';
 import { REPO, RELEASES, VERSION } from '../lib/site';
 
 // Everything here is pinned to the current release and rebuilt when VERSION is
@@ -43,13 +44,9 @@ const extras = [
   description={`Direct downloads for Howdah ${VERSION}: signed tarballs for PHP 5.4 to 8.6 on x86_64, aarch64 and musl, and the public Docker images on GHCR. Checksums, signatures and provenance for every file.`}
   path="/downloads/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <span aria-current="page">Downloads</span></p>
-      <h1>Downloads</h1>
-      <p class="lede">Every build for Howdah <strong>{VERSION}</strong>: signed tarballs for PHP 5.4 through 8.6 and the public Docker images. If you want the exact install commands for your system instead, use the <a href="/install/">install picker</a>.</p>
-    </div>
-  </div>
+  <PageHead title="Downloads" drawing="saddlebags">
+    <p>Every build for Howdah <strong>{VERSION}</strong>: signed tarballs for PHP 5.4 through 8.6 and the public Docker images. If you want the exact install commands for your system instead, use the <a href="/install/">install picker</a>.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

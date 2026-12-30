@@ -16,24 +16,22 @@ export interface NavItem {
   label: string;
 }
 
-// Primary navigation, in order. `href` values are site-absolute so the active
-// link can be matched against the current path.
+// Primary navigation, in order. The brand is the home link; Coverage, Downloads
+// and Community are in the footer and linked where they matter. `href` values
+// are site-absolute so the active link can be matched against the current path.
 export const NAV: NavItem[] = [
-  { href: '/', label: 'Home' },
+  { href: '/how-it-works/', label: 'How it works' },
   { href: '/install/', label: 'Install' },
-  { href: '/coverage/', label: 'Coverage' },
-  { href: '/downloads/', label: 'Downloads' },
+  { href: '/recipes/', label: 'Recipes' },
   { href: '/config/', label: 'Config' },
   { href: '/docs/', label: 'Docs' },
   { href: '/blog/', label: 'Blog' },
-  { href: '/community/', label: 'Community' },
 ];
 
-// True when `current` is the nav entry for `href` (exact for home, prefix
-// otherwise), so parent sections stay highlighted on their sub-pages.
+// True when `current` is the nav entry for `href` (prefix match), so parent
+// sections stay highlighted on their sub-pages.
 export function isActive(href: string, current: string): boolean {
   const norm = (p: string) => (p.endsWith('/') ? p : `${p}/`);
   const c = norm(current);
-  if (href === '/') return c === '/';
   return c === norm(href) || c.startsWith(norm(href));
 }

@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO, RELEASES } from '../../lib/site';
 
 // Source of truth: docs/compliance.md. Code blocks are kept here as raw
@@ -86,13 +87,9 @@ const noJq = String.raw`zcat -f /var/log/howdah/events.log* | awk -F'"rule":"' '
   description="How Howdah maps to PCI DSS 4.0.1 requirement 6.4.2, what evidence to hand an assessor (audit log fields, retention, decision record, blocked-attack summary), and how to answer end-of-life questions honestly."
   path="/docs/compliance/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Compliance</span></p>
-      <h1>Compliance evidence</h1>
-      <p class="lede">What Howdah does against PCI DSS 4.0.1 requirement 6.4.2, the evidence a server running it can produce, and what it does not cover. Short notes on insurance questionnaires, NIS2, SOC 2 and HIPAA follow.</p>
-    </div>
-  </div>
+  <PageHead title="Compliance evidence" here="Compliance" crumbs={[['Docs', '/docs/']]} drawing="ledger">
+    <p>What Howdah does against PCI DSS 4.0.1 requirement 6.4.2, the evidence a server running it can produce, and what it does not cover. Short notes on insurance questionnaires, NIS2, SOC 2 and HIPAA follow.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

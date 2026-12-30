@@ -1,5 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import PageHead from '../components/PageHead.astro';
 import coverage from '../data/coverage.json';
 import { REPO } from '../lib/site';
 
@@ -32,13 +33,9 @@ function cell(sapi: any) {
   description="The Howdah test matrix: for every PHP version and server type, whether an upload/part flood was blocked, skipped, or not run. Generated from the lab results, never hand-typed."
   path="/coverage/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <span aria-current="page">Coverage</span></p>
-      <h1>Coverage: what has actually been tested</h1>
-      <p class="lede">Every cell on this page is generated from the lab test matrix{ranDate && <> (run {ranDate}{coverage.matrixVersion && <> on Howdah {coverage.matrixVersion}</>})</>}, never typed by hand. A version is only called &ldquo;blocked&rdquo; where the test for that exact version and server type passed.</p>
-    </div>
-  </div>
+  <PageHead title="Coverage: what has actually been tested" here="Coverage" drawing="map">
+    <p>Every cell on this page is generated from the lab test matrix{ranDate && <> (run {ranDate}{coverage.matrixVersion && <> on Howdah {coverage.matrixVersion}</>})</>}, never typed by hand. A version is only called &ldquo;blocked&rdquo; where the test for that exact version and server type passed.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

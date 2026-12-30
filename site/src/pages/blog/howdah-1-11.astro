@@ -1,106 +1,92 @@
 ---
-import Layout from '../../layouts/Layout.astro';
+import Post from '../../layouts/Post.astro';
 import { REPO } from '../../lib/site';
 ---
-<Layout
+<Post
   title="Howdah 1.11: closing a way from PHP to root"
   description="Howdah 1.11 can stop programs that PHP starts from gaining rights through setuid. It is off by default. The release also fixes a log line that could contain a password."
   path="/blog/howdah-1-11/"
+  heading="Howdah 1.11: closing a way from PHP to root"
+  crumb="Howdah 1.11"
+  date="2026-12-30"
 >
-  <article class="post">
-    <div class="pagehead">
-      <div class="wrap">
-        <p class="crumbs"><a href="/">Home</a> / <a href="/blog/">Blog</a> / <span aria-current="page">Howdah 1.11</span></p>
-        <h1>Howdah 1.11: closing a way from PHP to root</h1>
-        <p class="lede"><time datetime="2026-12-30">30 December 2026</time></p>
-      </div>
-    </div>
+  <p>Someone who breaks into a PHP site has the rights of the PHP worker, not of root. One way to get further is to start a setuid program that has a bug. Howdah 1.11 has a setting that closes this way for everything PHP starts while it handles a web request. It is off by default, because it also stops <code>sudo</code> and most local mail programs.</p>
+  <p>1.11 also logs PHP code that sets risky environment variables, and it fixes a log line that could contain a password. Please read that part even if you do not need the new settings.</p>
 
-    <div class="wrap prose">
-      <p>Someone who breaks into a PHP site has the rights of the PHP worker, not of root. One way to get further is to start a setuid program that has a bug. Howdah 1.11 has a setting that closes this way for everything PHP starts while it handles a web request. It is off by default, because it also stops <code>sudo</code> and most local mail programs.</p>
-      <p>1.11 also logs PHP code that sets risky environment variables, and it fixes a log line that could contain a password. Please read that part even if you do not need the new settings.</p>
+  <h2>Check your logs for passwords</h2>
+  <p>Howdah versions 1.4.0 to 1.10.0 could log a secret. When a command started with a variable, such as <code>MYSQL_PWD=secret mysqldump</code>, the <code>unexpected_binary</code> line had <code>MYSQL_PWD=secret</code>. If the value had a slash, the line had only the part after the last one. 1.11 logs <code>MYSQL_PWD=</code> without the value. What is allowed or refused did not change.</p>
+  <p>This concerns you if one of these is true:</p>
+  <ul class="facts">
+    <li><code>allow_exec_binaries</code> or <code>observe</code> is set under <code>[behavior]</code>, or was at some time since 1.4.0.</li>
+    <li>A script in a <code>deny_exec_dirs</code> directory started such a command.</li>
+  </ul>
+  <p>The upgrade does not clean old logs. Search them for <code>unexpected_binary</code>, rotated files and every place you send logs to included. Change any password you find:</p>
+  <pre tabindex="0"><code>zgrep -h unexpected_binary /path/to/howdah.log*</code></pre>
+  <p>Do not search only for <code>=</code>: a value with a slash was logged without the variable name. For the same reason, do not build an allow list from <code>unexpected_binary</code> proposals logged before 1.11.</p>
 
-      <h2>Check your logs for passwords</h2>
-      <p>Howdah versions 1.4.0 to 1.10.0 could log a secret. When a command started with a variable, such as <code>MYSQL_PWD=secret mysqldump</code>, the <code>unexpected_binary</code> line had <code>MYSQL_PWD=secret</code>. If the value had a slash, the line had only the part after the last one. 1.11 logs <code>MYSQL_PWD=</code> without the value. What is allowed or refused did not change.</p>
-      <p>This concerns you if one of these is true:</p>
-      <ul class="facts">
-        <li><code>allow_exec_binaries</code> or <code>observe</code> is set under <code>[behavior]</code>, or was at some time since 1.4.0.</li>
-        <li>A script in a <code>deny_exec_dirs</code> directory started such a command.</li>
-      </ul>
-      <p>The upgrade does not clean old logs. Search them for <code>unexpected_binary</code>, rotated files and every place you send logs to included. Change any password you find:</p>
-      <pre tabindex="0"><code>zgrep -h unexpected_binary /path/to/howdah.log*</code></pre>
-      <p>Do not search only for <code>=</code>: a value with a slash was logged without the variable name. For the same reason, do not build an allow list from <code>unexpected_binary</code> proposals logged before 1.11.</p>
+  <h2>Before you upgrade</h2>
+  <ul class="facts">
+    <li><strong>Upgrade all servers before you add the new settings.</strong> Older versions reject a config file that has <code>no_new_privs</code> or <code>risky_env</code> and run on their defaults instead. That means block mode, unless <code>on_invalid_config</code> is <code>"off"</code>. Remove both keys before you go back to an older version.</li>
+    <li><strong>You may see new log lines.</strong> <code>risky_env</code> is on by default. It only logs, but a <code>[log] exec</code> program also runs for its lines.</li>
+  </ul>
 
-      <h2>Before you upgrade</h2>
-      <ul class="facts">
-        <li><strong>Upgrade all servers before you add the new settings.</strong> Older versions reject a config file that has <code>no_new_privs</code> or <code>risky_env</code> and run on their defaults instead. That means block mode, unless <code>on_invalid_config</code> is <code>"off"</code>. Remove both keys before you go back to an older version.</li>
-        <li><strong>You may see new log lines.</strong> <code>risky_env</code> is on by default. It only logs, but a <code>[log] exec</code> program also runs for its lines.</li>
-      </ul>
+  <h2>No new rights for programs that PHP starts</h2>
+  <pre tabindex="0"><code>no_new_privs = true   <span class="c"># default: false. Put it before the first [table]</span></code></pre>
+  <p>With this setting, a setuid or setgid program that PHP starts still runs, but only with the rights of the PHP worker. The same goes for the programs it starts in turn. The Linux kernel enforces this, and PHP code cannot switch it off again.</p>
+  <p>CVE-2026-136270 in glibc, which can make any local user root, is one bug that needs such a program. <strong>Howdah does not fix it. Update glibc first.</strong> The setting does nothing for a setuid program started outside PHP.</p>
+  <p>You may not need Howdah for this. <code>NoNewPrivileges=yes</code> in the systemd unit of php-fpm, or <code>--security-opt no-new-privileges</code> for a Docker container, gives the same protection. Howdah's setting helps where you do not control those. It also makes <code>mail()</code> fail at once where Postfix could otherwise hang.</p>
 
-      <h2>No new rights for programs that PHP starts</h2>
-      <pre tabindex="0"><code>no_new_privs = true   <span class="c"># default: false. Put it before the first [table]</span></code></pre>
-      <p>With this setting, a setuid or setgid program that PHP starts still runs, but only with the rights of the PHP worker. The same goes for the programs it starts in turn. The Linux kernel enforces this, and PHP code cannot switch it off again.</p>
-      <p>CVE-2026-136270 in glibc, which can make any local user root, is one bug that needs such a program. <strong>Howdah does not fix it. Update glibc first.</strong> The setting does nothing for a setuid program started outside PHP.</p>
-      <p>You may not need Howdah for this. <code>NoNewPrivileges=yes</code> in the systemd unit of php-fpm, or <code>--security-opt no-new-privileges</code> for a Docker container, gives the same protection. Howdah's setting helps where you do not control those. It also makes <code>mail()</code> fail at once where Postfix could otherwise hang.</p>
+  <h3>What stops working</h3>
+  <ul class="facts">
+    <li><strong><code>sudo</code> and <code>su</code></strong> started from PHP.</li>
+    <li><strong>Most local mail programs:</strong> Postfix, Exim, Sendmail, dma, nullmailer and OpenSMTPD. Switch the site to SMTP first. SMTP senders such as msmtp keep working. With the others, <code>mail()</code>, <code>mb_send_mail()</code> and <code>error_log()</code> with message type 1 return <code>false</code> at once, with a PHP warning that names the program.</li>
+    <li><strong>Libraries that start <code>sendmail</code> themselves.</strong> Howdah does not catch these, and with Postfix they can hang. Set them to SMTP as well.</li>
+    <li><strong>CGI programs on Apache mod_php.</strong> There the setting covers the whole server, so CGI programs cannot gain rights either. To turn it off, stop Apache and start it again; a restart is not enough.</li>
+    <li><strong>Some AppArmor setups.</strong> If you wrote a profile for php-fpm with <code>Cx</code> or <code>Px</code> rules, the programs in those rules do not start. On SELinux, a program that normally gets its own domain stays in PHP's. <a href={`${REPO}/blob/main/docs/config.md#no_new_privs`}>docs/config.md</a> has the details.</li>
+  </ul>
+  <p>So before you turn it on, move mail to SMTP and search your code for <code>sudo</code> and <code>su</code>. The <a href="/docs/configuration/#no-new-privs">configuration reference</a> shows how to find other programs that need extra rights.</p>
 
-      <h3>What stops working</h3>
-      <ul class="facts">
-        <li><strong><code>sudo</code> and <code>su</code></strong> started from PHP.</li>
-        <li><strong>Most local mail programs:</strong> Postfix, Exim, Sendmail, dma, nullmailer and OpenSMTPD. Switch the site to SMTP first. SMTP senders such as msmtp keep working. With the others, <code>mail()</code>, <code>mb_send_mail()</code> and <code>error_log()</code> with message type 1 return <code>false</code> at once, with a PHP warning that names the program.</li>
-        <li><strong>Libraries that start <code>sendmail</code> themselves.</strong> Howdah does not catch these, and with Postfix they can hang. Set them to SMTP as well.</li>
-        <li><strong>CGI programs on Apache mod_php.</strong> There the setting covers the whole server, so CGI programs cannot gain rights either. To turn it off, stop Apache and start it again; a restart is not enough.</li>
-        <li><strong>Some AppArmor setups.</strong> If you wrote a profile for php-fpm with <code>Cx</code> or <code>Px</code> rules, the programs in those rules do not start. On SELinux, a program that normally gets its own domain stays in PHP's. <a href={`${REPO}/blob/main/docs/config.md#no_new_privs`}>docs/config.md</a> has the details.</li>
-      </ul>
-      <p>So before you turn it on, move mail to SMTP and search your code for <code>sudo</code> and <code>su</code>. The <a href="/docs/configuration/#no-new-privs">configuration reference</a> shows how to find other programs that need extra rights.</p>
+  <h3>What it does not cover</h3>
+  <ul class="facts">
+    <li>The command line, so cron jobs and queue workers can still use <code>sudo</code>.</li>
+    <li>A script in <code>opcache.preload</code>, except on mod_php.</li>
+    <li>Bugs in the kernel, and anything an attacker can do without extra rights.</li>
+  </ul>
+  <p>There is no log line when it acts, because the kernel does not report it. <code>phpinfo()</code> has a new row, <code>No new privileges (no_new_privs)</code>, that shows whether it is on, also when systemd or Docker set it.</p>
 
-      <h3>What it does not cover</h3>
-      <ul class="facts">
-        <li>The command line, so cron jobs and queue workers can still use <code>sudo</code>.</li>
-        <li>A script in <code>opcache.preload</code>, except on mod_php.</li>
-        <li>Bugs in the kernel, and anything an attacker can do without extra rights.</li>
-      </ul>
-      <p>There is no log line when it acts, because the kernel does not report it. <code>phpinfo()</code> has a new row, <code>No new privileges (no_new_privs)</code>, that shows whether it is on, also when systemd or Docker set it.</p>
+  <h2>Risky environment variables</h2>
+  <p><code>risky_env</code> logs PHP code that sets <code>LD_PRELOAD</code>, <code>LD_AUDIT</code>, <code>GCONV_PATH</code>, <code>OUTPUT_CHARSET</code>, <code>GLIBC_TUNABLES</code>, <code>LOCPATH</code> or <code>BASH_ENV</code>. These change how other programs load code or text, and a web shell can use them to get around <code>disable_functions</code>. Howdah looks at <code>putenv()</code>, <code>proc_open()</code> and commands. The line has the variable's name and the calling script, never the value.</p>
+  <ul class="facts">
+    <li><strong>If you get a line,</strong> open the script it names. If you know the script and it needs the variable, add an exception with <code>rule = "behavior.risky_env"</code>.</li>
+    <li><strong>It stops nothing by default.</strong> <code>risky_env = "block"</code> under <code>[behavior]</code> refuses the call, but it can be bypassed, for example by a script file that sets the variable itself.</li>
+    <li><strong><code>LD_LIBRARY_PATH</code> is not reported,</strong> although an attacker can use it. PDF and image tools often need it.</li>
+  </ul>
+  <p>On PHP 8.3, WordPress 7.2, a Laravel 13 application and a page that uses gettext gave no such line. Your plugins may.</p>
 
-      <h2>Risky environment variables</h2>
-      <p><code>risky_env</code> logs PHP code that sets <code>LD_PRELOAD</code>, <code>LD_AUDIT</code>, <code>GCONV_PATH</code>, <code>OUTPUT_CHARSET</code>, <code>GLIBC_TUNABLES</code>, <code>LOCPATH</code> or <code>BASH_ENV</code>. These change how other programs load code or text, and a web shell can use them to get around <code>disable_functions</code>. Howdah looks at <code>putenv()</code>, <code>proc_open()</code> and commands. The line has the variable's name and the calling script, never the value.</p>
-      <ul class="facts">
-        <li><strong>If you get a line,</strong> open the script it names. If you know the script and it needs the variable, add an exception with <code>rule = "behavior.risky_env"</code>.</li>
-        <li><strong>It stops nothing by default.</strong> <code>risky_env = "block"</code> under <code>[behavior]</code> refuses the call, but it can be bypassed, for example by a script file that sets the variable itself.</li>
-        <li><strong><code>LD_LIBRARY_PATH</code> is not reported,</strong> although an attacker can use it. PDF and image tools often need it.</li>
-      </ul>
-      <p>On PHP 8.3, WordPress 7.2, a Laravel 13 application and a page that uses gettext gave no such line. Your plugins may.</p>
+  <h2>Speed</h2>
+  <p>The upload parser finds line ends faster. We measured the release-built files on PHP 8.3 with php-fpm and Layer 1 on. This is the median time for a 50 KB upload:</p>
+  <ul class="facts">
+    <li>1.11.0: 244 µs</li>
+    <li>1.10.0: 253 µs</li>
+    <li>1.9.1: 248 µs</li>
+  </ul>
+  <p>Other requests stayed within about 2% of both older versions.</p>
 
-      <h2>Speed</h2>
-      <p>The upload parser finds line ends faster. We measured the release-built files on PHP 8.3 with php-fpm and Layer 1 on. This is the median time for a 50 KB upload:</p>
-      <ul class="facts">
-        <li>1.11.0: 244 µs</li>
-        <li>1.10.0: 253 µs</li>
-        <li>1.9.1: 248 µs</li>
-      </ul>
-      <p>Other requests stayed within about 2% of both older versions.</p>
+  <h2>Smaller changes</h2>
+  <ul class="facts">
+    <li>Before PHP 8, <code>function_exists()</code> returned true for some functions listed in <code>disable_functions</code>, such as <code>mail</code> and <code>fopen</code>. They stayed disabled. Howdah now leaves disabled functions alone.</li>
+    <li>On PHP 8.5 and 8.6, the XML guard no longer causes an extra warning when the options value is out of range.</li>
+    <li>The <a href="/config/">config editor</a> has both new settings.</li>
+  </ul>
 
-      <h2>Smaller changes</h2>
-      <ul class="facts">
-        <li>Before PHP 8, <code>function_exists()</code> returned true for some functions listed in <code>disable_functions</code>, such as <code>mail</code> and <code>fopen</code>. They stayed disabled. Howdah now leaves disabled functions alone.</li>
-        <li>On PHP 8.5 and 8.6, the XML guard no longer causes an extra warning when the options value is out of range.</li>
-        <li>The <a href="/config/">config editor</a> has both new settings.</li>
-      </ul>
+  <h2>What we tested</h2>
+  <ul class="facts">
+    <li><strong><code>no_new_privs</code>:</strong> with a setuid and a setgid copy of <code>id</code>, not with an exploit. php-fpm and php-cgi 5.4, 5.6, 7.4, 8.3 and 8.6, mod_php 5.6, 7.4 and 8.3, and LiteSpeed with lsphp 8.3.36.</li>
+    <li><strong>The mail check:</strong> php-fpm 5.4 (Postfix only), 5.6, 7.4, 8.3 and 8.6, and mod_php 5.6, 7.4 and 8.3. Not on php-cgi or LiteSpeed.</li>
+    <li><strong>SELinux and AppArmor:</strong> AlmaLinux 9 and Ubuntu 24.04, with PHP 8.3 and php-fpm. Not with mod_php.</li>
+    <li><strong><code>risky_env</code>:</strong> php-fpm 5.4 to 8.6, and mod_php 5.6, 7.4 and 8.3.</li>
+  </ul>
 
-      <h2>What we tested</h2>
-      <ul class="facts">
-        <li><strong><code>no_new_privs</code>:</strong> with a setuid and a setgid copy of <code>id</code>, not with an exploit. php-fpm and php-cgi 5.4, 5.6, 7.4, 8.3 and 8.6, mod_php 5.6, 7.4 and 8.3, and LiteSpeed with lsphp 8.3.36.</li>
-        <li><strong>The mail check:</strong> php-fpm 5.4 (Postfix only), 5.6, 7.4, 8.3 and 8.6, and mod_php 5.6, 7.4 and 8.3. Not on php-cgi or LiteSpeed.</li>
-        <li><strong>SELinux and AppArmor:</strong> AlmaLinux 9 and Ubuntu 24.04, with PHP 8.3 and php-fpm. Not with mod_php.</li>
-        <li><strong><code>risky_env</code>:</strong> php-fpm 5.4 to 8.6, and mod_php 5.6, 7.4 and 8.3.</li>
-      </ul>
-
-      <h2>Upgrade</h2>
-      <p>Debian and Ubuntu: <code>apt-get update &amp;&amp; apt-get upgrade</code>. RHEL family: the yum equivalent. Restart php-fpm or Apache, then look for "No new privileges" in <code>phpinfo()</code>. Fresh installs start at the <a href="/install/">install picker</a>, builds are on the <a href="/downloads/">downloads page</a>, and every release is signed (see <a href="/docs/verify/">verifying a release</a>). The source and this site are on <a href={REPO}>GitHub</a>.</p>
-    </div>
-  </article>
-</Layout>
-
-<style>
-  .prose { max-width: 46rem; padding-bottom: 1rem; }
-  .prose h2 { margin-top: 2rem; }
-</style>
+  <h2>Upgrade</h2>
+  <p>Debian and Ubuntu: <code>apt-get update &amp;&amp; apt-get upgrade</code>. RHEL family: the yum equivalent. Restart php-fpm or Apache, then look for "No new privileges" in <code>phpinfo()</code>. Fresh installs start at the <a href="/install/">install picker</a>, builds are on the <a href="/downloads/">downloads page</a>, and every release is signed (see <a href="/docs/verify/">verifying a release</a>). The source and this site are on <a href={REPO}>GitHub</a>.</p>
+</Post>

@@ -1,0 +1,20 @@
+---
+// The night header of every page but the home page: breadcrumb, title, one or
+// two sentences, one small drawing, then the cloth border.
+// The default slot holds the sentences; use slot="more" for buttons.
+import Drawing, { type DrawingName } from './Drawing.astro';
+interface Props { title: string; crumbs?: [string, string][]; here?: string; drawing: DrawingName; text?: string }
+const { title, crumbs = [], here, drawing, text } = Astro.props;
+---
+<div class="night">
+  <div class="wrap night-in">
+    <div class="night-say">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a>{crumbs.map(([label, href]) => <> / <a href={href}>{label}</a></>)} / <span aria-current="page">{here ?? title}</span></nav>
+      <h1>{title}</h1>
+      <div class="lede"><slot /></div>
+      <slot name="more" />
+    </div>
+    <div class="night-draw"><Drawing name={drawing} text={text} /></div>
+  </div>
+</div>
+<div class="cloth" aria-hidden="true"></div>

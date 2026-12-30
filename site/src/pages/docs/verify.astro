@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO, RELEASES, KEY_FPR } from '../../lib/site';
 
 // Source of truth: docs/verify.md (site/test/verify.test.mjs checks that the
@@ -44,13 +45,9 @@ packaging/verify-reproducible.sh v1.11.0 8.3 x86_64-musl     # or aarch64`;
   description="Check a Howdah download four ways: the GPG-signed checksums, SLSA build provenance, the SBOM, and an independent reproducible rebuild from the tag."
   path="/docs/verify/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <a href="/docs/">Docs</a> / <span aria-current="page">Verify a release</span></p>
-      <h1>Verify a release</h1>
-      <p class="lede">Four checks for a file from the <a href={RELEASES}>releases page</a>, from quickest to strongest. The full steps, including the apt and yum packages, are in <a href={VERIFY_MD}>docs/verify.md</a>.</p>
-    </div>
-  </div>
+  <PageHead title="Verify a release" crumbs={[['Docs', '/docs/']]} drawing="seal">
+    <p>Four checks for a file from the <a href={RELEASES}>releases page</a>, from quickest to strongest. The full steps, including the apt and yum packages, are in <a href={VERIFY_MD}>docs/verify.md</a>.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

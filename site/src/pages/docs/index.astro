@@ -1,5 +1,6 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import PageHead from '../../components/PageHead.astro';
 import { REPO } from '../../lib/site';
 ---
 <Layout
@@ -7,13 +8,9 @@ import { REPO } from '../../lib/site';
   description="How to install, configure, verify, troubleshoot and uninstall Howdah — the defensive firewall for PHP."
   path="/docs/"
 >
-  <div class="pagehead">
-    <div class="wrap">
-      <p class="crumbs"><a href="/">Home</a> / <span aria-current="page">Docs</span></p>
-      <h1>Documentation</h1>
-      <p class="lede">Everything you need to install Howdah, configure its rules, read its logs, and roll it back.</p>
-    </div>
-  </div>
+  <PageHead title="Documentation" here="Docs" drawing="book">
+    <p>Everything you need to install Howdah, configure its rules, read its logs, and roll it back.</p>
+  </PageHead>
 
   <section>
     <div class="wrap">

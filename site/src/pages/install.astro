@@ -335,7 +335,7 @@ sudo systemctl reload php8.1-fpm</code></pre>
 
 <style>
   .picker { display: grid; gap: 1.25rem; grid-template-columns: 1fr; margin-bottom: 2.5rem; }
-  @media (min-width: 48rem) { .picker { grid-template-columns: 1fr 1fr; } }
+  @media (min-width: 48rem) { .picker { grid-template-columns: 1fr 1fr; grid-template-rows: repeat(4, auto) 1fr; align-items: start; } .picker fieldset { grid-column: 2; } .picker fieldset:first-child { grid-column: 1; grid-row: 1 / span 5; } }
   .picker fieldset { border: 2px solid var(--rule); background: var(--surface); border-radius: 4px 22px 4px 22px; margin: 0; padding: .75rem 1.1rem 1rem; }
   .picker legend { font-weight: 600; padding: 0 .4rem; font-family: var(--display); }
   .picker label { display: block; padding: .45rem 0; cursor: pointer; min-height: 44px; }

@@ -1,6 +1,8 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import PageHead from '../../components/PageHead.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
 import { REPO, RELEASES, KEY_FPR } from '../../lib/site';
 
 // Source of truth: docs/verify.md (site/test/verify.test.mjs checks that the
@@ -46,11 +48,19 @@ packaging/verify-reproducible.sh v1.11.0 8.3 x86_64-musl     # or aarch64`;
   path="/docs/verify/"
 >
   <PageHead title="Verify a release" crumbs={[['Docs', '/docs/']]} drawing="seal">
-    <p>Four checks for a file from the <a href={RELEASES}>releases page</a>, from quickest to strongest. The full steps, including the apt and yum packages, are in <a href={VERIFY_MD}>docs/verify.md</a>.</p>
+    <p>Make sure the file you downloaded is the one we built. The first check is enough for most people; the others prove more.</p>
   </PageHead>
 
   <section>
     <div class="wrap">
+      <h2>Four checks, from quickest to strongest</h2>
+      <Flow label="Four ways to check a release" steps={[
+        { mark: 'ok', title: '<a href="#gpg">Signature</a>', text: 'Did the project sign this file?' },
+        { mark: 'line', title: '<a href="#provenance">Build record</a>', text: 'Did our public build process make it, and from which commit?' },
+        { mark: 'file', title: '<a href="#sbom">Parts list</a>', text: 'Which libraries are inside?' },
+        { mark: 'worker', title: '<a href="#rebuild">Your own build</a>', text: 'Does the source really give this file?' },
+      ]} />
+      <p>These are for files from the <a href={RELEASES}>releases page</a>. The full steps, including the apt and yum packages, are in <a href={VERIFY_MD}>docs/verify.md</a>.</p>
       <div class="note" role="note" aria-labelledby="scope-heading">
         <h3 id="scope-heading">What these checks do not tell you</h3>
         <ul>
@@ -58,28 +68,46 @@ packaging/verify-reproducible.sh v1.11.0 8.3 x86_64-musl     # or aarch64`;
           <li>Build provenance and the SBOM start with 1.5.0. Releases 1.4.0 and earlier have no attestations; their GPG signatures are unchanged.</li>
         </ul>
       </div>
-
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
       <h2 id="gpg">1. GPG signature and checksums</h2>
       <p>Check the key's primary fingerprint first. It must be <code>{KEY_FPR}</code>.</p>
       <pre tabindex="0"><code>{key}</code></pre>
       <p>Then check the signature over <code>SHA256SUMS</code> and the file against it. <code>gpg --verify</code> must print <code>Good signature</code> and that primary key fingerprint.</p>
       <pre tabindex="0"><code>{gpg}</code></pre>
-
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
       <h2 id="provenance">2. Build provenance</h2>
-      <p>Every tarball, <code>howdah-check</code> and <code>SHA256SUMS</code> has a SLSA build provenance attestation from the release workflow, signed through Sigstore with that workflow run's identity and recorded in Sigstore's public transparency log. It names the repository, workflow, tag and commit that built the file. With the GitHub CLI (logged in):</p>
+      <p>Provenance is a signed record of how a file was built. Every tarball, <code>howdah-check</code> and <code>SHA256SUMS</code> has a SLSA build provenance attestation from the release workflow, signed through Sigstore with that workflow run's identity and recorded in Sigstore's public transparency log. It names the repository, workflow, tag and commit that built the file. With the GitHub CLI (logged in):</p>
       <pre tabindex="0"><code>{gh}</code></pre>
-      <p>Without a GitHub account, use the Sigstore bundle shipped with the release and cosign (tested with cosign 3.1.4). A changed file fails with <code>provided artifact digests do not match digests in statement</code>.</p>
+      <Fold title="Without a GitHub account">
+      <p>Use the Sigstore bundle shipped with the release and cosign (tested with cosign 3.1.4). A changed file fails with <code>provided artifact digests do not match digests in statement</code>.</p>
       <pre tabindex="0"><code>{cosign}</code></pre>
+      </Fold>
       <p>The packages on <code>pkg.howdah.org</code> carry provenance from the publish workflow too; see <a href={`${VERIFY_MD}#5-apt-and-yum-packages`}>the packages section</a>.</p>
-
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
       <h2 id="sbom">3. SBOM</h2>
-      <p>A CycloneDX SBOM of <code>howdah.so</code> is attested against each flavour's tarballs: the Rust crates compiled in, and the build-time crates that generate part of it, with versions and licences, from <code>Cargo.lock</code> at the tag.</p>
+      <p>An SBOM is a list of the software parts inside a file. A CycloneDX SBOM of <code>howdah.so</code> is attested against each flavour's tarballs: the Rust crates compiled in, and the build-time crates that generate part of it, with versions and licences, from <code>Cargo.lock</code> at the tag.</p>
       <pre tabindex="0"><code>{sbom}</code></pre>
-
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
       <h2 id="rebuild">4. Reproducible rebuild</h2>
-      <p>The release tarballs are built to be reproducible: the same tag should give byte-identical tarballs on any machine with Docker. What was checked: two clean builds of one commit gave identical PHP 7.4 and 8.3 x86_64 tarballs; the aarch64 and musl flavours use the same scripts but were not rebuilt twice, and the Remi headers and Alpine packages they install are not pinned (see the residual causes in <a href={VERIFY_MD}>docs/verify.md</a>). <a href={SCRIPT}>packaging/verify-reproducible.sh</a> checks the signed <code>SHA256SUMS</code>, rebuilds one PHP minor with that tag's own build scripts, and prints <code>MATCH</code> or <code>MISMATCH</code> along with the sha256 of the <code>howdah.so</code> inside each tarball.</p>
+      <p>The release tarballs are built to be reproducible: the same tag should give byte-identical tarballs on any machine with Docker. This script rebuilds one PHP minor and prints <code>MATCH</code> or <code>MISMATCH</code>:</p>
       <pre tabindex="0"><code>{rebuild}</code></pre>
+      <p>The <code>.rpm</code> packages are not byte-reproducible, and tags up to 1.4.0 do not rebuild to the same tarball.</p>
+      <Fold title="What was checked, and why a rebuild can differ">
+      <p>What was checked: two clean builds of one commit gave identical PHP 7.4 and 8.3 x86_64 tarballs; the aarch64 and musl flavours use the same scripts but were not rebuilt twice, and the Remi headers and Alpine packages they install are not pinned (see the residual causes in <a href={VERIFY_MD}>docs/verify.md</a>). <a href={SCRIPT}>packaging/verify-reproducible.sh</a> checks the signed <code>SHA256SUMS</code>, rebuilds one PHP minor with that tag's own build scripts, and prints <code>MATCH</code> or <code>MISMATCH</code> along with the sha256 of the <code>howdah.so</code> inside each tarball.</p>
       <p>The compiler, base image, build tools, PHP sources and archive metadata are pinned. Known residual causes of a mismatch: the PHP 5.4 to 8.1 headers for x86_64 come from Remi's EL7 repository by name, and the musl build installs Alpine 3.21 packages by name. The <code>.deb</code> packages are reproducible for a given dpkg version; the <code>.rpm</code> packages are not byte-reproducible (EL7's rpm stamps the build time, and the published rpm is signed), but their payload is. Tags up to 1.4.0 do not rebuild to the same tarball; for 1.4.0 the <code>howdah.so</code> inside does. Details: <a href={`${VERIFY_MD}#4-reproducible-rebuild`}>docs/verify.md</a>.</p>
+      </Fold>
     </div>
   </section>
 </Layout>

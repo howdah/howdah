@@ -1,6 +1,8 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import PageHead from '../../components/PageHead.astro';
+import Flow from '../../components/Flow.astro';
+import Fold from '../../components/Fold.astro';
 import { REPO, RELEASES } from '../../lib/site';
 
 // Source of truth: docs/scan.md. Code blocks are raw strings so $, quotes and
@@ -37,20 +39,32 @@ howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1
   path="/docs/scan/"
 >
   <PageHead title="Scan and quarantine after a compromise" here="Scan and quarantine" crumbs={[['Docs', '/docs/']]} drawing="footprints">
-    <p>The extension protects a running PHP. It does not tell you what an attacker already left on disk. Two <code>howdah-check</code> subcommands, new in 1.8, help with that.</p>
+    <p>Did someone get in? <code>howdah-check</code> can list files worth a look, and move the ones you choose out of the way.</p>
   </PageHead>
 
   <section>
-    <div class="wrap prose">
-      <p><code>howdah-check scan</code> is a read-only report of files in a document root that are worth a look. <code>howdah-check quarantine</code> moves the ones you choose out of the document root in a way you can undo. Both are part of the single <a href={`${RELEASES}/latest/download/howdah-check`}><code>howdah-check</code></a> script (POSIX <code>sh</code>; tested on Debian, Alpine/busybox and CentOS 7) and work whether or not the extension is installed.</p>
-      <p class="legend"><strong><code>scan</code> is not a malware scanner.</strong> It has no signatures and gives no verdicts. It reports structure, flags legitimate files and misses well-hidden code. A clean scan is not proof of a clean site. Read <a href="#limits">the limits</a> before you rely on it.</p>
-
-      <h2 id="scan">scan</h2>
+    <div class="wrap">
+      <h2>The order of work</h2>
+      <Flow label="Cleaning up after a break-in" steps={[
+        { mark: 'sink', title: 'Close the way in', text: 'Or stop the web server. An attacker who can still write can undo your work.' },
+        { mark: 'inspect', title: '<a href="#scan">Scan</a>', text: 'Reads the files under your site. Changes nothing.' },
+        { mark: 'visitor', title: 'Read the list', text: 'You decide. It lists harmless files too.' },
+        { mark: 'file', title: '<a href="#quarantine">Quarantine</a>', text: 'Moves what you chose. You can put it back.' },
+      ]} />
+      <p class="note"><strong><code>scan</code> is not a malware scanner.</strong> It has no signatures and gives no verdicts. It reports structure, flags legitimate files and misses well-hidden code. A clean scan is not proof of a clean site. Read <a href="#limits">the limits</a> before you rely on it.</p>
+      <p>Both commands are part of the single <a href={`${RELEASES}/latest/download/howdah-check`}><code>howdah-check</code></a> script, and work whether or not the extension is installed. They are new in 1.8. The script is POSIX <code>sh</code>, tested on Debian, Alpine/busybox and CentOS 7.</p>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <h2 id="scan">Scan</h2>
       <pre tabindex="0"><code>{scan}</code></pre>
       <p><code>scan</code> never changes anything, never runs or includes a scanned file, never prints file content, and makes no network call. Run it as a user that can read the whole tree, usually root: a directory it cannot read is skipped, and the report says how many were. Exit code <code>0</code> means nothing was flagged, <code>1</code> findings, <code>2</code> a usage or other error.</p>
+      <Fold title="Which folders count as upload folders">
       <p>Upload directories are the ones the application profiles suggest for <code>deny_exec_dirs</code> (WordPress, Drupal 7, Joomla, Magento 1 and 2, PrestaShop 1.6), detected from the document root. Add your own with <code>--upload-dir</code>. If none is known, the two upload-directory checks do not run and the report says so.</p>
 
-      <h3>The checks</h3>
+      </Fold>
+      <Fold title="Every check it runs">
       <p>&ldquo;PHP-named&rdquo; means the last extension is one Layer 4 treats as executable (<code>php</code>, <code>php3</code> to <code>php8</code>, <code>phtml</code>, <code>pht</code>, <code>phar</code>, <code>inc</code>), in any letter case.</p>
       <div class="tablewrap" tabindex="0" role="region" aria-label="Scan checks (scrolls sideways on narrow screens)">
         <table>
@@ -67,11 +81,16 @@ howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1
         </table>
       </div>
 
-      <h3>What a finding looks like</h3>
+      </Fold>
+      <Fold title="What a finding looks like">
       <pre tabindex="0"><code>{finding}</code></pre>
       <p>The report ends with a count per check, any notes (a check that could not run says why) and the limits. Paths are printed escaped, so a file name cannot fake a report line. <code>--json</code> prints the same findings as one object, one finding per line.</p>
-
-      <h2 id="quarantine">quarantine</h2>
+      </Fold>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <h2 id="quarantine">Quarantine</h2>
       <pre tabindex="0"><code>{quarantine}</code></pre>
       <ul class="facts">
         <li><strong>It never deletes.</strong> Each file is moved to <code>&lt;to&gt;/files/&lt;id&gt;</code> and set to mode <code>000</code>.</li>
@@ -81,8 +100,11 @@ howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1
         <li><strong>Refused:</strong> symlinks, directories, and any path whose directory resolves outside the document root.</li>
         <li><strong><code>--restore</code></strong> checks the stored file still matches the SHA-256 in the manifest, refuses to overwrite anything at the original path, then moves the file back and reapplies its owner, mode and modification time.</li>
       </ul>
-      <p>Before you quarantine on a live site: an attacker who can still write to the tree can race a shell script. <code>quarantine</code> resolves the directory, works from inside it and checks what it moved, but it cannot be fully race-free. Stop the web server, or close the hole first.</p>
-
+      <p class="note"><strong>Before you quarantine on a live site:</strong> an attacker who can still write to the tree can race a shell script. <code>quarantine</code> resolves the directory, works from inside it and checks what it moved, but it cannot be fully race-free. Stop the web server, or close the hole first.</p>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
       <h2 id="limits">Limits</h2>
       <ul class="facts">
         <li><strong>A clean scan is not proof of a clean site.</strong></li>
@@ -97,7 +119,3 @@ howdah-check quarantine --to /root/quarantine --restore q20261205T101500Z-4242-1
   </section>
 </Layout>
 
-<style>
-  .prose h2 { margin-top: 2.25rem; }
-  .prose h3 { margin-top: 1.5rem; }
-</style>

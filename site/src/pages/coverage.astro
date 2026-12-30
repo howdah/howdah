@@ -35,7 +35,7 @@ function cell(sapi: any) {
   path="/coverage/"
 >
   <PageHead title="What has actually been tested" here="Coverage" drawing="map">
-    <p>We flood a test server with oversized requests, on each PHP version, and write down what happened. Where it says &ldquo;blocked&rdquo;, that exact test passed. Where we did not test, it says so.</p>
+    <p>We sent floods of oversized uploads to test servers, one PHP version after another, and wrote down what happened. Where it says &ldquo;blocked&rdquo;, that exact test passed. Where we did not test, it says so.</p>
   </PageHead>
 
   <section>
@@ -124,7 +124,7 @@ function cell(sapi: any) {
   <section>
     <div class="wrap">
       <h2 id="cves-2026-11-19">PHP CVEs of November and December 2026 (1.7.1 to 1.11)</h2>
-      <p>A CVE is a numbered, public security flaw. PHP fixed many in these two months, and old PHP versions get none of the fixes. For some, Howdah can stand in the way. <strong>Howdah does not fix PHP: install the PHP update when you can.</strong> Open a line to see what Howdah does and where that ends; every one has a limit.</p>
+      <p>A CVE is a numbered, public security flaw. PHP fixed many in these two months, and PHP versions past their end date get none of the fixes. For some, Howdah can stand in the way. <strong>Howdah does not fix PHP: install the PHP update when you can.</strong> Open a line to see what Howdah does and where that ends; every one has a limit. As a default, &ldquo;fix&rdquo; means Howdah corrects what PHP does, &ldquo;block&rdquo; and &ldquo;detect&rdquo; mean it refuses or only logs, and &ldquo;warn&rdquo; is a warning when PHP starts.</p>
       {coverage.cves.map((c: any) => (
         <Fold title={`${c.cve}: ${c.title}`} hint={`Default: ${c.def}`}>
           <p><strong>What Howdah does:</strong> {c.does}</p>

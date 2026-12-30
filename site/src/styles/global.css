@@ -225,6 +225,8 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: .55r
 .foldbox > summary small { display: block; font-weight: 400; font-size: .92rem; color: var(--muted); max-width: 42rem; }
 .foldbox-in { padding: .25rem 0 1.5rem 1.6rem; min-width: 0; }
 .foldbox-in > :first-child { margin-top: 0; }
+.foldbox + :is(p, h3, .tablewrap, pre) { margin-top: 1.75rem; }
+:is(.tablewrap, .fitwrap, pre, .flowfig, .checks, .facts, .bars) + .foldbox, .duo + .foldbox { margin-top: 1.5rem; }
 @media (max-width: 40rem) { .foldbox-in { padding-left: 0; } }
 
 /* Flows (Flow.astro): the dotted road between steps, vertical on a phone. */
